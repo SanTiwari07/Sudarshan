@@ -1,7 +1,5 @@
-import { ScanEye } from 'lucide-react';
 import type { DnaObservation, DnaTrait } from '../../lib/threatIntelModel';
-import { IntelCard, IntelCardBody, IntelSectionHeader } from './IntelCard';
-import { INTEL } from './intelTokens';
+import Panel from '../ui/Panel';
 
 const BEHAVIOUR_ORDER: {
   key: string;
@@ -11,132 +9,69 @@ const BEHAVIOUR_ORDER: {
 }[] = [
   {
     key: 'a11y',
-    label: 'Accessibility Abuse',
+    label: 'Accessibility control',
     aliases: ['Accessibility Abuse'],
-    explanation: 'Used to automate banking apps',
+    explanation: 'Lets an app read the screen and press buttons for the user.',
   },
   {
     key: 'cred',
-    label: 'Credential Theft',
+    label: 'Stealing passwords',
     aliases: ['Credential Theft'],
-    explanation: 'Attempts to capture user credentials',
+    explanation: 'Captures what the user types into a login form.',
   },
   {
     key: 'sms',
-    label: 'SMS Interception',
+    label: 'Reading text messages',
     aliases: ['SMS Interception'],
-    explanation: 'Can read OTP messages',
+    explanation: 'One-time passwords arrive by text message.',
   },
   {
     key: 'overlay',
-    label: 'Overlay Attack',
+    label: 'Fake screens over other apps',
     aliases: ['Overlay Attack'],
-    explanation: 'Can imitate banking screens',
+    explanation: 'Places a copy of a login screen on top of the real one.',
   },
   {
     key: 'persist',
-    label: 'Persistence',
+    label: 'Staying active in the background',
     aliases: ['Persistence'],
-    explanation: 'Attempts to remain active',
+    explanation: 'Restarts itself or resists being removed.',
   },
   {
     key: 'remote',
-    label: 'Remote Communication',
+    label: 'Remote control',
     aliases: ['Remote Access', 'Remote Communication'],
-    explanation: 'May communicate with attacker infrastructure',
+    explanation: 'Lets someone else run commands on the phone.',
   },
 ];
 
-/*
- * How the behaviour was established, not how strongly.
- *
- * This row used to carry a percentage and a meter. The percentages were
- * literals picked per branch in buildThreatDna - 72% credential theft, 81%
- * overlay - so a categorical fact (the permission is declared) reached the
- * analyst as a measurement nobody took. The four states below are what the
- * evidence actually distinguishes, and they keep the same four-step scale the
- * meter used, so the wording and the colour still cannot disagree.
- */
-function observationLabel(observation: DnaObservation): string {
-  switch (observation) {
-    case 'runtime_observed':
-      return 'Observed at runtime';
-    case 'statically_declared':
-      return 'Declared in package';
-    case 'inferred':
-      return 'Indirect signal';
-    default:
-      return 'Not observed';
-  }
-}
-
-function observationDot(observation: DnaObservation): string {
-  switch (observation) {
-    case 'runtime_observed':
-      return 'bg-slate-800';
-    case 'statically_declared':
-      return 'bg-slate-600';
-    case 'inferred':
-      return 'bg-slate-400';
-    default:
-      return 'bg-transparent ring-1 ring-inset ring-slate-300';
-  }
-}
-
-function resolveTrait(traits: DnaTrait[], aliases: string[]): DnaTrait | undefined {
-  return traits.find((t) => aliases.some((a) => t.label.toLowerCase() === a.toLowerCase()));
-}
+/** How the behaviour was established. Never a percentage: nobody measured one. */
+const STATE: Record<DnaObservation, string> = {
+  runtime_observed: 'Seen while running',
+  statically_declared: 'Declared in the file',
+  inferred: 'Indirect sign',
+  not_observed: 'Not found',
+};
 
 export default function ThreatDnaPanel({ traits }: { traits: DnaTrait[] }) {
   return (
-    <IntelCard>
-      <IntelSectionHeader
-        icon={<ScanEye className="h-4 w-4" />}
-        title="Observed Fraud Behaviours"
-        subtitle="Banking-relevant behaviours seen in static and runtime evidence"
-      />
-      <IntelCardBody>
-        {/* Three across on a wide console, so a run with few observed
-            behaviours does not stretch each row across the full width. */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 items-stretch">
-          {BEHAVIOUR_ORDER.map((behaviour) => {
-            const trait = resolveTrait(traits, behaviour.aliases);
-            const observation: DnaObservation = trait?.observation ?? 'not_observed';
-            const detected = observation !== 'not_observed';
-            const detail = trait?.rationale
-              ? trait.rationale.replace(/BIND_ACCESSIBILITY_SERVICE|SYSTEM_ALERT_WINDOW/gi, (m) =>
-                  m.includes('ACCESSIBILITY') ? 'accessibility service' : 'overlay permission',
-                )
-              : behaviour.explanation;
-
-            return (
-              <div
-                key={behaviour.key}
-                className={`h-full rounded-xl border p-4 space-y-2 min-w-0 ${
-                  detected ? 'border-slate-200 bg-white' : 'border-slate-100 bg-slate-50/60'
-                }`}
-              >
-                <div className="font-sans text-[15px] font-semibold tracking-[-0.005em] text-slate-900">
-                  {behaviour.label}
-                </div>
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                    detected ? 'bg-slate-900/5 text-slate-800' : 'bg-slate-100 text-slate-500'
-                  }`}
-                >
-                  <span
-                    aria-hidden
-                    className={`h-1.5 w-1.5 rounded-full ${observationDot(observation)}`}
-                  />
-                  {observationLabel(observation)}
-                </span>
-                <p className={`${INTEL.caption}`}>{behaviour.explanation}</p>
-                <p className={`${INTEL.caption} leading-relaxed`}>{detail}</p>
+    <Panel title="Fraud behaviours" note="What banking malware usually does, and whether this app does it.">
+      <ul className="divide-y divide-slate-200 border-t border-slate-200">
+        {BEHAVIOUR_ORDER.map((b) => {
+          const trait = traits.find((t) => b.aliases.some((a) => t.label.toLowerCase() === a.toLowerCase()));
+          const observation = trait?.observation ?? 'not_observed';
+          const found = observation !== 'not_observed';
+          return (
+            <li key={b.key} className="grid gap-x-6 gap-y-1 py-3 sm:grid-cols-[minmax(0,1fr)_11rem]">
+              <div className="min-w-0">
+                <p className="font-medium text-slate-900">{b.label}</p>
+                <p className="text-sm text-slate-600">{found && trait?.rationale ? trait.rationale : b.explanation}</p>
               </div>
-            );
-          })}
-        </div>
-      </IntelCardBody>
-    </IntelCard>
+              <p className={`text-sm sm:text-right ${found ? 'font-semibold text-slate-900' : 'text-slate-500'}`}>{STATE[observation]}</p>
+            </li>
+          );
+        })}
+      </ul>
+    </Panel>
   );
 }

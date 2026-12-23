@@ -3,11 +3,8 @@
  *
  * Three constraints:
  *
- * 1. One family. Headings used Inter Tight while body used Inter, and at the
- *    sizes this product actually renders - 15px body against an 18px heading -
- *    a narrower face does not read as hierarchy, it reads as two fonts. The
- *    console now sets everything in Inter and earns hierarchy from weight,
- *    size and colour. JetBrains Mono stays for anything an analyst may need to
+ * 1. One family. Everything is set in IBM Plex Sans and earns hierarchy from
+ *    weight, size and colour. IBM Plex Mono is for anything an analyst may need to
  *    copy verbatim: hashes, packages, logs, code.
  * 2. Uppercase is reserved for badges and nothing else. Card titles, section
  *    titles, buttons and labels were all `uppercase tracking-wider`, so every

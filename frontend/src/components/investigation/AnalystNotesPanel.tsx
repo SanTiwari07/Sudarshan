@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { StickyNote } from 'lucide-react';
 import { API_BASE, authHeaders } from '../../config';
 import DrawerShell from '../ui/DrawerShell';
@@ -57,17 +58,19 @@ export default function AnalystNotesPanel({ sha256 }: { sha256: string }) {
           closeAllDrawers();
           setIsOpen(true);
         }}
-        className="fixed bottom-6 right-6 z-40 flex items-center gap-2 px-4 py-3 bg-slate-900 text-white text-xs font-semibold rounded-full shadow-xl border border-slate-700"
+        aria-label="Analyst notes"
+        className="flex h-9 shrink-0 items-center gap-2 rounded border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 transition-colors hover:border-slate-400 hover:text-slate-900"
       >
-        <StickyNote className="h-4 w-4 text-blue-400" />
-        Analyst notes
+        <StickyNote className="h-4 w-4" aria-hidden />
+        <span className="hidden sm:inline">Notes</span>
         {savedNotes.length > 0 && (
-          <span className="w-5 h-5 rounded-full bg-blue-600 text-[13px] flex items-center justify-center">
+          <span className="w-5 h-5 rounded-full bg-blue-600 text-white text-[13px] flex items-center justify-center">
             {savedNotes.length}
           </span>
         )}
       </button>
-      <DrawerShell
+      {/* Rendered on the body: the sticky case bar would otherwise trap it. */}
+      {createPortal(<DrawerShell
         open={isOpen}
         onClose={() => setIsOpen(false)}
         title="Analyst notes"
@@ -103,7 +106,7 @@ export default function AnalystNotesPanel({ sha256 }: { sha256: string }) {
             </div>
           ))}
         </div>
-      </DrawerShell>
+      </DrawerShell>, document.body)}
     </>
   );
 }

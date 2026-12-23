@@ -155,7 +155,7 @@ _AXIS_LABELS: Dict[str, Tuple[str, str]] = {
     "sms":            ("S", "SMS/OTP interception"),
     "overlay":        ("O", "Overlay window attack"),
     "banking":        ("B", "Banking app targeting"),
-    "network":        ("N", "C2 network communication"),
+    "network":        ("N", "network communication"),
     "persistence":    ("P", "Persistence mechanism"),
     "code_execution": ("X", "Code execution / payload deployment"),
 }

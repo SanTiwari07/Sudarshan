@@ -17,6 +17,8 @@ type AppSidebarProps = {
   onLogout: () => void;
   /** Opens the command palette. */
   onSearch?: () => void;
+  /** Phone only: whether the drawer is showing. */
+  mobileOpen?: boolean;
 };
 
 const COLLAPSED_KEY = 'sudarshan.sidebar.collapsed';
@@ -43,7 +45,7 @@ const COLLAPSED_KEY = 'sudarshan.sidebar.collapsed';
  * nothing at all when the rail is already expanded or when the pointer is a
  * touch device.
  */
-export default function AppSidebar({ onLogout, onSearch }: AppSidebarProps) {
+export default function AppSidebar({ onLogout, onSearch, mobileOpen = false }: AppSidebarProps) {
   const { pathname } = useLocation();
   const links = useCaseLinks();
   const { analysisResult, activeSha256 } = useAnalysis();
@@ -104,7 +106,7 @@ export default function AppSidebar({ onLogout, onSearch }: AppSidebarProps) {
     );
   }, [collapsed]);
 
-  const expanded = !collapsed || peek;
+  const expanded = !collapsed || peek || mobileOpen;
 
   const renderNavItem = (item: NavItem) => {
     const active = isNavActive(pathname, item);
@@ -119,18 +121,18 @@ export default function AppSidebar({ onLogout, onSearch }: AppSidebarProps) {
         className={`group relative flex items-center h-9 mx-3 rounded-lg transition-colors select-none ${
           active
             ? 'bg-white/[0.08] text-white'
-            : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
+            : 'text-blue-200 hover:text-white hover:bg-white/[0.06]'
         }`}
       >
         {/* Active marker sits outside the pill so the pill keeps its shape. */}
         <span
           className={`absolute -left-3 top-2 bottom-2 w-[3px] rounded-r-full transition-colors ${
-            active ? 'bg-blue-400' : 'bg-transparent'
+            active ? 'bg-saffron' : 'bg-transparent'
           }`}
           aria-hidden
         />
         <span className="w-10 h-9 flex items-center justify-center shrink-0">
-          <Icon className={`h-[18px] w-[18px] ${active ? 'text-blue-300' : ''}`} aria-hidden />
+          <Icon className={`h-[18px] w-[18px] ${active ? 'text-white' : ''}`} aria-hidden />
         </span>
         {expanded && (
           <span className="text-sm font-medium whitespace-nowrap pr-3 truncate">{item.label}</span>
@@ -141,7 +143,7 @@ export default function AppSidebar({ onLogout, onSearch }: AppSidebarProps) {
 
   const groupLabel = (text: string) =>
     expanded ? (
-      <p className="px-6 pt-5 pb-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-500 whitespace-nowrap">
+      <p className="px-6 pt-5 pb-2 text-xs font-medium text-blue-300 whitespace-nowrap">
         {text}
       </p>
     ) : (
@@ -157,9 +159,11 @@ export default function AppSidebar({ onLogout, onSearch }: AppSidebarProps) {
       onMouseLeave={closePeek}
       onFocusCapture={openPeek}
       onBlurCapture={closePeek}
-      className={`fixed top-0 left-0 bottom-0 z-[60] bg-[#0b1120] text-slate-100 border-r border-white/[0.06] flex flex-col transition-[width] duration-200 ease-out overflow-x-hidden ${
+      className={`fixed top-0 left-0 bottom-0 z-[60] bg-[#0b2545] text-slate-100 flex flex-col transition-[width,transform] duration-200 ease-out overflow-x-hidden ${
         expanded ? 'w-60' : 'w-16'
-      } ${peek ? 'shadow-2xl shadow-slate-950/50' : ''}`}
+      } ${peek ? 'shadow-2xl shadow-slate-950/50' : ''} ${
+        mobileOpen ? '' : 'max-md:invisible max-md:-translate-x-full'
+      }`}
       aria-label="Primary navigation"
     >
       {/* Brand */}
@@ -173,7 +177,7 @@ export default function AppSidebar({ onLogout, onSearch }: AppSidebarProps) {
               <span className="font-semibold text-[15px] tracking-[-0.01em] block leading-none text-white">
                 Sudarshan
               </span>
-              <span className="text-xs text-slate-500 leading-none mt-1.5 block whitespace-nowrap">
+              <span className="text-xs text-blue-300 leading-none mt-1.5 block whitespace-nowrap">
                 Fraud intelligence
               </span>
             </span>
@@ -187,8 +191,8 @@ export default function AppSidebar({ onLogout, onSearch }: AppSidebarProps) {
           to={NAV_NEW_ANALYSIS.to}
           title={expanded ? undefined : NAV_NEW_ANALYSIS.label}
           aria-current={newActive ? 'page' : undefined}
-          className={`flex items-center justify-center gap-2 h-10 rounded-lg text-sm font-semibold text-white transition-colors shadow-sm shadow-blue-950/40 ${
-            newActive ? 'bg-blue-500' : 'bg-blue-600 hover:bg-blue-500'
+          className={`flex items-center justify-center gap-2 h-10 rounded text-sm font-semibold transition-colors ${
+            newActive ? 'bg-white text-blue-900' : 'bg-blue-50 text-blue-900 hover:bg-white'
           }`}
         >
           <NewIcon className="h-4 w-4 shrink-0" aria-hidden />
@@ -202,7 +206,7 @@ export default function AppSidebar({ onLogout, onSearch }: AppSidebarProps) {
             type="button"
             onClick={onSearch}
             title={expanded ? undefined : 'Search (Ctrl+K)'}
-            className="w-full flex items-center h-9 rounded-lg text-slate-400 hover:text-white bg-white/[0.04] hover:bg-white/[0.07] ring-1 ring-inset ring-white/[0.06] transition-colors"
+            className="w-full flex items-center h-9 rounded-lg text-blue-200 hover:text-white bg-white/[0.06] hover:bg-white/[0.1] transition-colors"
           >
             <span className="w-10 h-9 flex items-center justify-center shrink-0">
               <Search className="h-4 w-4" aria-hidden />
@@ -210,7 +214,7 @@ export default function AppSidebar({ onLogout, onSearch }: AppSidebarProps) {
             {expanded && (
               <>
                 <span className="text-sm flex-1 text-left whitespace-nowrap">Search</span>
-                <kbd className="mr-2 rounded-md bg-white/[0.08] px-1.5 py-0.5 text-[11px] font-medium text-slate-400 whitespace-nowrap">
+                <kbd className="mr-2 rounded-md bg-white/[0.08] px-1.5 py-0.5 text-[11px] font-medium text-blue-200 whitespace-nowrap">
                   Ctrl K
                 </kbd>
               </>
@@ -248,10 +252,9 @@ export default function AppSidebar({ onLogout, onSearch }: AppSidebarProps) {
         >
           <span className="w-12 h-12 flex items-center justify-center shrink-0">
             <span className="relative flex items-center justify-center">
-              <span className="h-8 w-8 rounded-full bg-blue-600 flex items-center justify-center text-white text-[13px] font-semibold">
+              <span className="h-8 w-8 rounded-full bg-blue-500 flex items-center justify-center text-white text-[13px] font-semibold">
                 {username?.[0]?.toUpperCase() || 'A'}
               </span>
-              <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-[#0b1120]" />
             </span>
           </span>
           {expanded && (
@@ -259,7 +262,7 @@ export default function AppSidebar({ onLogout, onSearch }: AppSidebarProps) {
               <span className="block text-sm font-medium text-slate-100 truncate leading-tight">
                 {username || 'Analyst'}
               </span>
-              <span className="block text-xs text-slate-500 truncate leading-tight mt-0.5 capitalize">
+              <span className="block text-xs text-blue-300 truncate leading-tight mt-0.5 capitalize">
                 {(role || 'analyst').replace('_', ' ')}
               </span>
             </span>
@@ -270,7 +273,7 @@ export default function AppSidebar({ onLogout, onSearch }: AppSidebarProps) {
               onClick={onLogout}
               aria-label="Sign out"
               title="Sign out"
-              className="h-8 w-8 mr-1 shrink-0 flex items-center justify-center rounded-md text-slate-400 hover:text-red-300 hover:bg-red-500/10 transition-colors"
+              className="h-8 w-8 mr-1 shrink-0 flex items-center justify-center rounded-md text-blue-200 hover:text-white hover:bg-white/10 transition-colors"
             >
               <LogOut className="h-4 w-4" aria-hidden />
             </button>
@@ -282,7 +285,7 @@ export default function AppSidebar({ onLogout, onSearch }: AppSidebarProps) {
           onClick={() => setCollapsed((v) => !v)}
           aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}
           title={collapsed ? 'Expand navigation' : 'Collapse navigation'}
-          className="w-full flex items-center h-9 rounded-lg text-slate-500 hover:text-slate-200 hover:bg-white/[0.04] transition-colors text-left select-none"
+          className="w-full hidden md:flex items-center h-9 rounded-lg text-blue-300 hover:text-white hover:bg-white/[0.06] transition-colors text-left select-none"
         >
           <span className="w-12 h-9 flex items-center justify-center shrink-0">
             {collapsed ? (

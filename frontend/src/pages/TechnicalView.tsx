@@ -1,5 +1,4 @@
-import { useState, type ReactNode } from 'react';
-import { motion } from 'motion/react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Terminal, Cpu, Search, Lock, Code, Package,
@@ -28,209 +27,17 @@ import { useAnalysis } from '../context/AnalysisContext';
 import { useRuntimeScreenshots } from '../hooks/useRuntimeScreenshots';
 import EvidenceSection from '../components/ui/EvidenceSection';
 import AnalysisTabs, { type AnalysisTab } from '../components/investigation/AnalysisTabs';
-import ActivitySummary from '../components/investigation/ActivitySummary';
 import RelationsGraph from '../components/investigation/RelationsGraph';
 import SecondaryApkPanel from '../components/investigation/SecondaryApkPanel';
 import MitreMatrix from '../components/investigation/MitreMatrix';
 import AskAiPopover from '../components/investigation/AskAiPopover';
 
 /**
- * Panel-level open state.
- *
- * These are lookup tables - permissions, exported components, trackers, raw
- * strings. They are the answer to a question the analyst has already decided
- * to ask.
- *
- * That deferral now belongs to the EvidenceSection wrapping each panel, which
- * owns the disclosure and carries the row count on its header. Leaving the
- * inner collapse in place as well meant opening a section revealed a second
- * collapsed header - two clicks to reach one table, and the outer count
- * promising content the panel then hid.
- *
- * Kept as a hook rather than deleted so the panels keep their existing
- * open/close control for a reader who wants to fold one table away without
- * closing the whole section.
+ * Open state for one panel. The EvidenceSection around it already folds, so a
+ * panel starts open: one click reaches the table, not two.
  */
 function useRowAccordion(_rowCount: number) {
   return useState(true);
-}
-
-// ─── Explainability Engine ────────────────────────────────────────────────────────
-
-/**
- * One titled group inside the overview.
- *
- * The overview had no headings at all: a chip row, then a grid of numbers,
- * then a card, then a table, each in its own box at the same visual weight and
- * with nothing saying what any of them was for. That is what made the page read
- * as generated - the reader has to infer the structure, so there isn't one.
- *
- * The heading sits *outside* the panel rather than in another bordered header,
- * which is what stops this becoming a fourth nested box. The numbered eyebrow
- * is load-bearing: these three groups are a sequence (what we saw → what we
- * concluded → what backs it up), so numbering them tells the reader where the
- * conclusion came from rather than just decorating the column.
- */
-/*
- * What a tab holds, before its tables do.
- *
- * Every evidence tab opened straight into the first accordion, so a reader
- * arriving at "Static" met a permissions table with no statement of how much
- * static evidence there was in total. These are the same counts the sections
- * below already carry on their headers, lifted to the top of the tab and
- * given the shape used on the overview - so the tab announces its own size,
- * and each figure links to the section it came from.
- *
- * Counts only, never derived rates: a tab summary that computes something the
- * evidence does not state is a finding invented by the layout.
- */
-function TabSummary({
-  items,
-}: {
-  items: { label: string; value: number; anchor: string; context: string }[];
-}) {
-  const present = items.filter((i) => i.value > 0);
-  if (present.length === 0) return null;
-
-  return (
-    <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
-      {present.map((item) => (
-        <a
-          key={item.label}
-          href={`#${item.anchor}`}
-          className="group block rounded-xl border border-slate-200 bg-white p-4 text-left shadow-[0_1px_2px_rgba(0,0,0,0.02)] transition-[transform,border-color,box-shadow] duration-150 hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-[0_4px_12px_rgba(15,23,42,0.06)] active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-        >
-          <span className={`${TYPOGRAPHY.label} block`}>{item.label}</span>
-          <span className="mt-2 block text-[30px] font-semibold leading-none tabular-nums tracking-[-0.03em] text-slate-900">
-            {item.value}
-          </span>
-          <span className="mt-2 block text-[13px] leading-tight tracking-[0.01em] text-slate-500">
-            {item.context}
-          </span>
-        </a>
-      ))}
-    </div>
-  );
-}
-
-function OverviewGroup({
-  eyebrow,
-  title,
-  blurb,
-  children,
-}: {
-  eyebrow: string;
-  title: string;
-  /**
-   * One sentence, in plain language, saying what the panel below is.
-   *
-   * Optional so a group with a self-evident heading can omit it - but the
-   * overview groups all set it deliberately. A heading alone tells an analyst
-   * who already knows the product what a panel is; it tells a bank manager
-   * reading a verdict nothing. This is the line that makes the page work for
-   * both readers, so it is content, not decoration.
-   */
-  blurb?: string;
-  children: ReactNode;
-}) {
-  /*
-   * The step and its content are one card, not a floating heading above a box.
-   *
-   * The three headings sat naked on the page while everything they introduced
-   * was boxed, so the page read as loose captions with unrelated panels under
-   * them - nothing said which heading owned which box, and the eye had to
-   * infer it from vertical order alone. Putting the heading inside the surface
-   * it describes is what makes a step a step.
-   */
-  return (
-    <section className="flex h-full flex-col rounded-[var(--card-radius)] border border-slate-200 bg-white p-5 shadow-[var(--card-elevation)] sm:p-6">
-      <div className="space-y-1">
-        {/*
-          Sentence case, and slate rather than blue. Uppercase is reserved for
-          badges in this product, and blue is the colour of things you can
-          press - "Step 1" is neither, so it was reading as a link shouting at
-          the heading directly beneath it.
-        */}
-        <p className="font-sans text-[13px] font-medium tracking-[0.01em] text-slate-500">
-          {eyebrow}
-        </p>
-        <h2 className={`${TYPOGRAPHY.h2} text-[22px]`}>{title}</h2>
-        {blurb && <p className={`${TYPOGRAPHY.helper} max-w-[68ch]`}>{blurb}</p>}
-      </div>
-      <div className="mt-5 min-w-0 flex-1">{children}</div>
-    </section>
-  );
-}
-
-/**
- * What the rules engine called this sample, and on what grounds.
- *
- * Previously a card containing two bordered grey boxes, each containing a
- * third bordered box - three nested surfaces to deliver two short strings, and
- * no relationship shown between them. Worse, the two could contradict each
- * other in silence: a classification of `trojan.rewardsteal` sat directly
- * above "No specific family signature matched", and the reader was left to
- * work out which one to believe.
- *
- * They are one fact, so they read as one sentence: the label, then the grounds
- * for it. When no rule matched, that is said plainly instead of being printed
- * as a second finding of equal weight.
- */
-function ExplainabilityEngine({ data }: { data: FraudCardData }) {
-  const family = data.family_classification;
-  const isNamed = Boolean(family) && family !== 'Unknown';
-  const rule = data.technical_view.matched_rule?.trim();
-
-  // The engine writes prose here when nothing fired, so a rule that names no
-  // rule is the "unmatched" case however it happens to be worded.
-  const matched = Boolean(rule) && !/^no\b/i.test(rule ?? '');
-
-  return (
-    /*
-      No card of its own: it is the body of the "What the engine concluded"
-      step, and that step is already a surface. A SocCard here put a bordered
-      panel inside a bordered panel to deliver one label and one sentence.
-    */
-    <div>
-      <SectionHeader
-        icon={<Cpu className="h-4 w-4" />}
-        title="Classification"
-      />
-      <div className="space-y-3 pt-4">
-        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <span
-            className={`text-xl font-semibold tracking-[-0.01em] ${
-              isNamed ? 'text-slate-900' : 'text-slate-500'
-            }`}
-          >
-            {isNamed ? family : 'No family assigned'}
-          </span>
-          <span
-            className={`${TYPOGRAPHY.badge} ${
-              matched
-                ? 'border-slate-300 bg-slate-100 text-slate-700'
-                : 'border-amber-300 bg-amber-50 text-amber-800'
-            }`}
-          >
-            {matched ? 'Rule matched' : 'No rule matched'}
-          </span>
-        </div>
-
-        {!matched && (
-          <p className={TYPOGRAPHY.bodySmall}>
-            No signature fired, so this label is a provisional grouping, not an
-            attribution.
-          </p>
-        )}
-
-        {matched && (
-          <p className="font-mono text-[15px] text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 leading-relaxed break-words">
-            {rule}
-          </p>
-        )}
-      </div>
-    </div>
-  );
 }
 
 // ─── APK Metadata ────────────────────────────────────────────────────────────────
@@ -1220,62 +1027,14 @@ export default function TechnicalView({ data }: { data: FraudCardData | null }) 
   const tabs: AnalysisTab[] = [
     {
       id: 'overview',
-      label: 'Overview',
+      label: 'All records',
       count: investigationBundle?.counts.evidenceRecords,
       anchors: ['evidence-registry'],
       content: (
         <>
-          {/*
-           * Three questions in reading order: how much did we find, what did we
-           * call it, and where is each record. Every group carries a plain
-           * heading, because the previous shape opened straight into a grid of
-           * numbers with no statement of what they counted - fine for the
-           * analyst who built it, opaque to the manager reading the verdict.
-           */}
-          {/*
-            Steps 1 and 2 answer short questions - how much did we find, and
-            what did we call it - and each was spending a full console width on
-            three numbers and one label. Side by side they fit one glance, and
-            `items-stretch` keeps their two cards the same height so the row
-            reads as a row rather than as two cards that happen to be adjacent.
-
-            Step 3 stays full width below: it is a filterable table of every
-            record in the case, and it is the reason anyone scrolls this far.
-          */}
-          <div className="grid grid-cols-1 items-stretch gap-4 xl:grid-cols-2">
-            <OverviewGroup
-              eyebrow="Step 1"
-              title="What this analysis recorded"
-              blurb="Counts taken directly from the run. Click any number to jump to the records behind it."
-            >
-              <ActivitySummary data={data} counts={investigationBundle?.counts} />
-            </OverviewGroup>
-
-            <OverviewGroup
-              eyebrow="Step 2"
-              title="What the engine concluded"
-              blurb="A deterministic rules engine assigns the label. No AI output contributes to it."
-            >
-              <ExplainabilityEngine data={data} />
-            </OverviewGroup>
+          <div id="evidence-registry" className="scroll-mt-28">
+            <EvidenceRegistrySection data={data} bundle={investigationBundle} loading={loading} />
           </div>
-
-          <OverviewGroup
-            eyebrow="Step 3"
-            title="The evidence behind the verdict"
-            blurb="Every record is individually traceable. Filter by source, or search the finding text."
-          >
-            <EvidenceSection
-              id="evidence-registry"
-              title="Evidence registry"
-              subtitle="Static, runtime and threat-correlation records"
-              count={investigationBundle?.counts.evidenceRecords}
-              icon={<Database className="h-4 w-4" />}
-              defaultOpen
-            >
-              <EvidenceRegistrySection data={data} bundle={investigationBundle} loading={loading} />
-            </EvidenceSection>
-          </OverviewGroup>
         </>
       ),
     },
@@ -1295,34 +1054,6 @@ export default function TechnicalView({ data }: { data: FraudCardData | null }) 
       ],
       content: (
         <>
-          <TabSummary
-            items={[
-              {
-                label: 'Permissions',
-                value: (data.all_permissions ?? []).length,
-                anchor: 'permissions',
-                context: 'Requested in the manifest',
-              },
-              {
-                label: 'Manifest findings',
-                value: (data.manifest_findings ?? []).length,
-                anchor: 'manifest-findings',
-                context: 'Components and flags of note',
-              },
-              {
-                label: 'Code findings',
-                value: (data.code_findings ?? []).length,
-                anchor: 'code-findings',
-                context: 'Matches in decompiled source',
-              },
-              {
-                label: 'Hardcoded secrets',
-                value: (data.hardcoded_secrets ?? []).length,
-                anchor: 'secrets',
-                context: 'Keys and tokens left in the build',
-              },
-            ]}
-          />
           <EvidenceSection
             id="permissions"
             title="Permissions"
@@ -1424,28 +1155,6 @@ export default function TechnicalView({ data }: { data: FraudCardData | null }) 
       anchors: ['dynamic-analysis', 'mitre', 'dangerous-apis', 'resilience'],
       content: (
         <>
-          <TabSummary
-            items={[
-              {
-                label: 'Runtime behaviours',
-                value: investigationBundle?.counts.runtimeBehaviors ?? 0,
-                anchor: 'dynamic-analysis',
-                context: 'Actions seen while the app ran',
-              },
-              {
-                label: 'MITRE techniques',
-                value: data.intelligence_report?.mitre_techniques_used?.length ?? 0,
-                anchor: 'mitre',
-                context: 'Mapped to the ATT&CK matrix',
-              },
-              {
-                label: 'Dangerous APIs',
-                value: (data.technical_view?.apis_fired ?? []).length,
-                anchor: 'dangerous-apis',
-                context: 'Sensitive calls actually invoked',
-              },
-            ]}
-          />
           <EvidenceSection
             id="dynamic-analysis"
             title="Runtime behaviour"
@@ -1517,16 +1226,6 @@ export default function TechnicalView({ data }: { data: FraudCardData | null }) 
       anchors: ['screenshots', 'impersonation', 'overlay-payloads'],
       content: (
         <>
-          <TabSummary
-            items={[
-              {
-                label: 'Screenshots',
-                value: screenshotEntries.length,
-                anchor: 'screenshots',
-                context: 'Frames captured in the sandbox',
-              },
-            ]}
-          />
           <EvidenceSection
             id="screenshots"
             title="Screenshots"
@@ -1575,25 +1274,6 @@ export default function TechnicalView({ data }: { data: FraudCardData | null }) 
       ],
       content: (
         <>
-          <TabSummary
-            items={[
-              {
-                label: 'Hardcoded endpoints',
-                value: (data.hardcoded_urls_ips ?? []).length,
-                anchor: 'network-capture',
-                context: 'URLs and IPs found in the build',
-              },
-              {
-                label: 'Secondary APKs',
-                value: (
-                  (data.dynamic_analysis as Record<string, unknown> | undefined)
-                    ?.secondary_apks as unknown[] | undefined ?? []
-                ).length,
-                anchor: 'secondary-apks',
-                context: 'Payloads dropped or bundled',
-              },
-            ]}
-          />
           <EvidenceSection
             id="network-capture"
             title="Network capture"
@@ -1717,27 +1397,15 @@ export default function TechnicalView({ data }: { data: FraudCardData | null }) 
   );
 
   return (
-    <motion.main
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.2 }}
-      className="technical-view max-w-[1920px] mx-auto p-4 sm:p-6 lg:p-8 space-y-6"
-    >
-      <div className="flex items-end justify-between border-b border-slate-200 pb-4">
-        <div>
-          <h1 className="text-2xl sm:text-[28px] font-semibold text-slate-900 tracking-[-0.025em]">Evidence</h1>
-          <div className="flex items-center gap-3 mt-2 text-sm">
-            <span className="font-semibold text-slate-900">{records} records</span>
-            <span className="text-slate-300">|</span>
-            <span className="text-red-700 font-medium">{counts.high} high</span>
-            <span className="text-slate-300">|</span>
-            <span className="text-amber-700 font-medium">{counts.medium} medium</span>
-            <span className="text-slate-300">|</span>
-            <span className="text-blue-700 font-medium">{counts.informational} informational</span>
-          </div>
-        </div>
-      </div>
+    <div className="mx-auto w-full max-w-[1600px]">
+      <header className="mb-5">
+        <h1 className="text-2xl font-semibold text-slate-900">Evidence</h1>
+        <p className="mt-1 text-slate-600">
+          {records} records: {counts.high} high, {counts.medium} medium, {counts.informational} for information. Select one
+          to see where it came from.
+        </p>
+      </header>
       <AnalysisTabs tabs={tabs} urlParam="section" />
-    </motion.main>
+    </div>
   );
 }

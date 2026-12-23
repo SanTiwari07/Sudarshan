@@ -84,10 +84,14 @@ async def test_register_succeeds_when_enabled(monkeypatch, tmp_path):
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
             "/api/v1/auth/register",
-            json={"username": "enabled_user", "password": "password123"},
+            # Asking for a role must not grant it.
+            json={"username": "enabled_user", "password": "password123", "role": "admin"},
         )
     assert resp.status_code == 201
     assert resp.json()["username"] == "enabled_user"
+    assert resp.json()["role"] == "analyst"
+    stored = await db.get_user_by_username("enabled_user")
+    assert stored["role"] == "analyst"
 
 
 # ─── Case visibility ───────────────────────────────────────────────────────────

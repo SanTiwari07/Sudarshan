@@ -66,6 +66,12 @@ export type FRSBreakdown = {
   verdict_floored_for_incomplete_exercise?: boolean;
   dynamic_ran?: boolean;
   dynamic_conclusive?: boolean;
+  /** How many of the planned sandbox goals were reached. */
+  dynamic_coverage?: {
+    dynamic_complete?: boolean;
+    goals_total?: number;
+    goals_successful?: number;
+  };
   /**
    * Why the dynamic axis could not be scored. "We observed nothing bad" and
    * "we never got to look" must not render identically.

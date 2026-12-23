@@ -1,5 +1,5 @@
 import type { FraudCardData } from '../types/case';
-import type { LedgerLine, LedgerScope } from '../types/investigation';
+import type { LedgerLine } from '../types/investigation';
 import { axisDisplayName } from './evidenceParser';
 
 /**
@@ -167,25 +167,4 @@ export function buildLedgerLines(data: FraudCardData): LedgerLine[] {
   }
 
   return lines;
-}
-
-export function filterLedgerByScope(lines: LedgerLine[], scope: LedgerScope): LedgerLine[] {
-  if (scope === 'full') return lines;
-  if (scope === 'stei') return lines.filter((l) => l.component === 'stei');
-  if (scope === 'dynamic') return lines.filter((l) => l.component === 'dynamic');
-  if (scope === 'correlation') return lines.filter((l) => l.component === 'correlation');
-  if (scope === 'banking') return lines.filter((l) => l.component === 'banking_impact');
-  return lines.filter((l) => l.axis === scope);
-}
-
-export function estimateBaseFrs(data: FraudCardData): number {
-  const frs = data.frs_breakdown;
-  if (!frs) return data.base_score;
-  const axesUsed = getAxesUsed(data);
-  return (
-    computeWeightedContribution('stei', frs.stei, axesUsed) +
-    computeWeightedContribution('dynamic', frs.dynamic, axesUsed) +
-    computeWeightedContribution('correlation', frs.correlation, axesUsed) +
-    computeWeightedContribution('banking_impact', frs.banking_impact, axesUsed)
-  );
 }

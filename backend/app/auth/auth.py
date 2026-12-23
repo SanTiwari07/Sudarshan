@@ -278,10 +278,14 @@ require_admin    = require_role("admin")
 
 # ─── Request / Response Models ────────────────────────────────────────────────
 
+SELF_REGISTERED_ROLE = "analyst"
+
+
 class RegisterRequest(BaseModel):
+    # No `role`: a new account cannot choose its own privileges. Older clients
+    # still send one, and it is ignored.
     username: str
     password: str
-    role: str = "analyst"
 
 class LoginRequest(BaseModel):
     username: str
@@ -332,20 +336,20 @@ async def register(request: Request, req: RegisterRequest):
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
 
     hashed = hash_password(req.password)
-    user_id = await create_user(req.username, hashed, req.role)
+    user_id = await create_user(req.username, hashed, SELF_REGISTERED_ROLE)
     await audit_service.record(
         Action.USER_CREATED,
         actor_username=req.username,
         target_type="user",
         target_id=str(user_id),
-        detail={"role": req.role, "via": "self_registration"},
+        detail={"role": SELF_REGISTERED_ROLE, "via": "self_registration"},
         request=request,
     )
-    logger.info(f"[Auth] Registered user: {req.username} role={req.role}")
+    logger.info(f"[Auth] Registered user: {req.username} role={SELF_REGISTERED_ROLE}")
     return UserInfo(
         id=user_id,
         username=req.username,
-        role=req.role,
+        role=SELF_REGISTERED_ROLE,
         created_at=datetime.now(timezone.utc).isoformat(),
     )
 

@@ -13,29 +13,29 @@ type SeverityVisual = {
 function severityVisual(severity?: string): SeverityVisual {
   const raw = (severity || 'info').toLowerCase();
   if (raw.includes('critical')) {
-    return { label: 'CRITICAL', dot: 'bg-red-500', text: 'text-red-700' };
+    return { label: 'Critical', dot: 'bg-red-500', text: 'text-red-700' };
   }
   if (raw.includes('high')) {
-    return { label: 'HIGH', dot: 'bg-orange-500', text: 'text-orange-700' };
+    return { label: 'High', dot: 'bg-orange-500', text: 'text-orange-700' };
   }
   if (raw === 'good' || raw.includes('positive')) {
-    return { label: 'GOOD', dot: 'bg-emerald-500', text: 'text-emerald-700' };
+    return { label: 'Good', dot: 'bg-emerald-500', text: 'text-emerald-700' };
   }
   if (raw.includes('warning') || raw.startsWith('med') || raw.includes('moderate')) {
-    return { label: raw.includes('warning') ? 'WARNING' : 'MODERATE', dot: 'bg-amber-500', text: 'text-amber-800' };
+    return { label: raw.includes('warning') ? 'Warning' : 'Medium', dot: 'bg-amber-500', text: 'text-amber-800' };
   }
   if (raw.includes('low')) {
-    return { label: 'LOW', dot: 'bg-sky-500', text: 'text-sky-700' };
+    return { label: 'Low', dot: 'bg-sky-500', text: 'text-sky-700' };
   }
-  const formatted = formatSeverityLabel(severity || '').toUpperCase();
+  const formatted = raw === 'info' ? 'Info' : formatSeverityLabel(severity || '');
   return { label: formatted, dot: 'bg-slate-400', text: 'text-slate-600' };
 }
 
 export function SeverityIndicator({ severity }: { severity?: string }) {
   const v = severityVisual(severity);
   return (
-    <span className={`inline-flex items-center gap-1.5 text-[13px] font-semibold tracking-wide ${v.text}`}>
-      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${v.dot}`} aria-hidden />
+    <span className={`inline-flex items-center gap-1.5 text-sm font-semibold ${v.text}`}>
+      <span className={`h-2 w-2 rounded-full shrink-0 ${v.dot}`} aria-hidden />
       {v.label}
     </span>
   );
@@ -44,18 +44,19 @@ export function SeverityIndicator({ severity }: { severity?: string }) {
 function sourceMeta(evidence: InvestigationEvidence): { label: string; icon: ReactNode } {
   const src = formatEvidenceSource(evidence);
   if (evidence.category === 'runtime' || src === 'Runtime Analysis') {
-    return { label: 'Runtime', icon: <Activity className="h-3 w-3" aria-hidden /> };
+    return { label: 'While running', icon: <Activity className="h-3.5 w-3.5" aria-hidden /> };
   }
-  if (src === 'Threat Intelligence') {
-    return { label: 'Threat', icon: <Globe className="h-3 w-3" aria-hidden /> };
+  // Scenario rows are read out of the file; no database was involved.
+  if (src === 'Threat Intelligence' && evidence.category !== 'scenario') {
+    return { label: 'Database', icon: <Globe className="h-3.5 w-3.5" aria-hidden /> };
   }
-  return { label: 'Static', icon: <FileCode className="h-3 w-3" aria-hidden /> };
+  return { label: 'In the file', icon: <FileCode className="h-3.5 w-3.5" aria-hidden /> };
 }
 
 export function SourceIndicator({ evidence }: { evidence: InvestigationEvidence }) {
   const { label, icon } = sourceMeta(evidence);
   return (
-    <span className="inline-flex items-center gap-1 text-[13px] font-medium text-slate-600">
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-sm text-slate-600">
       <span className="text-slate-500">{icon}</span>
       {label}
     </span>

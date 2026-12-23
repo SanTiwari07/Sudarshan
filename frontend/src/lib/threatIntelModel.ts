@@ -439,17 +439,10 @@ export function buildThreatDna(data: FraudCardData, bundle: InvestigationBundle 
     },
     {
       label: 'Remote Access',
-      observation: ratHit
-        ? 'statically_declared'
-        : data.has_reflection
-          ? 'inferred'
-          : 'not_observed',
+      // Reflection is not a sign of remote control: most ordinary apps use it.
+      observation: ratHit ? 'statically_declared' : 'not_observed',
       evidenceIds: [],
-      rationale: ratHit
-        ? 'Runtime.exec / ProcessBuilder APIs fired'
-        : data.has_reflection
-          ? 'Reflection present, but no direct remote-execution API matched'
-          : 'No remote execution APIs matched',
+      rationale: ratHit ? 'Contains code that runs system commands' : 'No remote execution APIs matched',
     },
   ];
 

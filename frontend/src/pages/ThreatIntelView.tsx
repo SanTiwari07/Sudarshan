@@ -63,7 +63,7 @@ function SupportingIntelligence({
     tabs.push({
       id: 'dna',
       label: 'Fraud behaviours',
-      count: dna.length,
+      count: dna.filter((t) => t.observation !== 'not_observed').length,
       content: <ThreatDnaPanel traits={dna} />,
     });
   }

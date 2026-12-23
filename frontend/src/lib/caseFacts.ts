@@ -203,9 +203,24 @@ export function scoreNote(data: FraudCardData): string | null {
   if (!Number.isFinite(total) || !Number.isFinite(base) || total - base < 1) return null;
   const copy = lookalike(data);
   if (copy && total >= 75) {
-    return `The four parts give ${base.toFixed(1)}. The score was raised to ${total.toFixed(0)} because a fixed rule treats any copy of a bank's app as high risk.`;
+    return `The parts add up to ${base.toFixed(1)}. The score was raised to ${total.toFixed(0)} because a fixed rule treats any copy of a bank's app as high risk.`;
   }
-  return `The four parts give ${base.toFixed(1)}. Fixed rules raised the final score to ${total.toFixed(1)}.`;
+  return `The parts add up to ${base.toFixed(1)}. Fixed rules raised the final score to ${total.toFixed(1)}.`;
+}
+
+/** The AI narrative, or nothing when the AI did not write one. */
+export function aiSummary(data: FraudCardData, sentences = 2): string | null {
+  const text = data.intelligence_report?.plain_english_narrative || data.executive_view?.plain_english_narrative || '';
+  if (!text || /deterministic|bypass|api key|auth_failed|invalid_argument|providers? failed|quota/i.test(text)) return null;
+  const parts = text.replace(/\s+/g, ' ').trim().match(/[^.!?]+[.!?]+/g);
+  return parts ? parts.slice(0, sentences).join(' ').trim() : text.trim();
+}
+
+/** How much of the planned sandbox work was left undone, when some was. */
+export function sandboxGaps(data: FraudCardData): string | null {
+  const c = data.frs_breakdown?.dynamic_coverage;
+  if (!c || c.dynamic_complete || !c.goals_total) return null;
+  return `It fully covered ${c.goals_successful ?? 0} of ${c.goals_total} planned checks, so other behaviour may have been missed.`;
 }
 
 export type SourceState = { label: string; state: 'used' | 'partial' | 'not used'; detail: string };
@@ -217,13 +232,14 @@ export function analysisSources(
 ): SourceState[] {
   const frs = data.frs_breakdown;
   const active = providers.filter((p) => p.status === 'active').map((p) => p.name);
-  const narrative = data.intelligence_report?.plain_english_narrative ?? '';
-  const aiUsed = Boolean(narrative) && !/deterministic|bypass|api key|auth_failed|quota/i.test(narrative);
+  const aiUsed = aiSummary(data) !== null;
   return [
     { label: 'App file', state: 'used', detail: 'Permissions, code and text were read.' },
     frs?.dynamic_ran
       ? frs.dynamic_conclusive
-        ? { label: 'Sandbox run', state: 'used', detail: 'The app was run and its behaviour counted towards the score.' }
+        ? sandboxGaps(data)
+          ? { label: 'Sandbox run', state: 'partial', detail: `The app was run, and what was seen counts towards the score. ${sandboxGaps(data)}` }
+          : { label: 'Sandbox run', state: 'used', detail: 'The app was run and its behaviour counted towards the score.' }
         : { label: 'Sandbox run', state: 'partial', detail: 'The app ran, but not far enough to count towards the score.' }
       : { label: 'Sandbox run', state: 'not used', detail: 'The app was not run.' },
     data.vide?.available

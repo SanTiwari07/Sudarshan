@@ -7,9 +7,9 @@ import { InvestigationUIProvider, useInvestigationUI } from './InvestigationUICo
  * The drawer stack.
  *
  * Before this, five overlays kept independent state that did not coordinate:
- * `openEvidence` cleared two siblings but not the ledger or the influence
- * detail, and `openLedger` / `openInfluenceDetail` cleared nothing at all.
- * Since the ledger opens evidence and the influence detail opens the ledger,
+ * `openEvidence` cleared two siblings but not the ledger or the score
+ * detail, and opening either of those cleared nothing at all.
+ * Since the ledger opened evidence and the score detail opened the ledger,
  * three overlays could be live simultaneously with no way back to the one
  * underneath.
  */
@@ -69,10 +69,10 @@ describe('drawer stack', () => {
     expect(result.current.canGoBack).toBe(false);
   });
 
-  it('supports the influence -> ledger -> evidence chain three deep', () => {
+  it('supports a chain of drawers three deep', () => {
     const { result } = useUI();
 
-    act(() => result.current.openInfluenceDetail('dynamic'));
+    act(() => result.current.openFindingExplanation('accessibility_abuse' as never));
     act(() => result.current.openLedger('dynamic'));
     act(() => result.current.openEvidence('EVID-100'));
 
@@ -83,10 +83,9 @@ describe('drawer stack', () => {
     expect(result.current.activeDrawer?.kind).toBe('score-ledger');
 
     act(() => result.current.closeLedger());
-    expect(result.current.activeDrawer?.kind).toBe('score-influence');
-    expect(result.current.influenceAxis).toBe('dynamic');
+    expect(result.current.activeDrawer?.kind).toBe('finding-explanation');
 
-    act(() => result.current.closeInfluenceDetail());
+    act(() => result.current.closeAllDrawers());
     expect(result.current.activeDrawer).toBeNull();
   });
 
@@ -101,7 +100,6 @@ describe('drawer stack', () => {
       result.current.drawerEvidenceId !== null,
       result.current.explanationFindingId !== null,
       result.current.findingEvidenceId !== null,
-      result.current.influenceDetailOpen,
     ].filter(Boolean);
 
     expect(live).toHaveLength(1);
@@ -136,7 +134,7 @@ describe('drawer stack', () => {
   it('closeAllDrawers empties the whole stack', () => {
     const { result } = useUI();
 
-    act(() => result.current.openInfluenceDetail('static'));
+    act(() => result.current.openEvidence('EVID-001'));
     act(() => result.current.openLedger('full'));
     act(() => result.current.closeAllDrawers());
 

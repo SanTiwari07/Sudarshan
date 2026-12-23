@@ -290,7 +290,7 @@ export default function History() {
           <div className="overflow-x-auto">
             <table className="w-full">
               <thead className="bg-slate-50/70">
-                <tr className="text-left text-xs font-semibold uppercase tracking-[0.06em] text-slate-500">
+                <tr className="text-left text-sm font-medium text-slate-600">
                   <th className="px-5 py-3">Application</th>
                   <th className="px-4 py-3">Verdict</th>
                   <th className="px-4 py-3">Risk score</th>

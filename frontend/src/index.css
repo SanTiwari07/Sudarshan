@@ -12,14 +12,14 @@
     --radius-lg: 8px;
     
     /* Premium Palette: BOI Blue + Clean Slate + Tactical Security Accents */
-    --color-boi-blue: #1e3a8a;
-    --color-boi-blue-dark: #172554;
-    --color-soc-bg: #0b0f19; /* Immersive dark slate background for analytics sections */
+    --color-boi-blue: #173f75;
+    --color-boi-blue-dark: #0d2546;
+    --color-soc-bg: #0b2545; /* Immersive dark slate background for analytics sections */
     --color-surface-dark: #111827;
     --color-border-dark: #1f2937;
 
     /* Global Surface System */
-    --surface-page: #f4f6fa;       /* Cool neutral canvas; cards read as white on it */
+    --surface-page: #f3f5f8;       /* Cool neutral canvas; panels read as white on it */
     --surface-card: #ffffff;       /* Primary card surface */
     --surface-secondary: #f1f5f9;  /* slate-100 for secondary inner areas */
     --surface-active: #e2e8f0;     /* slate-200 for active states */
@@ -38,12 +38,12 @@
      * Deliberately colourless: the palette above is unchanged, and these
      * tokens describe shape and rhythm only.
      */
-    --card-radius: 16px;   /* the one card corner */
-    --tile-radius: 12px;   /* tiles and inner surfaces, one step down */
+    --card-radius: 6px;    /* the one card corner */
+    --tile-radius: 4px;    /* tiles and inner surfaces, one step down */
     --card-pad: 20px;      /* card padding, 24px on roomy cards */
     --card-gap: 16px;      /* gap between sibling cards */
     --bar-height: 4px;     /* progress and confidence tracks */
-    --card-elevation: 0 1px 2px rgba(15, 23, 42, 0.03);
+    --card-elevation: none;
   }
 
   /* Hide scrollbars globally but keep functionality */
@@ -61,10 +61,12 @@
     /* Wide content scrolls inside its own container, never by moving the page
        - which would carry the verdict off screen with it. */
     overflow-x: hidden;
-    /* cv11 = single-storey g, ss03 = disambiguated punctuation. Both make
-       package names and hashes read cleanly at 11-12px. */
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11", "ss03";
     text-rendering: optimizeLegibility;
+  }
+
+  :focus-visible {
+    outline: 2px solid theme('colors.blue.500');
+    outline-offset: 2px;
   }
 
   /* Numerals must never reflow as a value ticks. */
@@ -144,7 +146,7 @@
    * bank manager is here for - sat marooned in whitespace beside it.
    */
   .case-page {
-    @apply w-full min-w-0 max-w-[1600px] mx-auto space-y-4;
+    @apply w-full min-w-0 max-w-[1320px] mx-auto space-y-4;
   }
 
   .technical-view {
@@ -285,7 +287,7 @@
   }
 
   .upload-progress-bar {
-    box-shadow: 0 0 8px rgba(30, 58, 138, 0.35);
+    box-shadow: none;
   }
 
   .score-ring-progress {

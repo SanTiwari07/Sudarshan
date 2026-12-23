@@ -835,11 +835,14 @@ function InvestigationChatBody({ data }: { data: FraudCardData }) {
   }, [data?.sha256, messages]);
 
   const starters = [
-    { title: 'Score Calculation', question: 'Explain the risk score calculation' },
-    { title: 'Banking Targets', question: 'What banking targets were identified?' },
-    { title: 'Concealed Payload', question: 'Explain the concealed payload risk' },
-    { title: 'Runtime Summary', question: 'Show runtime evidence summary' },
-    { title: 'SOC Response', question: 'What actions should the SOC take?' },
+    { title: 'Score', question: 'Explain the risk score calculation' },
+    { title: 'Banks', question: 'What banking targets were identified?' },
+    // Only offered when there is something to explain.
+    ...(data?.frs_breakdown?.concealed_payload
+      ? [{ title: 'Hidden code', question: 'Explain the concealed payload risk' }]
+      : []),
+    { title: 'Sandbox', question: 'Show runtime evidence summary' },
+    { title: 'Next steps', question: 'What actions should the SOC take?' },
   ];
   const [input, setInput] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
@@ -1317,19 +1320,19 @@ function InvestigationChatBody({ data }: { data: FraudCardData }) {
             commit to.
           */}
           {messages.length <= 1 && starters.length > 0 && (
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
               {starters.map((card) => (
                 <button
                   key={card.question}
                   type="button"
                   onClick={() => sendMessage(card.question)}
                   disabled={isStreaming}
-                  className="group rounded-xl border border-slate-200 bg-white p-3.5 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-[transform,border-color,box-shadow] duration-150 hover:-translate-y-0.5 hover:border-blue-300 hover:shadow-xs active:translate-y-0 active:scale-[0.99] disabled:opacity-50 disabled:hover:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 cursor-pointer"
+                  className="group rounded-xl border border-slate-200 bg-white p-3.5 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-[transform,border-color,box-shadow] duration-150 hover:border-blue-400 hover:shadow-xs active:translate-y-0 active:scale-[0.99] disabled:opacity-50 disabled:hover:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 cursor-pointer"
                 >
-                  <span className="block font-sans text-xs font-bold uppercase tracking-wider text-blue-600">
+                  <span className="block text-sm font-semibold text-slate-900">
                     {card.title}
                   </span>
-                  <span className="mt-1 block font-sans text-[13px] font-medium leading-snug text-slate-800 group-hover:text-slate-950">
+                  <span className="mt-0.5 block text-sm leading-snug text-slate-600 group-hover:text-slate-900">
                     {card.question}
                   </span>
                 </button>

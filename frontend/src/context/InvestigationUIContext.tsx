@@ -2,15 +2,14 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { useSearchParams } from 'react-router-dom';
 import type { LedgerScope } from '../types/investigation';
 import type { TechnicalFindingId } from '../lib/technicalFindings';
-import type { ScoreInfluenceAxis } from '../lib/scoreInfluenceModel';
 
 /**
  * Investigation overlay state, as a stack.
  *
  * Previously this held five independent booleans and ids, and they did not
  * coordinate. `openEvidence` cleared two of its siblings but not the score
- * ledger or the influence detail; `openLedger` and `openInfluenceDetail`
- * cleared nothing at all. Since the ledger opens evidence and the influence
+ * ledger or the score detail, and opening either of those cleared nothing at
+ * all. Since the ledger opened evidence and the score
  * detail opens the ledger, three overlays could be live at once, layered by
  * whatever z-index each had hand-rolled, with no way back to the one
  * underneath - closing the top one just revealed a panel the reader had
@@ -60,7 +59,6 @@ export type DrawerRequest =
   | { kind: 'evidence'; id: string }
   | { kind: 'finding-explanation'; id: TechnicalFindingId }
   | { kind: 'finding-evidence'; id: TechnicalFindingId }
-  | { kind: 'score-influence'; axis: ScoreInfluenceAxis }
   | { kind: 'score-ledger'; scope: LedgerScope }
   | { kind: 'workflow-stage'; stageIndex: number }
   | { kind: 'target-detail' };
@@ -98,10 +96,6 @@ type InvestigationUIContextValue = {
   atLeastAnalyst: boolean;
   /** True at the deepest level. Fixed true - raw forensic dumps always show. */
   isForensic: boolean;
-  influenceDetailOpen: boolean;
-  influenceAxis: ScoreInfluenceAxis | null;
-  openInfluenceDetail: (axis: ScoreInfluenceAxis) => void;
-  closeInfluenceDetail: () => void;
   openWorkflowStage: (stageIndex: number) => void;
   openTargetDetail: () => void;
 };
@@ -110,7 +104,6 @@ const InvestigationUIContext = createContext<InvestigationUIContextValue | null>
 
 function sameRequest(a: DrawerRequest | undefined, b: DrawerRequest): boolean {
   if (!a || a.kind !== b.kind) return false;
-  if (a.kind === 'score-influence' && b.kind === 'score-influence') return a.axis === b.axis;
   if (a.kind === 'score-ledger' && b.kind === 'score-ledger') return a.scope === b.scope;
   if (a.kind === 'workflow-stage' && b.kind === 'workflow-stage') return a.stageIndex === b.stageIndex;
   if (a.kind === 'target-detail' && b.kind === 'target-detail') return true;
@@ -187,10 +180,6 @@ export function InvestigationUIProvider({ children }: { children: React.ReactNod
     [pushDrawer],
   );
 
-  const openInfluenceDetail = useCallback(
-    (axis: ScoreInfluenceAxis) => pushDrawer({ kind: 'score-influence', axis }),
-    [pushDrawer],
-  );
 
   const openLedger = useCallback(
     (scope: LedgerScope = 'full') => pushDrawer({ kind: 'score-ledger', scope }),
@@ -255,10 +244,6 @@ export function InvestigationUIProvider({ children }: { children: React.ReactNod
       atLeastAnalyst: FIXED_DEPTH !== 'summary',
       isForensic: FIXED_DEPTH === 'forensic',
 
-      influenceDetailOpen: activeDrawer?.kind === 'score-influence',
-      influenceAxis: activeDrawer?.kind === 'score-influence' ? activeDrawer.axis : null,
-      openInfluenceDetail,
-      closeInfluenceDetail: popAndClearParams,
 
       openWorkflowStage,
       openTargetDetail,
@@ -273,7 +258,6 @@ export function InvestigationUIProvider({ children }: { children: React.ReactNod
       openEvidence,
       openFindingExplanation,
       openFindingEvidence,
-      openInfluenceDetail,
       openWorkflowStage,
       openTargetDetail,
       timelineFocusMs,

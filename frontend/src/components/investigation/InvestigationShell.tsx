@@ -62,7 +62,10 @@ function InvestigationChrome({
         chrome that is meant to be identical everywhere visibly moved and
         resized as you changed tabs.
       */}
-      <CaseBar data={analysisResult} />
+      <CaseBar
+        data={analysisResult}
+        aside={section !== 'ask' && <AnalystNotesPanel sha256={analysisResult.sha256} />}
+      />
       <div className={contentClassName}>{children}</div>
       {bundle && (
         <InvestigationDrawers
@@ -71,14 +74,6 @@ function InvestigationChrome({
           rawRuntime={runtimeEvidenceRaw}
         />
       )}
-      {/*
-        Not on Ask.
-
-        The notes launcher is a floating button in the bottom-right corner,
-        which on the assistant page lands on top of the composer - a second
-        place to type about the case, overlapping the first.
-      */}
-      {section !== 'ask' && <AnalystNotesPanel sha256={analysisResult.sha256} />}
     </>
   );
 }

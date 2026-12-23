@@ -2,8 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import type { FraudCardData } from '../../types/case';
 import type { InvestigationBundle } from '../../types/investigation';
 import { useAnalysis } from '../../context/AnalysisContext';
-import SocCard from '../ui/Card';
-import SectionHeader from '../ui/SectionHeader';
 import ScreenshotLightbox from './ScreenshotLightbox';
 import ScreenshotDiagnosticsCard from './ScreenshotDiagnosticsCard';
 import { fetchScreenshotBlob } from '../../lib/screenshots';
@@ -11,7 +9,6 @@ import {
   entryFilename,
   formatScreenshotTime,
   screenshotDescription,
-  screenshotStageLabel,
   type ScreenshotManifestEntry,
 } from '../../lib/screenshotManifest';
 import { useRuntimeScreenshots } from '../../hooks/useRuntimeScreenshots';
@@ -21,12 +18,11 @@ import {
   SCREENSHOT_STATE_COPY,
   type ScreenshotUxState,
 } from '../../lib/investigationRuntime';
-import { Camera, Loader2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 
 function ScreenshotTile({
   sha256,
   entry,
-  index,
   title,
   mitre,
   evidenceId,
@@ -34,7 +30,6 @@ function ScreenshotTile({
 }: {
   sha256: string;
   entry: ScreenshotManifestEntry;
-  index: number;
   title: string;
   mitre?: string;
   evidenceId?: string;
@@ -79,7 +74,6 @@ function ScreenshotTile({
   }, [sha256, entry]);
 
   const time = formatScreenshotTime(entry.timestamp_ms);
-  const stage = screenshotStageLabel(entry);
   const description = screenshotDescription(entry);
 
   if (failed) {
@@ -95,12 +89,12 @@ function ScreenshotTile({
       type="button"
       onClick={onZoom}
       disabled={!src && loading}
-      className="group text-left rounded-md border border-slate-200 overflow-hidden bg-white hover:border-slate-400 hover:shadow-[0_1px_2px_rgba(0,0,0,0.02)] transition-all duration-150 focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500 disabled:opacity-70"
+      className="group min-w-0 text-left focus-visible:outline-none disabled:opacity-70"
     >
-      <div className="aspect-[9/16] w-full max-h-[240px] bg-slate-50 relative overflow-hidden">
+      <div className="aspect-[9/20] w-full overflow-hidden rounded-lg border border-slate-300 bg-slate-50 relative group-hover:border-blue-600 group-focus-visible:ring-2 group-focus-visible:ring-blue-600">
         {loading && (
-          <div className="absolute inset-0 animate-pulse bg-gradient-to-br from-slate-50 to-slate-100 flex items-center justify-center text-[13px] text-slate-450 font-mono">
-            LOADING…
+          <div className="absolute inset-0 animate-pulse bg-gradient-to-br from-slate-50 to-slate-100 flex items-center justify-center text-sm text-slate-500">
+            Loading
           </div>
         )}
         {src && (
@@ -108,27 +102,13 @@ function ScreenshotTile({
             src={src}
             alt={title}
             loading="lazy"
-            className="w-full h-full object-cover object-top group-hover:scale-[1.01] transition-transform duration-200"
+            className="h-full w-full object-cover object-top"
           />
         )}
-        <div className="absolute top-1.5 left-1.5 flex flex-wrap gap-1">
-          <span className="text-[13px] font-mono font-semibold px-1 py-0.2 rounded bg-slate-900/80 text-white">
-            {String(index + 1).padStart(2, '0')}
-          </span>
-          {evidenceId && (
-            <span className="text-[13px] font-mono font-semibold px-1 py-0.2 rounded bg-blue-700 text-white">{evidenceId}</span>
-          )}
-          {mitre && (
-            <span className="text-[13px] font-mono font-semibold px-1 py-0.2 rounded bg-slate-900/90 text-white">{mitre}</span>
-          )}
-        </div>
       </div>
-      <div className="p-2 border-t border-slate-150 space-y-0.5 bg-slate-50/20">
-        <div className="flex items-center justify-between gap-2 text-[13px] text-slate-500 font-mono">
-          <span>{time}</span>
-          <span className="font-semibold text-blue-800 truncate">{stage}</span>
-        </div>
-        <div className="text-[13px] font-semibold text-slate-800 line-clamp-1 leading-tight">{description}</div>
+      <div className="mt-2 text-sm text-slate-800 line-clamp-2">{description}</div>
+      <div className="text-xs tabular-nums text-slate-500">
+        {[time, evidenceId, mitre].filter(Boolean).join(', ')}
       </div>
     </button>
   );
@@ -247,38 +227,33 @@ export default function ScreenshotGallery({
     capturing && visibleEntries.length === 0 && (expected > 0 || caseLoading);
 
   return (
-    <SocCard id="runtime-screenshots" className="overflow-hidden">
-      <SectionHeader
-        icon={<Camera className="h-4 w-4" />}
-        title="Screenshot appendix"
-        subtitle="Artifact browser - filter by quality, correlation, and claim type"
-      />
-      <div className="p-4 sm:p-5 space-y-4">
+    <div id="runtime-screenshots">
+      <div className="space-y-4">
         {entries.some((e) => visualFromEntry(e)) && (
-          <div className="flex flex-wrap gap-2 text-[13px]">
+          <div className="flex flex-wrap gap-2 text-sm">
             <select
-              className="border border-slate-200 rounded px-2 py-1 bg-white"
+              className="rounded border border-slate-300 bg-white px-2 py-1.5"
               value={qualityFilter}
               onChange={(e) => setQualityFilter(e.target.value)}
               aria-label="Filter by quality"
             >
-              <option value="all">All quality</option>
+              <option value="all">Any quality</option>
               <option value="A">A</option>
               <option value="B">B</option>
               <option value="C">C</option>
               <option value="D">D</option>
             </select>
             <select
-              className="border border-slate-200 rounded px-2 py-1 bg-white"
+              className="rounded border border-slate-300 bg-white px-2 py-1.5"
               value={correlationFilter}
               onChange={(e) => setCorrelationFilter(e.target.value)}
               aria-label="Filter by correlation"
             >
-              <option value="all">All correlation</option>
-              <option value="causal">causal</option>
-              <option value="linked">linked</option>
-              <option value="temporal">temporal</option>
-              <option value="unresolved">unresolved</option>
+              <option value="all">Any link to evidence</option>
+              <option value="causal">Caused by it</option>
+              <option value="linked">Linked</option>
+              <option value="temporal">Same moment</option>
+              <option value="unresolved">No link found</option>
             </select>
           </div>
         )}
@@ -292,8 +267,7 @@ export default function ScreenshotGallery({
 
         {visibleEntries.length > 0 && (
           <>
-            <p className="text-xs text-slate-600">Tap a screenshot to inspect the captured application state.</p>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-x-5 gap-y-6">
               {visibleEntries.map((entry, index) => {
                 const file = entryFilename(entry);
                 const meta = evidenceByShot.get(file) || evidenceByShot.get(entry.screenshot_id || '');
@@ -303,7 +277,6 @@ export default function ScreenshotGallery({
                     key={entry.id || entry.screenshot_id || file || index}
                     sha256={data.sha256}
                     entry={entry}
-                    index={index}
                     title={title}
                     mitre={meta?.mitre}
                     evidenceId={meta?.id}
@@ -312,9 +285,6 @@ export default function ScreenshotGallery({
                 );
               })}
             </div>
-            {visibleEntries.length > 0 && (
-              <p className="text-[13px] text-slate-500">Captured during sandbox execution.</p>
-            )}
           </>
         )}
 
@@ -334,6 +304,6 @@ export default function ScreenshotGallery({
           onIndexChange={setLightboxIndex}
         />
       )}
-    </SocCard>
+    </div>
   );
 }

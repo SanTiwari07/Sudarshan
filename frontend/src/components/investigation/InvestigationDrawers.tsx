@@ -5,7 +5,6 @@ import ScoreLedgerSlideOver from './ScoreLedgerSlideOver';
 import EvidenceDrawer from './EvidenceDrawer';
 import FindingExplanationDrawer from './FindingExplanationDrawer';
 import FindingEvidenceDrawer from './FindingEvidenceDrawer';
-import ScoreInfluenceDetailDrawer from './ScoreInfluenceDetailDrawer';
 import WorkflowStageDrawer from './WorkflowStageDrawer';
 import TargetDetailDrawer from './TargetDetailDrawer';
 
@@ -46,8 +45,6 @@ export default function InvestigationDrawers({
       return <FindingExplanationDrawer data={data} bundle={bundle} rawRuntime={rawRuntime} />;
     case 'finding-evidence':
       return <FindingEvidenceDrawer data={data} bundle={bundle} rawRuntime={rawRuntime} />;
-    case 'score-influence':
-      return <ScoreInfluenceDetailDrawer data={data} bundle={bundle} />;
     case 'workflow-stage':
       return (
         <WorkflowStageDrawer

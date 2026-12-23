@@ -256,9 +256,11 @@ class AiosqliteConnectionWrapper(ConnectionWrapper):
 
 DB_POOL = None
 IS_POSTGRES = False
+_WAL_INITIALIZED_PATHS: set = set()
 
 async def init_pool():
     global DB_POOL, IS_POSTGRES
+    _WAL_INITIALIZED_PATHS.clear()
     db_url = os.getenv("DATABASE_URL")
     
     if DB_POOL is not None:
@@ -308,7 +310,10 @@ async def connect():
         path = str(resolve_db_path())
         ensure_parent(Path(path))
         async with aiosqlite.connect(path) as db:
-            await db.execute("PRAGMA journal_mode=WAL;")
+            if path not in _WAL_INITIALIZED_PATHS:
+                await db.execute("PRAGMA journal_mode=WAL;")
+                _WAL_INITIALIZED_PATHS.add(path)
+            await db.execute("PRAGMA synchronous=NORMAL;")
             await db.execute("PRAGMA busy_timeout=5000;")
             await db.execute("PRAGMA foreign_keys=ON;")
             yield AiosqliteConnectionWrapper(db)

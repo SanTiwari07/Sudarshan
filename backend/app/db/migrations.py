@@ -119,6 +119,25 @@ def run_sql(*statements: str) -> Callable:
     return _apply
 
 
+def add_indexes(*indexes: tuple) -> Callable:
+    """
+    Build an apply-fn from (index_name, table, column, ...) tuples.
+
+    An index is only a speed-up, so one whose table or columns an old database
+    lacks is skipped: it must not stop that database from being upgraded.
+    """
+    async def _apply(db: aiosqlite.Connection) -> None:
+        for name, table, *columns in indexes:
+            if set(columns) <= await _columns(db, table):
+                await db.execute(
+                    f"CREATE INDEX IF NOT EXISTS {name} ON {table}({', '.join(columns)})"
+                )
+            else:
+                logger.warning("[DB] migration: %s skipped, %s lacks %s", name, table, columns)
+
+    return _apply
+
+
 # ─── The migration list ───────────────────────────────────────────────────────
 #
 # Append only. Never renumber, never edit an applied version in place - a
@@ -199,6 +218,24 @@ MIGRATIONS: List[Migration] = [
         "0008_queue_indexes",
         "Add indexes to canonical_analyses and analysis_jobs to speed up queue polling and mapping",
         lambda db: _run_0008_migration(db)
+    ),
+    Migration(
+        "0009_performance_indexes",
+        "Add missing indexes for analyst-scoped case queries, daily quota counts, and discovery lookups",
+        add_indexes(
+            ("idx_jobs_analyst_queued", "analysis_jobs", "analyst_id", "queued_at"),
+            ("idx_jobs_sha256_analyst", "analysis_jobs", "sha256", "analyst_id"),
+            ("idx_cases_risk_band", "cases", "risk_band"),
+            ("idx_discovery_candidates_session", "discovery_candidates", "session_id"),
+        ),
+    ),
+    Migration(
+        "0010_cases_summary_columns",
+        "Store version_name and apk_size as typed summary columns so /cases never reads raw_result blobs",
+        add_columns("cases", [
+            ("version_name", "TEXT"),
+            ("apk_size", "TEXT"),
+        ]),
     ),
 ]
 

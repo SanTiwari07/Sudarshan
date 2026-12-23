@@ -183,18 +183,18 @@ async def get_suggestions(
     dynamic_result: Dict[str, Any] = {}
     target_packages: List[Any] = []
     try:
-        from app.db.database import get_case_by_sha256
+        from app.db.database import get_case
 
-        case = await get_case_by_sha256(session_id)
+        case = await get_case(session_id)
         if case:
-            dynamic_result = case.get("dynamic_result") or {}
-            flags = case.get("static_flags") or {}
+            dynamic_result = case.get("dynamic_result") or case.get("dynamic_analysis") or {}
+            flags = case.get("static_flags") or case
             target_packages = flags.get("indian_bank_packages_found") or []
     except Exception as exc:  # noqa: BLE001
         logger.debug("[Resilience] no stored case for %s: %s", session_id, exc)
 
     matrix = build_execution_assertions(
-        dynamic_result or {"available": True},
+        dynamic_result or {"available": False, "dynamic_status": "NOT_STARTED"},
         target_bank_packages=target_packages,
     )
     suggestions = generate_remedial_suggestions(
@@ -244,7 +244,7 @@ async def apply_time_warp(
     """Advance the sandbox clock and release deferred background work."""
     from sudarshan_core.engines.time_warp import TimeWarpEngine
 
-    serial = _resolve_serial(body.device_serial)
+    serial = await _run_blocking(_resolve_serial, body.device_serial)
     engine = TimeWarpEngine(serial)
     try:
         result = await _run_blocking(
@@ -284,7 +284,7 @@ async def seed_persona(
     """Write a persona's contacts, SMS, call log and photos to the sandbox."""
     from sudarshan_core.engines.device_state_simulator import DeviceStateSimulator
 
-    serial = _resolve_serial(body.device_serial)
+    serial = await _run_blocking(_resolve_serial, body.device_serial)
     simulator = DeviceStateSimulator(serial)
     try:
         result = await _run_blocking(
@@ -323,9 +323,9 @@ async def _resolve_package_name(session_id: str, requested: str) -> str:
     if requested.strip():
         return requested.strip()
     try:
-        from app.db.database import get_case_by_sha256
+        from app.db.database import get_case
 
-        case = await get_case_by_sha256(session_id)
+        case = await get_case(session_id)
         if case:
             return str(case.get("package_name") or "").strip()
     except Exception as exc:  # noqa: BLE001
@@ -359,7 +359,7 @@ async def run_autonomous_anti_evasion(
         AntiEvasionOrchestrator,
     )
 
-    serial = _resolve_serial(body.device_serial)
+    serial = await _run_blocking(_resolve_serial, body.device_serial)
     package_name = await _resolve_package_name(session_id, body.package_name)
 
     lock = _anti_evasion_locks.setdefault(serial, asyncio.Lock())

@@ -185,13 +185,6 @@ async def startup():
         else:
             logger.info(f"[Startup] Seeded admin user: {admin_user}")
 
-    # 2b. Optional BOI hackathon demo accounts (soclead, analyst1, optional boi_*).
-    try:
-        from app.demo_seed import seed_demo_users
-        await seed_demo_users()
-    except Exception as e:
-        logger.warning(f"[Startup] Demo user seed skipped ({e})")
-
     # 3. Install the persistent IOC reputation cache.
     #    The ioc_cache table and its 24h-TTL accessors already existed and were
     #    never called, so every analysis re-queried VirusTotal / OTX / AbuseIPDB

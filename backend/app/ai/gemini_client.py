@@ -210,34 +210,63 @@ def _validate_report_json(parsed: Dict[str, Any], cert_recs: List[str]) -> Dict[
     return parsed
 
 
-def _get_fallback_template(cert_recs: List[str], error_reason: str) -> Dict[str, Any]:
-    """Deterministic fallback if Gemini API is unreachable or unconfigured."""
+def _get_fallback_template(
+    cert_recs: List[str],
+    error_reason: str,
+    *,
+    risk_result: Optional[Dict[str, Any]] = None,
+    package_name: str = "Unknown",
+    family: str = "Unknown",
+) -> Dict[str, Any]:
+    """Honest deterministic fallback if Gemini API is unreachable or unconfigured."""
+    risk = risk_result or {}
+    band = str(risk.get("risk_band") or "Not scored")
+    score = risk.get("final_risk_score")
+    score_str = f"{float(score):.1f}/100" if isinstance(score, (int, float)) else "unavailable"
+    family_note = f" Matched family: {family}." if family and family != "Unknown" else ""
+    is_benign_band = band.lower() == "safe"
+
+    narrative = (
+        f"Deterministic assessment for {package_name}: risk score {score_str} ({band})."
+        f"{family_note} AI narrative generation was skipped ({error_reason}); "
+        f"the deterministic risk score and extracted evidence remain authoritative."
+    )
+    if is_benign_band:
+        fraud_objective = "No high-risk banking fraud objective identified by static/deterministic rules."
+        impact = "Low deterministic risk band; verify provenance and run dynamic analysis if full runtime assurance is required."
+        recommended = [
+            "Verify APK signing certificate and distribution source",
+            "Review declared permissions and extracted endpoints if unexpected",
+            "Run dynamic sandbox analysis if runtime behaviour verification is required",
+        ]
+        advisory = (
+            "Automated static analysis did not classify this application as high risk. "
+            "Confirm it was installed from an official store before use."
+        )
+    else:
+        fraud_objective = "Requires analyst review based on deterministic static and dynamic indicators."
+        impact = f"Deterministic risk band is {band} ({score_str}); manual SOC review recommended."
+        recommended = [
+            "Review flagged permissions, APIs, and extracted network IOCs",
+            "Cross-check sample SHA-256 and endpoints against threat intelligence",
+            "Quarantine affected devices if unauthorized banking activity is confirmed",
+        ]
+        advisory = (
+            f"Automated analysis rated this application as {band}. "
+            "Do not enter banking credentials until your security team completes review."
+        )
+
     return {
-        "plain_english_narrative": (
-            f"Deterministic Threat Assessment: This application exhibits suspicious behavioral indicators. "
-            f"Note: Gemini AI narrative generation was bypassed ({error_reason}). "
-            f"Deterministic risk score and static/dynamic evidence below remain fully accurate."
-        ),
-        "fraud_objective": "Requires investigation based on static and dynamic flags.",
+        "plain_english_narrative": narrative,
+        "fraud_objective": fraud_objective,
         "affected_banking_apps": [],
         "mitre_techniques_used": [],
-        "banking_impact_assessment": "Manual review recommended for flagged permissions and network IOCs.",
-        "cert_in_recommendations": cert_recs or [
-            "Isolate device from network immediately",
-            "Review all flagged permissions manually",
-            "Submit to CERT-In within 6 hours if Critical"
-        ],
-        "recommended_actions": [
-            "Isolate the device from the network",
-            "Review all flagged permissions and API calls manually",
-            "Monitor network traffic for connections to flagged URLs/IPs"
-        ],
-        "customer_advisory_draft": (
-            "We have detected potentially suspicious indicators in this application. "
-            "Please contact your security team for a full assessment before installing or using it."
-        ),
-        "confidence": "Medium",
-        "analysis_note": f"Deterministic engine verdict ({error_reason})"
+        "banking_impact_assessment": impact,
+        "cert_in_recommendations": cert_recs or [],
+        "recommended_actions": recommended,
+        "customer_advisory_draft": advisory,
+        "confidence": "Low",
+        "analysis_note": f"Deterministic engine verdict ({error_reason})",
     }
 
 
@@ -262,7 +291,13 @@ async def analyze_with_llm(
 
     if not gemini_is_configured():
         logger.warning("[Gemini] No Gemini API key configured. Returning deterministic template.")
-        return _get_fallback_template(cert_recs, "Gemini API key not configured")
+        return _get_fallback_template(
+            cert_recs,
+            "Gemini API key not configured",
+            risk_result=risk_result,
+            package_name=package_name,
+            family=family,
+        )
 
     # ── Build verified evidence & RAG context ─────────────────────────────────
     evidence = _build_evidence_dict(
@@ -324,18 +359,18 @@ async def analyze_with_llm(
             logger.warning("[Gemini] Attempt %s/%s returned no text.", attempt + 1, max_retries)
 
         except GeminiNotConfiguredError as e:
-            return _get_fallback_template(cert_recs, str(e))
+            return _get_fallback_template(cert_recs, str(e), risk_result=risk_result, package_name=package_name, family=family)
         except GeminiNonRetryableError as e:
             logger.error("[Gemini] Non-retryable failure (%s); using fallback template.", e)
-            return _get_fallback_template(cert_recs, str(e))
+            return _get_fallback_template(cert_recs, str(e), risk_result=risk_result, package_name=package_name, family=family)
         except GeminiAllProvidersFailed as e:
             logger.error("[Gemini] All providers failed (%s); using fallback template.", e)
-            return _get_fallback_template(cert_recs, str(e))
+            return _get_fallback_template(cert_recs, str(e), risk_result=risk_result, package_name=package_name, family=family)
         except Exception as e:
             last_error = f"{type(e).__name__}: {e}"
             if not _is_retryable(e):
                 logger.error("[Gemini] Non-retryable failure (%s); using fallback template.", last_error)
-                return _get_fallback_template(cert_recs, last_error)
+                return _get_fallback_template(cert_recs, last_error, risk_result=risk_result, package_name=package_name, family=family)
             logger.warning("[Gemini] Attempt %s/%s failed (%s).", attempt + 1, max_retries, last_error)
 
         if attempt < max_retries - 1:
@@ -344,4 +379,10 @@ async def analyze_with_llm(
             await asyncio.sleep(backoff)
 
     logger.error("[Gemini] All Gemini report attempts exhausted. Returning fallback template.")
-    return _get_fallback_template(cert_recs, f"Gemini retries exhausted ({last_error})")
+    return _get_fallback_template(
+        cert_recs,
+        f"Gemini retries exhausted ({last_error})",
+        risk_result=risk_result,
+        package_name=package_name,
+        family=family,
+    )

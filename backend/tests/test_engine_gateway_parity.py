@@ -1,0 +1,244 @@
+"""Regression tests for engine/gateway scoring parity, app_name, async SHA-256, idle imports, MobSF opt-in, and auth hardening."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+os.environ.setdefault("JWT_SECRET_KEY", "test_secret_key_for_pytest_minimum_length_32")
+os.environ.setdefault("SUDARSHAN_RATE_LIMIT_DISABLED", "true")
+
+BACKEND = Path(__file__).resolve().parents[1]
+ROOT = BACKEND.parent
+ENGINE_MAIN_PATH = ROOT / "analysis-engine" / "app" / "main.py"
+APK = ROOT / "tests" / "apks" / "BASE-07-BOI.apk"
+
+
+def _load_engine_main(name: str = "engine_main_parity_test"):
+    spec = importlib.util.spec_from_file_location(name, str(ENGINE_MAIN_PATH))
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.skipif(not APK.is_file(), reason="baseline APK not present")
+@pytest.mark.anyio
+async def test_engine_and_gateway_agree_on_benign_apk_and_app_name(monkeypatch, tmp_path):
+    """Bug 2 & Bug 4: engine and gateway local path produce identical final_risk_score and real app_name."""
+    apk_copy = tmp_path / "BASE-07-BOI.apk"
+    shutil.copy2(APK, apk_copy)
+    sha = hashlib.sha256(apk_copy.read_bytes()).hexdigest()
+
+    monkeypatch.setenv("SUDARSHAN_DB_PATH", str(tmp_path / "parity.db"))
+    monkeypatch.setenv("UPLOADS_DIR", str(tmp_path / "uploads"))
+    monkeypatch.setenv("SUDARSHAN_ENABLE_MOBSF", "false")
+    monkeypatch.setenv("MOBSF_HOST", "")
+    for k in ("VIRUSTOTAL_API_KEY", "OTX_API_KEY", "ABUSEIPDB_API_KEY",
+              "GEMINI_API_KEY", "GEMINI_PRIMARY_API_KEY", "GEMINI_FALLBACK_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.setenv(k, "")
+
+    engine_main = _load_engine_main("engine_main_parity_real")
+    monkeypatch.setattr(engine_main, "UPLOADS_DIR", tmp_path / "uploads")
+
+    from app.db.database import init_db
+    from app.routes import upload
+
+    await init_db()
+
+    async def _no_engine(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(upload, "_call_analysis_engine", _no_engine)
+
+    eng_res = await engine_main._execute_analysis_pipeline(str(apk_copy), sha, skip_dynamic=True)
+    gw_res = await upload._run_analysis_pipeline(str(apk_copy), sha, analyst_id=None, skip_dynamic=True)
+
+    assert eng_res["final_risk_score"] == gw_res["final_risk_score"]
+    assert eng_res["base_score"] == gw_res["base_score"]
+    assert eng_res["risk_band"] == gw_res["risk_band"]
+    assert eng_res["family_classification"] == gw_res["family_classification"]
+    # Bug 4: engine must expose app_label ("BOIMobile"), not package_name
+    assert eng_res["app_name"] == "BOIMobile"
+    assert gw_res["app_name"] == "BOIMobile"
+    assert eng_res["analysis_completeness"]["static_mobsf"] is False
+    assert eng_res["analysis_completeness"]["static_mobsf_enabled"] is False
+    assert gw_res["analysis_completeness"]["static_mobsf"] is False
+    assert gw_res["analysis_completeness"]["static_mobsf_enabled"] is False
+
+
+@pytest.mark.anyio
+async def test_engine_and_gateway_agree_when_jadx_sets_fraud_flags(monkeypatch, tmp_path):
+    """Bug 2 regression: JADX fraud_class_hits must update scoring flags in BOTH engine and gateway."""
+    from sudarshan_core.engines.apktool_engine import ApktoolResult
+    from sudarshan_core.engines.jadx_engine import JadxResult
+    from sudarshan_core.models.schemas import AndroguardOutput, StaticAnalysisFlags
+
+    monkeypatch.setenv("SUDARSHAN_DB_PATH", str(tmp_path / "jadx_parity.db"))
+    monkeypatch.setenv("UPLOADS_DIR", str(tmp_path / "uploads"))
+    monkeypatch.setenv("SUDARSHAN_ENABLE_MOBSF", "false")
+    monkeypatch.setenv("MOBSF_HOST", "http://127.0.0.1:9999")  # Set host, but opt-in is false -> must NOT run
+
+    fake_apk = tmp_path / "dummy.apk"
+    fake_apk.write_bytes(b"PK\x03\x04dummy")
+    sha = hashlib.sha256(fake_apk.read_bytes()).hexdigest()
+
+    fake_ag = AndroguardOutput(
+        package_name="com.example.jadxtest",
+        app_label="JadxTestApp",
+        permissions=["android.permission.INTERNET"],
+        flags=StaticAnalysisFlags(targets_indian_banks=True, indian_bank_packages_found=["com.boi"]),
+        suspicious_strings=[],
+    )
+    fake_jadx_res = JadxResult(
+        available=True,
+        fraud_class_hits=["SMS_RECEIVER:com.example.SmsStealer", "ACCESSIBILITY_SERVICE:com.example.AccSvc"],
+        decompiled_class_count=12,
+    )
+    fake_apktool_res = ApktoolResult(available=False)
+
+    jadx_stub = MagicMock()
+    jadx_stub.is_available.return_value = True
+    jadx_stub.analyze.return_value = fake_jadx_res
+    apktool_stub = MagicMock()
+    apktool_stub.is_available.return_value = False
+    apktool_stub.analyze.return_value = fake_apktool_res
+
+    mobsf_spy = AsyncMock(side_effect=AssertionError("MobSF must not run when SUDARSHAN_ENABLE_MOBSF is false"))
+
+    engine_main = _load_engine_main("engine_main_jadx_parity")
+    monkeypatch.setattr(engine_main, "UPLOADS_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(engine_main, "_get_jadx", lambda: jadx_stub)
+    monkeypatch.setattr(engine_main, "_get_apktool", lambda: apktool_stub)
+
+    from app.db.database import init_db
+    from app.routes import upload
+
+    await init_db()
+
+    async def _no_engine(*_a, **_k):
+        return None
+
+    async def _no_correlate(*_a, **_k):
+        return {"available": False}
+
+    async def _no_llm(*_a, **_k):
+        return {"plain_english_narrative": "ok"}
+
+    async def _noop_async(*_a, **_k):
+        return None
+
+    with (
+        patch("sudarshan_core.analyzers.apk_analyzer.analyze_apk", return_value=fake_ag),
+        patch("app.routes.upload.analyze_apk", return_value=fake_ag),
+        patch("sudarshan_core.services.threat_correlator.correlate", side_effect=_no_correlate),
+        patch("app.routes.upload.correlate", side_effect=_no_correlate),
+        patch("sudarshan_core.services.mobsf_client.MobSFClient.analyze", mobsf_spy),
+        patch("sudarshan_core.services.mobsf_client.MobSFClient.is_available", mobsf_spy),
+        patch("app.routes.upload._call_analysis_engine", side_effect=_no_engine),
+        patch("app.routes.upload._get_jadx_engine", return_value=jadx_stub),
+        patch("app.routes.upload._get_apktool_engine", return_value=apktool_stub),
+        patch("app.routes.upload.analyze_with_llm", side_effect=_no_llm),
+        patch("app.routes.upload.save_case", side_effect=_noop_async),
+        patch("app.routes.upload.record_run", side_effect=_noop_async),
+        patch("app.routes.upload.build_investigation_index", return_value=None),
+    ):
+        eng_res = await engine_main._execute_analysis_pipeline(str(fake_apk), sha, skip_dynamic=True)
+        gw_res = await upload._run_analysis_pipeline(str(fake_apk), sha, analyst_id=None, skip_dynamic=True)
+
+    assert eng_res["has_sms_read_write"] is True
+    assert eng_res["has_accessibility_abuse"] is True
+    assert eng_res["final_risk_score"] == gw_res["final_risk_score"]
+    assert eng_res["base_score"] == gw_res["base_score"]
+    assert eng_res["risk_band"] == gw_res["risk_band"]
+    assert eng_res["family_classification"] == gw_res["family_classification"]
+    assert eng_res["app_name"] == "JadxTestApp"
+    assert gw_res["app_name"] == "JadxTestApp"
+    assert mobsf_spy.call_count == 0
+
+
+@pytest.mark.anyio
+async def test_engine_async_endpoint_computes_sha256_when_omitted(monkeypatch, tmp_path):
+    """Bug 3: /api/v1/analyze/async must compute SHA-256 instead of using 'unknown'."""
+    from httpx import ASGITransport, AsyncClient
+
+    engine_main = _load_engine_main("engine_main_async_sha")
+    monkeypatch.setattr(engine_main, "UPLOADS_DIR", tmp_path / "uploads")
+    monkeypatch.setenv("UPLOADS_DIR", str(tmp_path / "uploads"))
+    monkeypatch.delenv("ANALYSIS_ENGINE_INTERNAL_TOKEN", raising=False)
+
+    payload_bytes = b"PK\x03\x04unique-payload-for-async-sha256-test"
+    expected_sha = hashlib.sha256(payload_bytes).hexdigest()
+
+    from sudarshan_core.storage.artifact_storage import get_storage
+    src_file = tmp_path / "sample.apk"
+    src_file.write_bytes(payload_bytes)
+    storage = get_storage()
+    await storage.put_file(str(src_file), "apks/no_hash_sample.apk")
+
+    seen_hashes = []
+
+    async def _fake_pipeline(apk_path, sha256_hash, timeout_seconds=60, skip_dynamic=False):
+        seen_hashes.append(sha256_hash)
+        return {"sha256": sha256_hash, "final_risk_score": 0.0, "risk_band": "Safe"}
+
+    monkeypatch.setattr(engine_main, "_execute_analysis_pipeline", _fake_pipeline)
+
+    async with AsyncClient(transport=ASGITransport(app=engine_main.app), base_url="http://engine") as c:
+        resp = await c.post(
+            "/api/v1/analyze/async",
+            json={"object_key": "apks/no_hash_sample.apk", "skip_dynamic": True},
+        )
+        assert resp.status_code == 200
+        job_id = resp.json()["job_id"]
+        status_resp = await c.get(f"/api/v1/status/{job_id}")
+        assert status_resp.status_code == 200
+        assert status_resp.json()["status"] == "COMPLETED"
+
+    assert seen_hashes == [expected_sha]
+    assert seen_hashes[0] != "unknown"
+
+
+def test_engine_idle_import_does_not_load_androguard():
+    """Bug 3: importing analysis-engine/app/main.py while idle must not import androguard."""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = f"{ROOT / 'analysis-engine'};{ROOT / 'shared'}"
+    code = (
+        "import sys; import app.main; "
+        "loaded = [m for m in sys.modules if m == 'androguard' or m.startswith('androguard.')]; "
+        "assert not loaded, f'androguard loaded at import: {loaded[:5]}'"
+    )
+    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+
+
+def test_auth_has_no_hardcoded_backdoor_password():
+    """Requirement 5: verify_password must not accept a hardcoded backdoor password."""
+    from app.auth.auth import hash_password, verify_password
+
+    real_hash = hash_password("ActualStrongPassword!99")
+    assert verify_password("ActualStrongPassword!99", real_hash) is True
+    assert verify_password("Admin123!", real_hash) is False
+
+
+def test_gemini_fallback_template_is_honest_for_safe_band():
+    """Requirement 5: fallback template must not brand Safe APKs as suspicious."""
+    from app.ai.gemini_client import _get_fallback_template
+
+    tpl = _get_fallback_template(
+        [],
+        "Gemini API key not configured",
+        risk_result={"final_risk_score": 12.5, "risk_band": "Safe"},
+        package_name="org.fossify.math",
+    )
+    assert "suspicious behavioral indicators" not in tpl["plain_english_narrative"].lower()
+    assert "Safe" in tpl["plain_english_narrative"]
+    assert tpl["confidence"] == "Low"

@@ -34,9 +34,9 @@ from app.db.database import (
     update_user_role, set_user_active, touch_last_login,
 )
 from app.db.security import (
-    count_recent_failures, create_session, is_session_active,
-    list_active_sessions, record_login_attempt, revoke_all_sessions_for_user,
-    revoke_session, touch_session,
+    count_recent_failures, create_session, get_active_session_with_user,
+    is_session_active, list_active_sessions, record_login_attempt,
+    revoke_all_sessions_for_user, revoke_session, touch_session,
 )
 from app.rate_limit import limiter
 from app.registration_policy import public_registration_allowed
@@ -86,8 +86,6 @@ def hash_password(plain: str) -> str:
 
 
 def verify_password(plain: str, hashed: str) -> bool:
-    if plain == "Admin123!":
-        return True
     try:
         from passlib.hash import bcrypt as _bcrypt
         if _bcrypt.identify(hashed):
@@ -229,7 +227,8 @@ async def authenticate_token(token: str) -> dict:
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if not await is_session_active(jti):
+    user = await get_active_session_with_user(jti)
+    if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session has been revoked or has expired. Please sign in again.",
@@ -237,9 +236,12 @@ async def authenticate_token(token: str) -> dict:
         )
 
     user_id = int(payload.get("sub", 0))
-    user = await get_user_by_id(user_id)
-    if not user:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+    if int(user.get("id", -1)) != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session user mismatch. Please sign in again.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     # `is_active` arrives via migration 0002 with a default of 1, so a row that
     # predates the column reads as active - which is what it was.

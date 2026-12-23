@@ -104,3 +104,46 @@ async def test_benign_apk_without_sandbox_is_reported_truthfully(monkeypatch):
     # Regression: any non-empty dynamic dict used to count as "ran".
     assert "An instrumented run was performed" not in flat
     assert "not evidence of benign behaviour" in flat
+
+
+@pytest.mark.skipif(not APK.is_file(), reason="baseline APK not present")
+async def test_benign_apk_succeeds_without_engine_or_gateway_dynamic_flag(monkeypatch):
+    """Bug 1 regression: engine down + SUDARSHAN_ALLOW_GATEWAY_DYNAMIC unset must NOT 503."""
+    async def engine_unreachable(*_a, **_k):
+        return None
+
+    await init_db()
+    sys.path.insert(0, str(BACKEND / "tests"))
+    from auth_helpers import ensure_user
+    user = await ensure_user("e2e_no_engine_analyst")
+    monkeypatch.setattr(upload, "_call_analysis_engine", engine_unreachable)
+    monkeypatch.delenv("SUDARSHAN_ALLOW_GATEWAY_DYNAMIC", raising=False)
+    monkeypatch.setenv("SUDARSHAN_ENABLE_MOBSF", "false")
+    app.dependency_overrides[require_analyst] = lambda: {"id": user["id"], "role": "analyst"}
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test",
+                               timeout=300) as c:
+            r_default = await c.post(
+                "/api/v1/analyze",
+                files={"file": ("BASE-07-BOI.apk", APK.read_bytes(),
+                                "application/vnd.android.package-archive")},
+            )
+            r_skip = await c.post(
+                "/api/v1/analyze?skip_dynamic=true",
+                files={"file": ("BASE-07-BOI.apk", APK.read_bytes(),
+                                "application/vnd.android.package-archive")},
+            )
+    finally:
+        app.dependency_overrides.pop(require_analyst, None)
+
+    assert r_default.status_code == 200, r_default.text[:500]
+    b_def = r_default.json()
+    assert b_def["app_name"] == "BOIMobile"
+    assert (b_def.get("dynamic_analysis") or {}).get("dynamic_status") == "GATEWAY_DYNAMIC_DISABLED"
+    assert (b_def.get("dynamic_analysis") or {}).get("available") is False
+
+    assert r_skip.status_code == 200, r_skip.text[:500]
+    b_skip = r_skip.json()
+    assert (b_skip.get("dynamic_analysis") or {}).get("dynamic_status") == "SKIPPED_BY_USER"
+    assert b_skip["final_risk_score"] == b_def["final_risk_score"]
+

@@ -194,7 +194,7 @@ def test_current_activity_matches_the_dumpsys_component_shape():
 
 
 def test_perception_dump_falls_back_to_adb_when_channel_is_unavailable():
-    from sudarshan_core.engines.agentic.perception import PerceptionPipeline
+    from sudarshan_core.engines.agentic.perception import UI_DUMP_COMMAND, PerceptionPipeline
 
     pipeline = PerceptionPipeline.__new__(PerceptionPipeline)
     pipeline.device_serial = "emulator-5554"
@@ -203,9 +203,7 @@ def test_perception_dump_falls_back_to_adb_when_channel_is_unavailable():
 
     async def _fake_adb(*args):
         calls.append(args)
-        if args[:2] == ("shell", "cat"):
-            return True, '<?xml version="1.0"?><hierarchy/>'
-        return True, ""
+        return True, '<?xml version="1.0"?><hierarchy/>'
 
     pipeline._adb = _fake_adb
     channel = MagicMock()
@@ -215,7 +213,7 @@ def test_perception_dump_falls_back_to_adb_when_channel_is_unavailable():
         xml = asyncio.run(pipeline._dump_ui_xml())
 
     assert xml is not None and "hierarchy" in xml
-    assert ("shell", "uiautomator", "dump", "/data/local/tmp/ui_dump.xml") in calls
+    assert calls == [("shell", UI_DUMP_COMMAND)]
 
 
 def test_perception_dump_prefers_the_channel_and_skips_adb_entirely():

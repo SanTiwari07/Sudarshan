@@ -64,6 +64,32 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _mobsf = MobSFClient()
+_apktool_engine = None
+_jadx_engine = None
+
+
+def _get_apktool_engine():
+    global _apktool_engine
+    if _apktool_engine is None:
+        from sudarshan_core.engines.apktool_engine import ApktoolEngine
+        _apktool_engine = ApktoolEngine()
+    return _apktool_engine
+
+
+def _get_jadx_engine():
+    global _jadx_engine
+    if _jadx_engine is None:
+        from sudarshan_core.engines.jadx_engine import JadxEngine
+        _jadx_engine = JadxEngine()
+    return _jadx_engine
+
+
+def _mobsf_enabled() -> bool:
+    """MobSF is opt-in (SUDARSHAN_ENABLE_MOBSF=true) because scans take minutes."""
+    return (
+        os.getenv("SUDARSHAN_ENABLE_MOBSF", "").strip().lower() in ("1", "true", "yes", "on")
+        and bool(os.getenv("MOBSF_HOST", "").strip())
+    )
 
 
 def _pipeline_progress_callback(job_id: Optional[str]):
@@ -281,14 +307,15 @@ async def _call_analysis_engine(temp_path: str, sha256_hash: str, skip_dynamic: 
             logger.warning(
                 f"[Orchestrator] Analysis engine returned status {resp.status_code}: {resp.text}"
             )
+    except HTTPException:
+        raise
     except Exception as e:
-        # WARNING, not INFO: the fallback runs the pipeline in the gateway, which
-        # has no APKTool/JADX, no memory or CPU cap and no no-new-privileges. A
-        # permanent degradation to that path must not look like a healthy run in
-        # the logs.
+        # WARNING, not INFO: the fallback runs static analysis in the gateway,
+        # which has no container limits (dynamic execution stays blocked unless
+        # SUDARSHAN_ALLOW_GATEWAY_DYNAMIC is explicitly enabled).
         logger.warning(
             f"[Orchestrator] Analysis engine unavailable ({type(e).__name__}: {e}); "
-            f"falling back to the LOCAL pipeline - no APKTool/JADX, no container limits."
+            f"falling back to LOCAL static analysis."
         )
     return None
 
@@ -370,25 +397,10 @@ async def _persist_and_index(
     # when a case is re-opened and re-enriched, which is not a new run.
     await record_run(result, sha256=sha256_hash, stage_name="delegated")
 
-    cache_report(sha256_hash, {
-        "sha256": sha256_hash,
-        "package_name": result.get("package_name"),
-        "family_classification": result.get("family_classification"),
-        "final_risk_score": result.get("final_risk_score"),
-        "risk_band": result.get("risk_band"),
-        "confidence": result.get("confidence"),
-        "has_accessibility_abuse": result.get("has_accessibility_abuse", False),
-        "has_sms_read_write": result.get("has_sms_read_write", False),
-        "has_system_alert_window": result.get("has_system_alert_window", False),
-        "hardcoded_urls_ips": result.get("hardcoded_urls_ips", []),
-        "targets_indian_banks": result.get("targets_indian_banks", False),
-        "threat_correlation": result.get("threat_correlation") or {"available": False},
-        "vide": result.get("vide") or {},
-        "intelligence_report": result.get("intelligence_report") or {},
-    })
+    cache_report(sha256_hash, result)
 
     try:
-        build_investigation_index(sha256_hash, result)
+        await asyncio.to_thread(build_investigation_index, sha256_hash, result)
         logger.info(f"[RAG] Investigation indexed for {sha256_hash}")
     except Exception as e:
         logger.warning(f"[RAG] Investigation indexing failed (non-critical): {e}")
@@ -575,15 +587,57 @@ async def _run_analysis_pipeline(
         logger.info(f"[Orchestrator] Enriching analysis-engine result for {sha256_hash}")
         return await _enrich_engine_result(engine_result, sha256_hash, analyst_id, timer=timer)
 
-    if not gateway_dynamic_allowed():
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "Analysis engine unavailable and gateway dynamic analysis is "
-                "disabled (SUDARSHAN_ALLOW_GATEWAY_DYNAMIC). Malware must not "
-                "run in the unhardened backend container."
-            ),
+    # Local fallback: static analysis runs locally even when the engine is down
+    # and SUDARSHAN_ALLOW_GATEWAY_DYNAMIC is false. Samples are NEVER executed
+    # from the gateway unless gateway_dynamic_allowed() is explicitly True (see
+    # STEP 1.5c below, which guards every dynamic execution branch).
+    owned_temp_path: Optional[str] = None
+    if not temp_path and object_key:
+        from sudarshan_core.storage.artifact_storage import get_storage
+        storage = get_storage()
+        fd, dl_path = tempfile.mkstemp(suffix=".apk", prefix="sudarshan_local_")
+        os.close(fd)
+        try:
+            await storage.get_file(object_key, dl_path)
+            temp_path = dl_path
+            owned_temp_path = dl_path
+        except Exception as e:
+            try:
+                await asyncio.to_thread(os.remove, dl_path)
+            except OSError:
+                pass
+            raise HTTPException(
+                status_code=500,
+                detail="Failed to retrieve uploaded file from storage.",
+            ) from e
+
+    try:
+        return await _run_local_analysis_pipeline(
+            temp_path=temp_path,
+            sha256_hash=sha256_hash,
+            analyst_id=analyst_id,
+            job_id=job_id,
+            skip_dynamic=skip_dynamic,
+            timer=timer,
         )
+    finally:
+        if owned_temp_path:
+            try:
+                await asyncio.to_thread(os.remove, owned_temp_path)
+            except OSError:
+                pass
+
+
+async def _run_local_analysis_pipeline(
+    temp_path: str,
+    sha256_hash: str,
+    analyst_id: Optional[int],
+    job_id: Optional[str],
+    skip_dynamic: bool,
+    timer,
+) -> Dict[str, Any]:
+    """Run static analysis (and guarded dynamic analysis only when explicitly allowed) locally."""
+    from sudarshan_core.engines.pipeline_timing import OrchestratorStage
 
     analysis_mode = "androguard"
     mobsf_report: Optional[Dict] = None
@@ -613,7 +667,8 @@ async def _run_analysis_pipeline(
     emails_data: list = []
 
     timer.set_orchestrator_stage(OrchestratorStage.STATIC_ANALYSIS)
-    mobsf_available = await _mobsf.is_available()
+    mobsf_opted_in = _mobsf_enabled()
+    mobsf_available = (await _mobsf.is_available()) if mobsf_opted_in else False
     androguard_output = None
 
     async def _run_native() -> Any:
@@ -639,135 +694,142 @@ async def _run_analysis_pipeline(
             timer.stage_failed("MOBSF", str(e))
             return None
 
-    if mobsf_available:
-        mobsf_report, androguard_output = await asyncio.gather(_run_mobsf(), _run_native())
-        if mobsf_report:
-            analysis_mode = "mobsf"
-            package_name = mobsf_report.get("package_name") or "Unknown"
-            all_permissions = _mobsf.get_all_permissions(mobsf_report)
-            flags_dict = _mobsf.extract_flags(mobsf_report)
-            dangerous_perms = mobsf_report.get("dangerous_permissions", [])
-            activities = mobsf_report.get("activities", [])[:20]
-            services_list = mobsf_report.get("services", [])[:10]
-            receivers = mobsf_report.get("receivers", [])[:10]
-            certificate = mobsf_report.get("certificate", {})
-            domains = mobsf_report.get("domains", {})
-            hardcoded_secrets = mobsf_report.get("hardcoded_secrets", [])
-            appsec_score = mobsf_report.get("appsec_score")
-            mobsf_scan_hash = mobsf_report.get("scan_hash")
-            providers = mobsf_report.get("providers", [])[:20]
-            exported_activities = mobsf_report.get("exported_activities", [])
-            exported_services = mobsf_report.get("exported_services", [])
-            exported_receivers = mobsf_report.get("exported_receivers", [])
-            binary_analysis_data = mobsf_report.get("binary_analysis", [])
-            network_security_data = mobsf_report.get("network_security", {})
-            trackers_data = mobsf_report.get("trackers", [])
-            emails_data = mobsf_report.get("emails", [])[:50]
-            _dropped = 0
-            for mf in mobsf_report.get("manifest_analysis", []):
-                try:
-                    manifest_findings.append(ManifestFinding(**mf))
-                except Exception:  # noqa: BLE001
-                    _dropped += 1
-            for cf in mobsf_report.get("code_analysis", {}).get("findings", []):
-                try:
-                    code_findings.append(CodeFinding(**cf))
-                except Exception:  # noqa: BLE001
-                    _dropped += 1
-            if _dropped:
-                # A schema mismatch must be visible: silently dropping MobSF
-                # findings makes the report look cleaner than the scan was.
-                logger.warning("[Upload] %d MobSF finding(s) did not match the schema and were dropped", _dropped)
-            logger.info(f"MobSF analysis complete: pkg={package_name}")
-        elif androguard_output:
-            logger.warning("MobSF failed - using Androguard primary output")
-            mobsf_available = False
-
-    if not mobsf_available or not mobsf_report:
-        if androguard_output is None:
-            androguard_output = await _run_native()
-        logger.info("Using Androguard for package metadata")
-        package_name = androguard_output.package_name
-        all_permissions = androguard_output.permissions or []
-        if not flags_dict:
-            flags_dict = _flags_to_dict(androguard_output.flags)
-        suspicious_strings = androguard_output.suspicious_strings
-
-    # ── STEP 1.5a: APKTool + JADX Enrichment (parallel when available) ──
-    apktool_result = None
-    jadx_result = None
-    try:
-        from sudarshan_core.engines.apktool_engine import ApktoolEngine
-        from sudarshan_core.engines.jadx_engine import JadxEngine
-        _apktool = ApktoolEngine()
-        _jadx = JadxEngine()
-
-        async def _apktool_task():
-            if not await asyncio.to_thread(_apktool.is_available):
+    async def _apktool_task():
+        try:
+            engine = _get_apktool_engine()
+            if not await asyncio.to_thread(engine.is_available):
                 return None
             timer.stage_started("APKTOOL")
-            res = await asyncio.to_thread(_apktool.analyze, temp_path)
+            res = await asyncio.to_thread(engine.analyze, temp_path)
             timer.stage_completed("APKTOOL")
             return res
+        except Exception as e:
+            logger.warning(f"[Static Enrichment] APKTool failed (non-critical): {e}")
+            return None
 
-        async def _jadx_task():
-            if not await asyncio.to_thread(_jadx.is_available):
+    async def _jadx_task():
+        try:
+            engine = _get_jadx_engine()
+            if not await asyncio.to_thread(engine.is_available):
                 return None
             timer.stage_started("JADX")
-            res = await asyncio.to_thread(_jadx.analyze, temp_path)
+            res = await asyncio.to_thread(engine.analyze, temp_path)
             timer.stage_completed("JADX")
             return res
+        except Exception as e:
+            logger.warning(f"[Static Enrichment] JADX failed (non-critical): {e}")
+            return None
 
-        apktool_result, jadx_result = await asyncio.gather(_apktool_task(), _jadx_task())
-        if apktool_result and apktool_result.available:
-            suspicious_strings = list(dict.fromkeys(
-                suspicious_strings + apktool_result.resource_strings
-            ))[:100]
-            logger.info(
-                f"[APKTool] Enrichment: {len(apktool_result.suspicious_resources)} suspicious resources, "
-                f"{apktool_result.obfuscated_resource_count} obfuscated names"
-            )
-        if jadx_result and jadx_result.available:
-            for hit in jadx_result.fraud_class_hits:
-                label = hit.split(":")[0]
-                if label == "ACCESSIBILITY_SERVICE":
-                    flags_dict["has_accessibility_abuse"] = True
-                elif label == "SMS_RECEIVER":
-                    flags_dict["has_sms_read_write"] = True
-                elif label in ("OVERLAY_WINDOW", "OVERLAY_DRAW"):
-                    flags_dict["has_system_alert_window"] = True
-                elif label == "DEVICE_ADMIN":
-                    flags_dict["has_device_admin"] = True
-                elif label == "DYNAMIC_CLASS_LOAD":
-                    flags_dict["has_dynamic_code_loading"] = True
-            suspicious_strings = list(dict.fromkeys(
-                suspicious_strings + jadx_result.suspicious_strings
-            ))[:100]
-            logger.info(
-                f"[JADX] Enrichment: {len(jadx_result.fraud_class_hits)} fraud class hits, "
-                f"{jadx_result.decompiled_class_count} classes decompiled"
-            )
-    except Exception as e:
-        logger.warning(f"[Static Enrichment] APKTool/JADX enrichment failed (non-critical): {e}")
+    # Run all static stages concurrently (previously APKTool/JADX waited for Androguard to finish).
+    if mobsf_available:
+        mobsf_report, androguard_output, apktool_result, jadx_result = await asyncio.gather(
+            _run_mobsf(), _run_native(), _apktool_task(), _jadx_task()
+        )
+    else:
+        androguard_output, apktool_result, jadx_result = await asyncio.gather(
+            _run_native(), _apktool_task(), _jadx_task()
+        )
+        mobsf_report = None
+
+    # Always populate base static output from Androguard first so obfuscation &
+    # concealment signals are preserved even when MobSF enrichment also runs.
+    package_name = androguard_output.package_name
+    all_permissions = list(androguard_output.permissions or [])
+    flags_dict = _flags_to_dict(androguard_output.flags)
+    suspicious_strings = list(androguard_output.suspicious_strings or [])
+
+    if mobsf_report:
+        analysis_mode = "androguard+mobsf"
+        package_name = mobsf_report.get("package_name") or package_name
+        mobsf_perms = _mobsf.get_all_permissions(mobsf_report)
+        if mobsf_perms:
+            all_permissions = mobsf_perms
+        flags_dict = {**flags_dict, **_mobsf.extract_flags(mobsf_report)}
+        dangerous_perms = mobsf_report.get("dangerous_permissions", [])
+        activities = mobsf_report.get("activities", [])[:20]
+        services_list = mobsf_report.get("services", [])[:10]
+        receivers = mobsf_report.get("receivers", [])[:10]
+        certificate = mobsf_report.get("certificate", {})
+        domains = mobsf_report.get("domains", {})
+        hardcoded_secrets = mobsf_report.get("hardcoded_secrets", [])
+        appsec_score = mobsf_report.get("appsec_score")
+        mobsf_scan_hash = mobsf_report.get("scan_hash")
+        providers = mobsf_report.get("providers", [])[:20]
+        exported_activities = mobsf_report.get("exported_activities", [])
+        exported_services = mobsf_report.get("exported_services", [])
+        exported_receivers = mobsf_report.get("exported_receivers", [])
+        binary_analysis_data = mobsf_report.get("binary_analysis", [])
+        network_security_data = mobsf_report.get("network_security", {})
+        trackers_data = mobsf_report.get("trackers", [])
+        emails_data = mobsf_report.get("emails", [])[:50]
+        _dropped = 0
+        for mf in mobsf_report.get("manifest_analysis", []):
+            try:
+                manifest_findings.append(ManifestFinding(**mf))
+            except Exception:  # noqa: BLE001
+                _dropped += 1
+        for cf in mobsf_report.get("code_analysis", {}).get("findings", []):
+            try:
+                code_findings.append(CodeFinding(**cf))
+            except Exception:  # noqa: BLE001
+                _dropped += 1
+        if _dropped:
+            logger.warning("[Upload] %d MobSF finding(s) did not match the schema and were dropped", _dropped)
+        logger.info(f"MobSF analysis complete: pkg={package_name}")
+    else:
+        logger.info("Using Androguard for package metadata")
+
+    # ── STEP 1.5a: Apply APKTool + JADX Enrichment ──
+    if apktool_result and apktool_result.available:
+        suspicious_strings = list(dict.fromkeys(
+            suspicious_strings + (apktool_result.resource_strings or [])
+        ))[:100]
+        logger.info(
+            f"[APKTool] Enrichment: {len(apktool_result.suspicious_resources)} suspicious resources, "
+            f"{apktool_result.obfuscated_resource_count} obfuscated names"
+        )
+    if jadx_result and jadx_result.available:
+        for hit in jadx_result.fraud_class_hits:
+            label = hit.split(":")[0]
+            if label == "ACCESSIBILITY_SERVICE":
+                flags_dict["has_accessibility_abuse"] = True
+            elif label == "SMS_RECEIVER":
+                flags_dict["has_sms_read_write"] = True
+            # Not OVERLAY_DRAW: adding a window is how any app shows a popup.
+            elif label == "OVERLAY_WINDOW":
+                flags_dict["has_system_alert_window"] = True
+            elif label == "DEVICE_ADMIN":
+                flags_dict["has_device_admin"] = True
+            elif label == "DYNAMIC_CLASS_LOAD":
+                flags_dict["has_dynamic_code_loading"] = True
+        suspicious_strings = list(dict.fromkeys(
+            suspicious_strings + (jadx_result.suspicious_strings or [])
+        ))[:100]
+        logger.info(
+            f"[JADX] Enrichment: {len(jadx_result.fraud_class_hits)} fraud class hits, "
+            f"{jadx_result.decompiled_class_count} classes decompiled"
+        )
 
     # ── STEP 1.5b: Build Investigation Manifest (pre-sandbox data contract) ──
     apk_artifact_dir = artifact_dir_for(temp_path)
     manifest: Optional[InvestigationManifest] = None
     try:
         timer.stage_started("MANIFEST")
-        manifest = build_manifest(
+        manifest = await asyncio.to_thread(
+            build_manifest,
             sha256=sha256_hash,
             package_name=package_name,
             flags_dict=flags_dict,
             analysis_mode=analysis_mode,
-            app_name=mobsf_report.get("app_name") if mobsf_report else None,
+            app_name=(mobsf_report.get("app_name") if mobsf_report else None)
+            or (getattr(androguard_output, "app_label", "") or None),
             all_permissions=all_permissions,
             dangerous_permissions=dangerous_perms,
             activities=activities,
             services=services_list,
             receivers=receivers,
         )
-        manifest.to_file(apk_artifact_dir / "manifest.json")
+        await asyncio.to_thread(manifest.to_file, apk_artifact_dir / "manifest.json")
         timer.stage_completed("MANIFEST")
         logger.info(
             f"[Manifest] Generated: hook_profiles={manifest.hook_profiles}, "
@@ -779,13 +841,12 @@ async def _run_analysis_pipeline(
         timer.stage_failed("MANIFEST", str(e))
         logger.warning(f"[Manifest] Manifest generation failed (non-critical): {e}")
 
-    # ── STEP 1.5c: Frida Dynamic Analysis ────────────────────────────────────
+    # ── STEP 1.5c: Frida Dynamic Analysis (strictly guarded in gateway) ───────
     dynamic_result: Optional[Dict] = None
-    frida_status = get_sandbox_status()
     timer.set_orchestrator_stage(OrchestratorStage.DYNAMIC_ANALYSIS)
 
     if skip_dynamic:
-        logger.info(f"Skipping dynamic analysis per user request (skip_dynamic=True).")
+        logger.info("Skipping dynamic analysis per user request (skip_dynamic=True).")
         dynamic_result = {
             "available": False,
             "runtime_requested": False,
@@ -794,62 +855,88 @@ async def _run_analysis_pipeline(
             "dynamic_status": "SKIPPED_BY_USER",
             "error": "Dynamic analysis skipped by user request",
         }
-    elif frida_status["ready"]:
-        logger.info("Frida sandbox ready - running dynamic behavioral analysis")
-        timer.stage_started("AGENTIC_EXPLORER", "Frida sandbox and Agentic Explorer")
-        try:
-            # Hand the static pass's findings to the dynamic engine. Without
-            # this the explorer cannot tell a permission the manifest
-            # declared from one it never asked for, so expected-vs-observed
-            # permission analysis is impossible.
-            _static_findings = {
-                "permissions": all_permissions,
-                "flags": flags_dict,
-                # The identity the sample claims. Attacker-controlled,
-                # which is exactly why it is useful: permissions are
-                # judged against what the app says it is.
-                "app_label": getattr(androguard_output, "app_label", "") or "",
-            }
-            use_multistage = os.getenv("SUDARSHAN_MULTISTAGE", "false").lower() == "true"
-            if use_multistage:
-                from sudarshan_core.engines.multi_stage_engine import MultiStageEngine
-                engine = MultiStageEngine(
-                    apk_path=temp_path, package_name=package_name,
-                    static_findings=_static_findings,
-                )
-                dynamic_result = await engine.run_all_stages()
-            else:
-                from sudarshan_core.engines.frida_sandbox import run_frida_analysis
-                dynamic_result = await run_frida_analysis(
-                    temp_path,
-                    package_name=package_name,
-                    static_findings=_static_findings,
-                )
-            if dynamic_result.get("available"):
-                logger.info(f"Frida BFCI={dynamic_result.get('bfci', 0):.1f}")
-            else:
-                logger.warning(f"Frida did not complete: {dynamic_result.get('error')}")
-            timer.stage_completed("AGENTIC_EXPLORER")
-        except Exception as e:
-            timer.stage_failed("AGENTIC_EXPLORER", str(e))
-            logger.warning(f"Frida analysis failed: {e}", exc_info=True)
-            # A structured failure, not None. None read downstream as "dynamic
-            # analysis was never requested", which hid that it was attempted
-            # and crashed - and the reason it crashed.
-            dynamic_result = _dynamic_failure_result(e)
-    else:
-        logger.info(f"Frida sandbox not ready ({frida_status['message']})")
+    elif not gateway_dynamic_allowed():
+        logger.warning(
+            "[Upload] Skipping dynamic analysis locally for %s: analysis-engine "
+            "unavailable and SUDARSHAN_ALLOW_GATEWAY_DYNAMIC is disabled.",
+            sha256_hash[:12],
+        )
         dynamic_result = {
             "available": False,
             "runtime_requested": True,
             "runtime_attempted": False,
             "engine": "frida",
-            "dynamic_status": "EMULATOR_UNAVAILABLE",
-            "error": frida_status.get("message", "Sandbox not ready"),
+            "dynamic_status": "GATEWAY_DYNAMIC_DISABLED",
+            "error": (
+                "Analysis engine unavailable and gateway dynamic analysis is "
+                "disabled (SUDARSHAN_ALLOW_GATEWAY_DYNAMIC). Static analysis "
+                "completed locally; samples never execute from the gateway."
+            ),
         }
+    else:
+        frida_status = await asyncio.to_thread(get_sandbox_status)
+        if frida_status["ready"]:
+            logger.info("Frida sandbox ready - running dynamic behavioral analysis")
+            timer.stage_started("AGENTIC_EXPLORER", "Frida sandbox and Agentic Explorer")
+            try:
+                # Defense-in-depth guard: never execute samples from gateway unless flag is set.
+                if not gateway_dynamic_allowed():
+                    raise RuntimeError(
+                        "Refusing dynamic execution in gateway: SUDARSHAN_ALLOW_GATEWAY_DYNAMIC is disabled."
+                    )
+                _static_findings = {
+                    "permissions": all_permissions,
+                    "flags": flags_dict,
+                    "app_label": getattr(androguard_output, "app_label", "") or "",
+                }
+                use_multistage = os.getenv("SUDARSHAN_MULTISTAGE", "false").lower() == "true"
+                if use_multistage:
+                    if not gateway_dynamic_allowed():
+                        raise RuntimeError(
+                            "Refusing MultiStageEngine execution in gateway: SUDARSHAN_ALLOW_GATEWAY_DYNAMIC is disabled."
+                        )
+                    from sudarshan_core.engines.multi_stage_engine import MultiStageEngine
+                    engine = MultiStageEngine(
+                        apk_path=temp_path, package_name=package_name,
+                        static_findings=_static_findings,
+                    )
+                    dynamic_result = await engine.run_all_stages()
+                else:
+                    if not gateway_dynamic_allowed():
+                        raise RuntimeError(
+                            "Refusing Frida execution in gateway: SUDARSHAN_ALLOW_GATEWAY_DYNAMIC is disabled."
+                        )
+                    from sudarshan_core.engines.frida_sandbox import run_frida_analysis
+                    dynamic_result = await run_frida_analysis(
+                        temp_path,
+                        package_name=package_name,
+                        static_findings=_static_findings,
+                    )
+                if dynamic_result.get("available"):
+                    logger.info(f"Frida BFCI={dynamic_result.get('bfci', 0):.1f}")
+                else:
+                    logger.warning(f"Frida did not complete: {dynamic_result.get('error')}")
+                timer.stage_completed("AGENTIC_EXPLORER")
+            except Exception as e:
+                timer.stage_failed("AGENTIC_EXPLORER", str(e))
+                logger.warning(f"Frida analysis failed: {e}", exc_info=True)
+                dynamic_result = _dynamic_failure_result(e)
+        else:
+            logger.info(f"Frida sandbox not ready ({frida_status['message']})")
+            dynamic_result = {
+                "available": False,
+                "runtime_requested": True,
+                "runtime_attempted": False,
+                "engine": "frida",
+                "dynamic_status": "EMULATOR_UNAVAILABLE",
+                "error": frida_status.get("message", "Sandbox not ready"),
+            }
 
     # ── STEP 2: Classification ────────────────────────────────────────────────
-    flags_model = StaticAnalysisFlags(**flags_dict)
+    flags_model = StaticAnalysisFlags(**{
+        k: v for k, v in flags_dict.items()
+        if k in StaticAnalysisFlags.model_fields
+    })
     family_class, matched_rule = classify_family(flags_model)
     ai_confidence = 1.0 if family_class == "Unknown" else 1.2
 
@@ -960,13 +1047,18 @@ async def _run_analysis_pipeline(
     timer.stage_completed("GEMINI")
 
     # ── Assemble result dict ──────────────────────────────────────────────────
+    resolved_app_name = (
+        (mobsf_report.get("app_name") if mobsf_report else None)
+        or (getattr(androguard_output, "app_label", "") if androguard_output else "")
+        or package_name
+    )
     result = {
         "sha256": sha256_hash,
         "package_name": package_name,
         "dangerous_apis_found_raw": flags_dict.get("dangerous_apis_found", []),
-        "app_name": mobsf_report.get("app_name") if mobsf_report else (androguard_output.app_label if androguard_output else None),
-        "version_name": mobsf_report.get("version_name") if mobsf_report else (androguard_output.version_name if androguard_output else None),
-        "apk_size": mobsf_report.get("size") if mobsf_report else (androguard_output.apk_size if androguard_output else None),
+        "app_name": resolved_app_name,
+        "version_name": (mobsf_report.get("version_name") if mobsf_report else None) or (androguard_output.version_name if androguard_output else None),
+        "apk_size": (mobsf_report.get("size") if mobsf_report else None) or (androguard_output.apk_size if androguard_output else None),
         "analysis_mode": analysis_mode,
         "family_classification": family_class,
         "base_score": risk_result["base_score"],
@@ -1043,6 +1135,16 @@ async def _run_analysis_pipeline(
             "dynamic_load_hits": jadx_result.dynamic_load_hits if jadx_result and jadx_result.available else [],
             "decompiled_class_count": jadx_result.decompiled_class_count if jadx_result and jadx_result.available else 0,
         } if jadx_result else None,
+        "analysis_completeness": {
+            "static_androguard": True,
+            "static_apktool": bool(apktool_result and apktool_result.available),
+            "static_jadx": bool(jadx_result and jadx_result.available),
+            "static_mobsf": mobsf_report is not None,
+            "static_mobsf_enabled": mobsf_opted_in,
+            "dynamic_frida": bool(dynamic_result and dynamic_result.get("available")),
+            "threat_correlation": bool(correlation_raw and correlation_raw.get("available")),
+            "vide_ui": bool(isinstance(vide_result, dict) and vide_result.get("visual_impersonation_detected")),
+        },
     }
 
     from datetime import datetime, timezone
@@ -1054,31 +1156,12 @@ async def _run_analysis_pipeline(
     await save_case(sha256_hash, result, analyst_id=analyst_id)
     await record_run(result, sha256=sha256_hash, stage_name="local")
 
-    # ── Cache for export endpoints ────────────────────────────────────────────
-    report_cache_data = {
-        "sha256": sha256_hash,
-        "package_name": package_name,
-        "family_classification": family_class,
-        "final_risk_score": risk_result["final_risk_score"],
-        "risk_band": risk_result["risk_band"],
-        # Carried so the PDF renders the verdict the engine actually reached
-        # rather than rebuilding the assertion matrix from dynamic_result.
-        "verdict": risk_result.get("verdict", risk_result["risk_band"]),
-        "execution_assertions": risk_result.get("execution_assertions"),
-        "confidence": risk_result.get("confidence", 70.0),
-        "has_accessibility_abuse": flags_dict.get("has_accessibility_abuse", False),
-        "has_sms_read_write": flags_dict.get("has_sms_read_write", False),
-        "has_system_alert_window": flags_dict.get("has_system_alert_window", False),
-        "hardcoded_urls_ips": flags_dict.get("hardcoded_urls_ips", []),
-        "targets_indian_banks": flags_dict.get("targets_indian_banks", False),
-        "threat_correlation": correlation_raw,
-        "intelligence_report": llm_response,
-    }
-    cache_report(sha256_hash, report_cache_data)
+    # ── Cache for export endpoints (store full result so exports & intel never miss dynamic/app_name)
+    cache_report(sha256_hash, result)
 
     # ── Build RAG investigation index for AI Assistant ────────────────────────
     try:
-        build_investigation_index(sha256_hash, result)
+        await asyncio.to_thread(build_investigation_index, sha256_hash, result)
         logger.info(f"[RAG] Investigation indexed for {sha256_hash}")
     except Exception as e:
         logger.warning(f"[RAG] Investigation indexing failed (non-critical): {e}")
@@ -1410,48 +1493,34 @@ async def analyze_upload(
     async with _connect() as db:
         await db.execute("UPDATE analysis_jobs SET sha256 = ? WHERE job_id = ?", (sha256_hash, job_id))
         await db.commit()
-    
-    # `os` and `tempfile` are module imports. A function-local `import os`
-    # here made `os` local to the WHOLE function, so the os.getenv() on the
-    # first line raised UnboundLocalError and this endpoint failed every call.
-    from sudarshan_core.storage.artifact_storage import get_storage
 
-    storage = get_storage()
-    fd, temp_path = tempfile.mkstemp(suffix=".apk", prefix="sudarshan_sync_")
-    os.close(fd)
-    
-    try:
-        await storage.get_file(object_key, temp_path)
-    except Exception as e:
-        logger.exception(f"Failed to download payload from artifact storage: {e}")
-        try:
-            os.remove(temp_path)
-        except OSError:
-            pass
-        raise HTTPException(status_code=500, detail="Failed to retrieve uploaded file from storage.")
-
+    # Do not eagerly download from ArtifactStorage before attempting engine
+    # delegation: when the engine handles the request (primary path), the
+    # gateway never reads the APK bytes. Local fallback fetches lazily.
     try:
         result = await _run_analysis_pipeline(
-            temp_path=temp_path,
+            temp_path="",
             sha256_hash=sha256_hash,
             analyst_id=user.get("id"),
             skip_dynamic=skip_dynamic,
             object_key=object_key,
         )
         return _build_response(result)
+    except HTTPException as exc:
+        async with _connect() as db:
+            await db.execute(
+                "UPDATE analysis_jobs SET status = 'FAILED', error = ? WHERE job_id = ?",
+                (str(exc.detail), job_id),
+            )
+            await db.commit()
+        raise
     except Exception as e:
         logger.exception(f"Analysis pipeline failed: {e}")
-        from app.db.database import _connect
         async with _connect() as db:
             await db.execute("UPDATE analysis_jobs SET status = 'FAILED', error = ? WHERE job_id = ?", (str(e), job_id))
             await db.commit()
         raise HTTPException(status_code=500, detail=str(e))
     finally:
-        try:
-            os.remove(temp_path)
-        except Exception:
-            pass
-        from app.db.database import _connect
         async with _connect() as db:
             await db.execute("UPDATE analysis_jobs SET status = 'COMPLETED' WHERE job_id = ? AND status != 'FAILED'", (job_id,))
             await db.commit()
@@ -1574,7 +1643,7 @@ async def sandbox_status(user: dict = Depends(require_analyst)):
     Returns the current status of the Frida dynamic analysis sandbox.
     Check this endpoint before running dynamic analysis.
     """
-    return get_sandbox_status()
+    return await asyncio.to_thread(get_sandbox_status)
 
 
 @router.get("/sandbox/debug/{case_id}")

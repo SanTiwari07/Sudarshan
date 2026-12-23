@@ -32,7 +32,9 @@ def _now_iso() -> str:
 def get_analysis_fingerprint(sha256_hash: str, skip_dynamic: bool = False) -> str:
     from sudarshan_core.sandbox.config import load_sandbox_config
     config = load_sandbox_config()
-    mode = os.getenv("SUDARSHAN_ANALYSIS_MODE", "mobsf").lower()
+    mobsf_on = os.getenv("SUDARSHAN_ENABLE_MOBSF", "").strip().lower() in ("1", "true", "yes", "on")
+    default_mode = "mobsf" if mobsf_on else "androguard"
+    mode = os.getenv("SUDARSHAN_ANALYSIS_MODE", default_mode).lower()
     prefix = "nodyn-" if skip_dynamic else ""
     return f"{prefix}{sha256_hash}-v{sudarshan_core.__version__}-{mode}-f{config.frida_version}"
 
@@ -162,7 +164,7 @@ async def cancel_job(job_id: str) -> bool:
         task.cancel()
         try:
             await asyncio.wait_for(asyncio.shield(task), timeout=1.0)
-        except Exception:
+        except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
             pass
             
     return True
@@ -268,55 +270,32 @@ async def _worker(worker_id: str):
             else:
                 object_key, filename = file_info
             
-            import tempfile
-            import os
-            from sudarshan_core.storage.artifact_storage import get_storage
-            
-            storage = get_storage()
-            fd, temp_path = tempfile.mkstemp(suffix=".apk", prefix="sudarshan_worker_")
-            os.close(fd)
-            
-            try:
-                await storage.get_file(object_key, temp_path)
-            except Exception as e:
-                logger.exception(f"[DurableQueue] Failed to download {object_key}")
-                await update_canonical_analysis(fingerprint, {
-                    "status": "FAILED",
-                    "error": f"Failed to download payload from artifact storage: {e}"
-                })
-                try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
-                continue
-            
-            # Find an associated job for the analyst ID.
-            # For deduplicated runs, we just use the analyst_id of the first queued job.
+            # Do not eagerly download the APK before attempting engine delegation:
+            # _run_analysis_pipeline fetches lazily only if it falls back locally.
             jobs = await get_analysis_jobs_by_canonical(fingerprint)
             analyst_id = jobs[0].get("analyst_id") if jobs else None
-            # We pick the first job_id just for logging and backwards compat with pipeline 
             job_id = jobs[0].get("job_id") if jobs else fingerprint
-            
+
             # Start heartbeat
             heartbeat = asyncio.create_task(_heartbeat_task(fingerprint))
-            
+
             from app.routes.upload import _run_analysis_pipeline, _build_response
             pipeline_coro = _run_analysis_pipeline(
-                temp_path=temp_path,
+                temp_path="",
                 sha256_hash=sha256,
                 analyst_id=analyst_id,
-                job_id=fingerprint, # Pass fingerprint so telemetry maps correctly
+                job_id=fingerprint,  # Pass fingerprint so telemetry maps correctly
                 skip_dynamic=skip_dynamic,
                 object_key=object_key,
             )
             pipeline_task = asyncio.create_task(pipeline_coro, name=f"pipeline-{fingerprint[:8]}")
             _active_tasks[fingerprint] = pipeline_task
-            
+
             try:
                 raw_result = await pipeline_task
                 full_response = _build_response(raw_result, job_id=job_id)
                 result = full_response.model_dump() if hasattr(full_response, "model_dump") else full_response.dict()
-                
+
                 await update_canonical_analysis(fingerprint, {
                     "status": "COMPLETED",
                     "result": result,
@@ -324,7 +303,7 @@ async def _worker(worker_id: str):
                     "current_stage": "COMPLETED"
                 })
                 logger.info(f"[DurableQueue] Worker {worker_id} completed {fingerprint}")
-                
+
             except asyncio.CancelledError:
                 logger.info(f"[DurableQueue] Worker {worker_id} pipeline cancelled for {fingerprint}")
                 await update_canonical_analysis(fingerprint, {
@@ -341,10 +320,6 @@ async def _worker(worker_id: str):
                 _active_tasks.pop(fingerprint, None)
                 _active_telemetry.pop(fingerprint, None)
                 _pending_objects.pop(fingerprint, None)
-                try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
                     
         except asyncio.CancelledError:
             break

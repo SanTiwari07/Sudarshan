@@ -67,6 +67,8 @@ CREATE TABLE IF NOT EXISTS cases (
     sha256              TEXT    PRIMARY KEY,
     package_name        TEXT,
     app_name            TEXT,
+    version_name        TEXT,
+    apk_size            TEXT,
     analysis_mode       TEXT,
     family_classification TEXT,
     final_risk_score    REAL,
@@ -80,20 +82,8 @@ CREATE TABLE IF NOT EXISTS cases (
     intelligence_report TEXT,    -- JSON
     analyst_id          INTEGER,
     created_at          TEXT    NOT NULL,
-    -- Full analysis result as JSON.
-    --
-    -- The 15 typed columns above are a SUMMARY: they are what /cases needs to
-    -- render a list. Everything else the pipeline computed - permissions, IOCs,
-    -- manifest and code findings, components, certificate, dynamic result,
-    -- fraud workflow, enrichment - was discarded at save time. Three visible
-    -- consequences: reopening a case rendered a different, emptier case than
-    -- the one just analysed; the export endpoints could not be rebuilt from the
-    -- database and 404'd after any restart; and the RAG chat index could not be
-    -- reconstructed, so the AI assistant only worked for cases analysed since
-    -- the last boot.
-    --
-    -- The typed columns stay (they are indexed and queried). This is the
-    -- complete record they summarise.
+    -- Full analysis result as JSON (kept LAST so summary SELECTs never traverse
+    -- its SQLite overflow pages).
     raw_result          TEXT,
     FOREIGN KEY (analyst_id) REFERENCES users(id)
 );
@@ -123,6 +113,9 @@ _CREATE_INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_cases_analyst    ON cases(analyst_id);",
     "CREATE INDEX IF NOT EXISTS idx_ioc_expires      ON ioc_cache(expires_at);",
     "CREATE INDEX IF NOT EXISTS idx_jobs_status      ON analysis_jobs(status);",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_analyst_queued ON analysis_jobs(analyst_id, queued_at);",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_sha256_analyst ON analysis_jobs(sha256, analyst_id);",
+    "CREATE INDEX IF NOT EXISTS idx_discovery_candidates_session ON discovery_candidates(session_id);",
     # Enterprise Batch Scan indexes
     "CREATE INDEX IF NOT EXISTS idx_batches_created_by ON analysis_batches(created_by, created_at DESC);",
     "CREATE INDEX IF NOT EXISTS idx_batch_jobs_batch   ON analysis_batch_jobs(batch_id, queue_position ASC);",
@@ -365,15 +358,17 @@ async def save_case(sha256: str, result: Dict[str, Any], analyst_id: Optional[in
         if is_postgres():
             sql = """
                 INSERT INTO cases
-                  (sha256, package_name, app_name, analysis_mode, family_classification,
-                   final_risk_score, risk_band, confidence, dynamic_available,
-                   obfuscation_score, has_reflection, frs_breakdown,
+                  (sha256, package_name, app_name, version_name, apk_size, analysis_mode,
+                   family_classification, final_risk_score, risk_band, confidence,
+                   dynamic_available, obfuscation_score, has_reflection, frs_breakdown,
                    threat_scenario_table, intelligence_report, analyst_id, created_at,
                    raw_result)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT (sha256) DO UPDATE SET
                    package_name = EXCLUDED.package_name,
                    app_name = EXCLUDED.app_name,
+                   version_name = EXCLUDED.version_name,
+                   apk_size = EXCLUDED.apk_size,
                    analysis_mode = EXCLUDED.analysis_mode,
                    family_classification = EXCLUDED.family_classification,
                    final_risk_score = EXCLUDED.final_risk_score,
@@ -391,18 +386,20 @@ async def save_case(sha256: str, result: Dict[str, Any], analyst_id: Optional[in
         else:
             sql = """
                 INSERT OR REPLACE INTO cases
-                  (sha256, package_name, app_name, analysis_mode, family_classification,
-                   final_risk_score, risk_band, confidence, dynamic_available,
-                   obfuscation_score, has_reflection, frs_breakdown,
+                  (sha256, package_name, app_name, version_name, apk_size, analysis_mode,
+                   family_classification, final_risk_score, risk_band, confidence,
+                   dynamic_available, obfuscation_score, has_reflection, frs_breakdown,
                    threat_scenario_table, intelligence_report, analyst_id, created_at,
                    raw_result)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """
         await db.execute(sql,
             (
                 sha256,
                 result.get("package_name"),
                 result.get("app_name"),
+                result.get("version_name"),
+                result.get("apk_size"),
                 result.get("analysis_mode"),
                 result.get("family_classification"),
                 result.get("final_risk_score"),
@@ -585,6 +582,72 @@ async def list_cases(
         async with db.execute(sql, (*params, limit, offset)) as cur:
             rows = await cur.fetchall()
     return [_row_to_case(dict(r)) for r in rows]
+
+
+async def list_case_summaries(
+    limit: int = 50,
+    offset: int = 0,
+    analyst_id: Optional[int] = None,
+    q: Optional[str] = None,
+    band: Optional[str] = None,
+) -> Tuple[int, List[Dict[str, Any]]]:
+    """
+    Fast paginated case summary listing + total count on a single connection.
+
+    Reads only typed summary columns; never touches or deserializes the
+    multi-MB `raw_result` blob.
+    """
+    where, params = _case_filter_sql(analyst_id, q, band)
+    summary_sql = (
+        "SELECT sha256, package_name, app_name, version_name, apk_size, "
+        "analysis_mode, family_classification, final_risk_score, risk_band, "
+        "confidence, dynamic_available, obfuscation_score, has_reflection, created_at "
+        f"FROM cases{where} ORDER BY created_at DESC LIMIT ? OFFSET ?"
+    )
+    async with _connect() as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(f"SELECT COUNT(*) FROM cases{where}", params) as cur:
+            cnt_row = await cur.fetchone()
+        total = int(cnt_row[0]) if cnt_row else 0
+        async with db.execute(summary_sql, (*params, limit, offset)) as cur:
+            rows = await cur.fetchall()
+
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        d["dynamic_available"] = bool(d.get("dynamic_available"))
+        d["has_reflection"] = bool(d.get("has_reflection"))
+        out.append(d)
+    return total, out
+
+
+async def filter_visible_case_ids(
+    analyst_id: int,
+    case_ids: List[str],
+) -> set:
+    """Batch-check which case_ids belong to analyst_id in a single DB connection."""
+    unique_ids = list({cid for cid in case_ids if cid})
+    if not unique_ids:
+        return set()
+    placeholders = ",".join("?" for _ in unique_ids)
+    visible: set = set()
+    async with _connect() as db:
+        async with db.execute(
+            f"SELECT sha256 FROM cases WHERE analyst_id = ? AND sha256 IN ({placeholders})",
+            (analyst_id, *unique_ids),
+        ) as cur:
+            for row in await cur.fetchall():
+                visible.add(row[0])
+        remaining = [cid for cid in unique_ids if cid not in visible]
+        if remaining:
+            rem_ph = ",".join("?" for _ in remaining)
+            async with db.execute(
+                f"SELECT DISTINCT sha256 FROM analysis_jobs WHERE analyst_id = ? AND sha256 IN ({rem_ph})",
+                (analyst_id, *remaining),
+            ) as cur:
+                for row in await cur.fetchall():
+                    visible.add(row[0])
+    return visible
 
 
 async def count_cases(
@@ -1440,30 +1503,18 @@ async def count_user_jobs_today(analyst_id: int) -> int:
 async def reserve_job_slot_atomically(job_id: str, analyst_id: int, user_quota: int, max_queue: int) -> str:
     """
     Atomically checks queue and user quotas, and reserves a job slot if allowed.
-    Returns:
-        "OK" if reserved.
-        "QUEUE_FULL" if system max queue reached.
-        "QUOTA_EXCEEDED" if user quota reached.
+    Uses a single DB connection instead of opening 3 separate connections.
     """
     from datetime import datetime, timezone, timedelta
     now = datetime.now(timezone.utc).isoformat()
     start_of_day = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
-    
-    # First we do a quick read to give the specific error (since atomic insert fails silently on both)
-    q_count = await count_pending_jobs()
-    if q_count >= max_queue:
-        return "QUEUE_FULL"
-    u_count = await count_user_jobs_today(analyst_id)
-    if u_count >= user_quota:
-        return "QUOTA_EXCEEDED"
-        
+
     async with _connect() as db:
-        # Atomic insert
         sql = """
         INSERT INTO analysis_jobs (job_id, status, analyst_id, queued_at)
         SELECT ?, 'UPLOADING', ?, ?
         WHERE (
-            SELECT COUNT(*) FROM analysis_jobs WHERE status IN ('QUEUED', 'PROCESSING', 'UPLOADING')
+            SELECT COUNT(*) FROM analysis_jobs WHERE status IN ('queued', 'QUEUED', 'processing', 'PROCESSING', 'UPLOADING')
         ) < ?
         AND (
             SELECT COUNT(*) FROM analysis_jobs WHERE analyst_id = ? AND queued_at >= ?
@@ -1471,13 +1522,15 @@ async def reserve_job_slot_atomically(job_id: str, analyst_id: int, user_quota: 
         """
         params = (job_id, analyst_id, now, max_queue, analyst_id, start_of_day, user_quota)
         async with db.execute(sql, params) as cursor:
-            if cursor.rowcount == 0:
-                # One of the limits was hit during the race window
-                # Do a fresh read to return the correct error
-                if await count_pending_jobs() >= max_queue:
-                    return "QUEUE_FULL"
-                return "QUOTA_EXCEEDED"
-                
+            inserted = cursor.rowcount
+        if inserted == 0:
+            async with db.execute(
+                "SELECT COUNT(*) FROM analysis_jobs WHERE status IN ('queued', 'QUEUED', 'processing', 'PROCESSING', 'UPLOADING')"
+            ) as cur:
+                row = await cur.fetchone()
+            if (row[0] if row else 0) >= max_queue:
+                return "QUEUE_FULL"
+            return "QUOTA_EXCEEDED"
         await db.commit()
     return "OK"
 

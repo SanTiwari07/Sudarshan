@@ -11,6 +11,7 @@ Provides:
   POST /api/v1/chat/stream - Gemini RAG SSE streaming endpoint (primary)
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -178,9 +179,9 @@ async def export_html_report(sha256: str, user: dict = Depends(require_analyst))
             detail=f"Report generator unavailable: {e}"
         )
 
-    # Resolve per-sample artifact directory robustly
+    # Resolve per-sample artifact directory robustly (offload disk scan)
     from app.artifact_resolve import resolve_artifact_dir
-    apk_dir = resolve_artifact_dir(report, sha256=sha256)
+    apk_dir = await asyncio.to_thread(resolve_artifact_dir, report, sha256=sha256)
 
     # Normalise: Pydantic model -> dict
     if hasattr(report, "model_dump"):
@@ -192,7 +193,7 @@ async def export_html_report(sha256: str, user: dict = Depends(require_analyst))
     else:
         report_dict = {}
 
-    html = build_report(report_dict, apk_dir=apk_dir)
+    html = await asyncio.to_thread(build_report, report_dict, apk_dir=apk_dir)
     filename = f"sudarshan_report_{sha256[:12]}.html"
 
     return HTMLResponse(
@@ -231,7 +232,7 @@ async def export_pdf_report(sha256: str, user: dict = Depends(require_analyst)):
         )
 
     from app.artifact_resolve import resolve_artifact_dir
-    apk_dir = resolve_artifact_dir(report, sha256=sha256)
+    apk_dir = await asyncio.to_thread(resolve_artifact_dir, report, sha256=sha256)
 
     if hasattr(report, "model_dump"):
         report_dict = report.model_dump()
@@ -243,7 +244,7 @@ async def export_pdf_report(sha256: str, user: dict = Depends(require_analyst)):
         report_dict = {}
 
     try:
-        pdf_bytes = build_pdf_report(report_dict, apk_dir=apk_dir)
+        pdf_bytes = await asyncio.to_thread(build_pdf_report, report_dict, apk_dir=apk_dir)
     except Exception as e:
         logger.exception(f"Failed to generate PDF for {sha256[:12]}: {e}")
         raise HTTPException(
@@ -706,7 +707,7 @@ async def explain_artifact(
     from sudarshan_core.ai.artifact_explainer import default_explainer
 
     explainer = _get_artifact_explainer(default_explainer)
-    result = explainer.explain(req.value, kind=req.kind)
+    result = await asyncio.to_thread(explainer.explain, req.value, kind=req.kind)
     return JSONResponse(content=result.to_dict())
 
 
@@ -742,7 +743,7 @@ async def analyst_chat_stream(req: ChatRequest, user: dict = Depends(require_ana
     if not is_indexed(req.sha256):
         report = await load_report(req.sha256)
         if report:
-            build_investigation_index(req.sha256, report)
+            await asyncio.to_thread(build_investigation_index, req.sha256, report)
 
     from app.db.intel import append_chat_message
 
@@ -799,7 +800,7 @@ async def analyst_chat(req: ChatRequest, user: dict = Depends(require_analyst)):
     if not is_indexed(req.sha256):
         report = await load_report(req.sha256)
         if report:
-            build_investigation_index(req.sha256, report)
+            await asyncio.to_thread(build_investigation_index, req.sha256, report)
         else:
             return ChatResponse(
                 answer="No analysis found for this APK. Please analyze it first.",

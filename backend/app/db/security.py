@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -173,6 +174,32 @@ async def get_session(jti: str) -> Optional[Dict[str, Any]]:
     return dict(row) if row else None
 
 
+_LAST_SESSION_TOUCH: Dict[str, float] = {}
+_TOUCH_MIN_INTERVAL_SECONDS = 60.0
+_TOUCH_CACHE_MAX = 4096
+
+
+async def get_active_session_with_user(jti: str) -> Optional[Dict[str, Any]]:
+    """
+    Verify session is active and fetch its owning user in a SINGLE query.
+
+    Avoids opening two separate connections on every authenticated request.
+    """
+    async with connect() as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            """
+            SELECT u.*
+            FROM sessions s
+            JOIN users u ON u.id = s.user_id
+            WHERE s.jti = ? AND s.revoked_at IS NULL AND s.expires_at > ?
+            """,
+            (jti, _now()),
+        ) as cur:
+            row = await cur.fetchone()
+    return dict(row) if row else None
+
+
 async def is_session_active(jti: str) -> bool:
     """
     True only if the session exists, is unrevoked, and has not expired.
@@ -189,8 +216,21 @@ async def is_session_active(jti: str) -> bool:
             return await cur.fetchone() is not None
 
 
-async def touch_session(jti: str) -> None:
-    """Best-effort last-seen stamp. Never allowed to fail a request."""
+async def touch_session(jti: str, *, force: bool = False) -> None:
+    """
+    Best-effort last-seen stamp, throttled to at most once per minute per jti.
+
+    Avoids turning every read-only GET request into a SQLite write transaction.
+    Never allowed to fail a request.
+    """
+    now_mono = time.monotonic()
+    if not force:
+        last = _LAST_SESSION_TOUCH.get(jti)
+        if last is not None and (now_mono - last) < _TOUCH_MIN_INTERVAL_SECONDS:
+            return
+    if len(_LAST_SESSION_TOUCH) >= _TOUCH_CACHE_MAX:
+        _LAST_SESSION_TOUCH.clear()
+    _LAST_SESSION_TOUCH[jti] = now_mono
     try:
         async with connect() as db:
             await db.execute(

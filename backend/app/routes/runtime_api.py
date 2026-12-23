@@ -29,7 +29,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.auth.auth import get_current_user
 from app.case_access import list_scope_analyst_id
-from app.db.database import get_case
+from app.db.database import filter_visible_case_ids, get_case
+from app.evidence_loader import load_evidence_records_async
 from sudarshan_core.engines.pipeline_state import _ACTIVE_TRACKERS, PipelineStage
 
 logger = logging.getLogger(__name__)
@@ -39,28 +40,21 @@ async def _filter_trackers(user: dict, trackers: list) -> list:
     scope = list_scope_analyst_id(user)
     if scope is None:
         return trackers
-    allowed = []
-    for t in trackers:
-        if not t.case_id:
-            continue
-        row = await get_case(t.case_id)
-        if row and row.get("analyst_id") == scope:
-            allowed.append(t)
-    return allowed
+    case_ids = [t.case_id for t in trackers if t.case_id]
+    if not case_ids:
+        return []
+    visible = await filter_visible_case_ids(scope, case_ids)
+    return [t for t in trackers if t.case_id in visible]
 
 async def _filter_events(user: dict, events: list) -> list:
     scope = list_scope_analyst_id(user)
     if scope is None:
         return events
-    allowed = []
-    for e in events:
-        case_id = e.get("case_id")
-        if not case_id:
-            continue
-        row = await get_case(case_id)
-        if row and row.get("analyst_id") == scope:
-            allowed.append(e)
-    return allowed
+    case_ids = [e.get("case_id") for e in events if e.get("case_id")]
+    if not case_ids:
+        return []
+    visible = await filter_visible_case_ids(scope, case_ids)
+    return [e for e in events if e.get("case_id") in visible]
 
 async def _check_case_access(user: dict, case_id: str) -> None:
     if not case_id:
@@ -334,9 +328,11 @@ async def runtime_health(current_user: dict = Depends(get_current_user)):
     """
     from sudarshan_core.engines.frida_sandbox import get_sandbox_status
 
-    sandbox = get_sandbox_status()
+    sandbox, evidence_records = await asyncio.gather(
+        asyncio.to_thread(get_sandbox_status),
+        load_evidence_records_async(),
+    )
     emulators = sandbox.get("emulators_connected", [])
-    evidence_records = _load_evidence_from_artifacts()
 
     # Aggregate hook stats from registry and active trackers
     active_trackers = await _filter_trackers(current_user, list(_ACTIVE_TRACKERS.values()))
@@ -402,7 +398,7 @@ async def runtime_status(current_user: dict = Depends(get_current_user)):
     """
     from sudarshan_core.engines.frida_sandbox import get_sandbox_status, _HOOKS_SCRIPT
 
-    sandbox = get_sandbox_status()
+    sandbox = await asyncio.to_thread(get_sandbox_status)
     active_trackers = await _filter_trackers(current_user, list(_ACTIVE_TRACKERS.values()))
     active_count = len([t for t in active_trackers if t.current_stage not in (
         PipelineStage.FAILED, PipelineStage.REPORT_COMPLETE
@@ -613,7 +609,7 @@ async def runtime_evidence(
     """
 
     await _check_case_access(current_user, case_id)
-    records = _load_evidence_from_artifacts(case_id)
+    records = await load_evidence_records_async(case_id=case_id)
 
     if severity:
         records = [r for r in records if r.get("severity") == severity.upper()]
@@ -639,13 +635,14 @@ async def runtime_diagnostics(
     """
 
     await _check_case_access(current_user, case_id)
-    from sudarshan_core.engines.frida_sandbox import get_sandbox_status, _find_adb, get_connected_emulators
+    from sudarshan_core.engines.frida_sandbox import get_sandbox_status
 
-    sandbox_status = get_sandbox_status()
-    adb_path = _find_adb()
-    emulators = get_connected_emulators() if adb_path else []
-
-    evidence_records = _load_evidence_from_artifacts(case_id) if case_id else _load_evidence_from_artifacts()
+    sandbox_status, evidence_records = await asyncio.gather(
+        asyncio.to_thread(get_sandbox_status),
+        load_evidence_records_async(case_id=case_id) if case_id else load_evidence_records_async(),
+    )
+    adb_path = sandbox_status.get("adb_path")
+    emulators = sandbox_status.get("emulators_connected", [])
 
     trackers = await _filter_trackers(current_user, list(_ACTIVE_TRACKERS.values()))
     active_tracker = None

@@ -85,6 +85,48 @@ def load_evidence_records(
             pass
 
 
+async def load_evidence_records_async(
+    case_id: Optional[str] = None,
+    sha256: Optional[str] = None,
+    artifact_dir: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Async-native evidence loader (avoids nest_asyncio and blocking disk I/O on the event loop).
+    Checks local artifact_dir first if present, then falls back to ArtifactStorage.
+    """
+    import asyncio
+    import os
+    import tempfile
+    from sudarshan_core.storage.artifact_storage import get_storage
+
+    if artifact_dir:
+        local_ev = Path(artifact_dir) / "evidence.json"
+        if await asyncio.to_thread(local_ev.is_file):
+            return await asyncio.to_thread(_read_evidence_file, local_ev)
+
+    if not sha256 and not case_id:
+        return []
+
+    lookup_sha256 = sha256 or case_id
+    object_key = f"evidence/{lookup_sha256}/evidence.json"
+
+    storage = get_storage()
+    fd, temp_path = tempfile.mkstemp(suffix=".json")
+    os.close(fd)
+
+    try:
+        await storage.get_file(object_key, temp_path)
+        return await asyncio.to_thread(_read_evidence_file, Path(temp_path))
+    except Exception as e:
+        logger.debug(f"[EvidenceLoader] Could not load evidence.json from {object_key}: {e}")
+        return []
+    finally:
+        try:
+            await asyncio.to_thread(os.remove, temp_path)
+        except OSError:
+            pass
+
+
 def _read_evidence_file(path: Path) -> List[Dict[str, Any]]:
     try:
         with open(path, "r", encoding="utf-8") as f:

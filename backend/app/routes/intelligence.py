@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from app.auth.auth import require_analyst
+from app.case_access import assert_case_visible
 from app.db.database import get_case
 from sudarshan_core.engines.classification_engine import classify_family
 from sudarshan_core.models.schemas import StaticAnalysisFlags
@@ -153,7 +154,7 @@ def _extract_all_iocs(report: Dict[str, Any]) -> List[IOCItem]:
             if isinstance(flow, dict):
                 dst = flow.get("dst_ip") or flow.get("host")
                 if dst:
-                    _add("IP" if __import__("re").match(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$", dst) else "Domain", dst, "High", "Network (mitmproxy)", "malicious")
+                    _add("IP" if __import__("re").match(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$", dst) else "Domain", dst, "Medium", "Network (mitmproxy)", "unknown")
 
         hooks = dyn.get("hook_events", []) or []
         for h in hooks:
@@ -196,8 +197,9 @@ async def get_threat_intelligence(
     reputation, extracts all IOCs across static, dynamic, and network analysis,
     and returns exact status reasons for unconfigured or failing API sources.
     """
-    # 1. Fetch report from cache, DB, or disk
-    report = _get_cached_report_ref(sha256)
+    # 1. Fetch full report (DB authoritative over thin cache entries)
+    from app.routes.report import load_report
+    report = await load_report(sha256)
     if not report:
         report = await get_case(sha256)
     if not report:
@@ -215,6 +217,8 @@ async def get_threat_intelligence(
         rdict = dict(report)
     else:
         rdict = {}
+
+    await assert_case_visible(user, rdict)
 
     sha256_clean = rdict.get("sha256") or sha256
     package_name = rdict.get("package_name") or "unknown"
@@ -359,43 +363,45 @@ async def get_threat_intelligence(
     # 6. Gather Comprehensive IOCs
     iocs = _extract_all_iocs(rdict)
 
-    # 7. Build Timeline Steps
-    now_str = datetime.now(timezone.utc).strftime("%H:%M:%S")
+    # 7. Build Timeline Steps (use recorded case timestamp, not current wall clock)
+    ts_str = str(rdict.get("created_at") or "")
+    if "T" in ts_str:
+        ts_str = ts_str.split("T", 1)[1][:8]
     timeline = [
         TimelineStep(
             step="Static Analysis & Extraction",
             status="completed",
-            timestamp=now_str,
-            detail=f"Decompiled {package_name}; extracted {len(rdict.get('hardcoded_urls_ips', []))} hardcoded endpoints."
+            timestamp=ts_str,
+            detail=f"Analyzed {package_name}; extracted {len(rdict.get('hardcoded_urls_ips', []))} hardcoded endpoints."
         ),
         TimelineStep(
             step="VirusTotal Hash Lookup",
             status="completed" if vt_key else "skipped",
-            timestamp=now_str,
+            timestamp=ts_str,
             detail=f"{vt_detections}/{vt_total} detections returned." if vt_key else "Skipped (VIRUSTOTAL_API_KEY not configured)."
         ),
         TimelineStep(
             step="AlienVault OTX Pulse Lookup",
             status="completed" if otx_key else "skipped",
-            timestamp=now_str,
+            timestamp=ts_str,
             detail=f"{len(otx_pulses)} pulses found." if otx_key else "Skipped (OTX_API_KEY not configured)."
         ),
         TimelineStep(
             step="AbuseIPDB IP Reputation",
             status="completed" if abuse_key else "skipped",
-            timestamp=now_str,
+            timestamp=ts_str,
             detail="Checked IP reputations." if abuse_key else "Skipped (ABUSEIPDB_API_KEY not configured)."
         ),
         TimelineStep(
             step="IOC Graph Correlation",
             status="completed",
-            timestamp=now_str,
+            timestamp=ts_str,
             detail=f"Correlated {len(iocs)} total indicators of compromise."
         ),
         TimelineStep(
             step="Deterministic Risk Engine",
             status="completed",
-            timestamp=now_str,
+            timestamp=ts_str,
             detail=f"Computed FRS {rdict.get('final_risk_score', 0):.1f}/100 ({rdict.get('risk_band', 'UNKNOWN')})."
         ),
     ]

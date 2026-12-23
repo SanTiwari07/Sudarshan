@@ -20,11 +20,11 @@ from app.auth.auth import require_analyst, require_soc_lead
 from app.case_access import assert_case_visible, list_scope_analyst_id
 from app.db.database import (
     ANALYST_VERDICTS, CASE_STATUSES, add_case_note, assign_case, count_cases,
-    get_case, get_case_notes, get_user_by_id, list_cases, save_case,
-    set_case_status, set_case_verdict,
+    get_case, get_case_notes, get_user_by_id, list_case_summaries, list_cases,
+    save_case, set_case_status, set_case_verdict,
 )
 from app.db.intel import iocs_for_case, shared_indicators
-from app.evidence_loader import load_evidence_records
+from app.evidence_loader import load_evidence_records, load_evidence_records_async
 from app.services import audit_service
 from app.services.audit_service import Action
 from app.services.case_intel_enrichment import enrich_case_threat_intel
@@ -243,7 +243,7 @@ async def get_case_evidence(
 
     dyn = row.get("dynamic_result") or {}
     artifact_dir = dyn.get("artifact_dir")
-    records = load_evidence_records(
+    records = await load_evidence_records_async(
         sha256=sha256,
         artifact_dir=artifact_dir,
     )
@@ -433,8 +433,9 @@ async def list_all_cases(
     1/N of the registry.
     """
     scope_id = list_scope_analyst_id(user)
-    total = await count_cases(analyst_id=scope_id, q=q, band=band)
-    rows = await list_cases(limit=limit, offset=offset, analyst_id=scope_id, q=q, band=band)
+    total, rows = await list_case_summaries(
+        limit=limit, offset=offset, analyst_id=scope_id, q=q, band=band
+    )
 
     cases = [
         CaseSummary(

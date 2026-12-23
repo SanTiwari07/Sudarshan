@@ -10,6 +10,7 @@ with traversal checks.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -232,6 +233,16 @@ def _infer_failure_reason(
     err = str(dyn.get("error") or dae.get("failure_reason") or "")
     err_lower = err.lower()
     status = str(dyn.get("dynamic_status") or dae.get("current_stage") or "")
+    status_upper = status.upper()
+
+    if status_upper == "SKIPPED_BY_USER":
+        return "Dynamic analysis skipped by user request"
+    if status_upper == "GATEWAY_DYNAMIC_DISABLED":
+        return "Dynamic analysis disabled on gateway (analysis-engine unavailable)"
+    if status_upper == "EMULATOR_UNAVAILABLE":
+        return err or "Emulator unavailable for dynamic analysis"
+    if status_upper == "NOT_STARTED":
+        return "Dynamic analysis was not executed for this case."
 
     capture_enabled = os.getenv("SUDARSHAN_DISABLE_SCREENSHOTS", "").lower() not in ("1", "true", "yes")
     if not capture_enabled:
@@ -288,7 +299,8 @@ def _build_runtime_meta(
                 logger.warning("[Screenshots] Could not read manifest total: %s", exc)
 
     captured = len(verified)
-    expected = max(manifest_total, reported, 18 if dyn else 0)
+    dyn_ran = bool(dyn and (dyn.get("available") or dyn.get("runtime_attempted")))
+    expected = max(manifest_total, reported, captured if dyn_ran else 0)
     if expected < captured:
         expected = captured
 
@@ -334,35 +346,37 @@ async def get_screenshot_manifest(
 
     report_dict = await get_authorized_case(sha256, user)
 
-    artifact_dir = _artifact_dir_from_report(report_dict, sha256=sha256)
-    raw_entries = _load_screenshot_manifest_entries(sha256, report_dict, artifact_dir=artifact_dir)
-    verified, warnings = _merge_verified_entries(sha256, raw_entries, artifact_dir=artifact_dir)
-    ver_records = load_visual_evidence_records(artifact_dir=artifact_dir, sha256=sha256)
-    ver_by_scr = index_visual_evidence_by_scr(ver_records)
+    def _build_manifest_payload():
+        artifact_dir = _artifact_dir_from_report(report_dict, sha256=sha256)
+        raw_entries = _load_screenshot_manifest_entries(sha256, report_dict, artifact_dir=artifact_dir)
+        verified, warnings = _merge_verified_entries(sha256, raw_entries, artifact_dir=artifact_dir)
+        ver_records = load_visual_evidence_records(artifact_dir=artifact_dir, sha256=sha256)
+        ver_by_scr = index_visual_evidence_by_scr(ver_records)
 
-    verified.sort(key=lambda e: int(e.get("timestamp_ms") or 0))
-    if order == "newest":
-        verified = list(reversed(verified))
+        verified.sort(key=lambda e: int(e.get("timestamp_ms") or 0))
+        if order == "newest":
+            verified = list(reversed(verified))
 
-    normalized = [
-        merge_entry_with_visual_evidence(
-            _normalize_screenshot_entry(e),
-            ver_by_scr.get(str(e.get("screenshot_id") or "")),
-            sha256=sha256,
-        )
-        for e in verified
-    ]
-    runtime = _build_runtime_meta(report_dict, artifact_dir, verified, warnings)
+        normalized = [
+            merge_entry_with_visual_evidence(
+                _normalize_screenshot_entry(e),
+                ver_by_scr.get(str(e.get("screenshot_id") or "")),
+                sha256=sha256,
+            )
+            for e in verified
+        ]
+        runtime = _build_runtime_meta(report_dict, artifact_dir, verified, warnings)
+        return {
+            "sha256": sha256,
+            "total": len(normalized),
+            "entries": normalized,
+            "screenshots": normalized,
+            "runtime": runtime,
+            "visual_evidence_index": build_visual_evidence_index(ver_records),
+            "has_visual_evidence": bool(ver_records),
+        }
 
-    return {
-        "sha256": sha256,
-        "total": len(normalized),
-        "entries": normalized,
-        "screenshots": normalized,
-        "runtime": runtime,
-        "visual_evidence_index": build_visual_evidence_index(ver_records),
-        "has_visual_evidence": bool(ver_records),
-    }
+    return await asyncio.to_thread(_build_manifest_payload)
 
 
 @router.get("/screenshots/{sha256}/{filename:path}")

@@ -144,6 +144,7 @@ powershell.cmd
 audit/
 
 # Test APKs and binaries - never commit malware samples to the repo.
+Malware/
 
 # Banking baseline corpus - a separate repository, checked out here. Both names
 # are resolved at runtime (see engines/vide/corpus_loader.py).

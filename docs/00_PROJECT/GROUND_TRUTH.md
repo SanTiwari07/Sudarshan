@@ -48,7 +48,6 @@ graph TB
         MOBSF_PORT["MobSF Static Engine: Port 8008"]
         MITM_PORT["mitmproxy Web/Ingest: Port 8085"]
         PG_PORT["PostgreSQL Database: Port 5432"]
-        LAYA_PORT["Laya System-1 Engine: Port 8005"]
     end
 
     subgraph Internal_Compose_Network["Docker Internal Network (sudarshan-net)"]
@@ -58,7 +57,6 @@ graph TB
         MS[sudarshan-mobsf:8000]
         MP[sudarshan-mitmproxy:8080]
         PG[(sudarshan-postgres:5432)]
-        LA[sudarshan-laya:8000]
     end
 
     subgraph Sandbox_Boundary["Sandboxed Guest / Emulator Boundary"]
@@ -71,7 +69,6 @@ graph TB
     MOBSF_PORT --> MS
     MITM_PORT --> MP
     PG_PORT --> PG
-    LAYA_PORT --> LA
 
     FE --> BE
     BE --> AE
@@ -92,7 +89,6 @@ graph TB
 | `sudarshan-mobsf` | 8000 | `8008` | Optional Mobile Security Framework | API Key (`MOBSF_API_KEY`) |
 | `sudarshan-mitmproxy` | 8080 | `8085` | Transparent HTTPS proxy & HAR dump | Localhost loopback binding |
 | `sudarshan-postgres` | 5432 | `127.0.0.1:5432` | Default persistence layer in Compose | `POSTGRES_PASSWORD` (required) |
-| `sudarshan-laya` | 8000 | `8005` | System-1 calibrated decision engine | Optional profile (`--profile laya`) |
 
 ---
 

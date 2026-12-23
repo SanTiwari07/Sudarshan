@@ -125,26 +125,25 @@ def _extract_all_iocs(report: Dict[str, Any]) -> List[IOCItem]:
     sha = report.get("sha256", "")
     pkg = report.get("package_name", "")
     if sha:
-        _add("SHA256", sha, "Info", "Static", "clean")
+        _add("SHA256", sha, "Info", "Static", "unknown")
     if pkg:
-        _add("Package", pkg, "Medium" if report.get("targets_indian_banks") else "Info", "Androguard", "suspicious" if report.get("targets_indian_banks") else "clean")
+        _add("Package", pkg, "Medium" if report.get("targets_indian_banks") else "Info", "Androguard", "suspicious" if report.get("targets_indian_banks") else "unknown")
 
     # 2. Hardcoded URLs/IPs
     urls = report.get("hardcoded_urls_ips", []) or []
     for u in urls:
         if u.startswith("http://") or u.startswith("https://"):
-            sev = "Critical" if any(b in u.lower() for b in ["api", "login", "admin", "c2", "gate"]) else "High"
-            rep = "malicious" if sev == "Critical" else "suspicious"
+            # Found in the file, not looked up: no reputation is known yet.
             if "telegram.org" in u or "api.telegram.org" in u:
-                _add("Telegram Bot", u, "Critical", "Static", "malicious")
+                _add("Telegram Bot", u, "High", "Static", "suspicious")
             elif "firebaseio.com" in u or "firebasestorage" in u:
-                _add("Firebase URL", u, "High", "Static", "suspicious")
+                _add("Firebase URL", u, "Medium", "Static", "unknown")
             else:
-                _add("URL", u, sev, "Static", rep)
+                _add("URL", u, "Medium", "Static", "unknown")
         elif __import__("re").match(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$", u):
-            _add("IP", u, "High", "Static", "suspicious")
+            _add("IP", u, "Medium", "Static", "unknown")
         else:
-            _add("Domain", u, "Medium", "Static", "suspicious")
+            _add("Domain", u, "Medium", "Static", "unknown")
 
     # 3. Dynamic Frida & Net Ingest IOCs
     dyn = report.get("dynamic_result") or {}

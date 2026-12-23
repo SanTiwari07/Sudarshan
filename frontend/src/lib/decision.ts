@@ -161,7 +161,7 @@ export function getDecision(data: FraudCardData): Decision {
   }
 
   // ── 2. Named bands ──────────────────────────────────────────────────────
-  if (band === 'critical' || (band === 'unknown' && score >= 80)) {
+  if (band === 'critical' || (band === 'unknown' && score > 89)) {
     return {
       action: 'BLOCK',
       headline: 'Block and isolate',
@@ -177,7 +177,7 @@ export function getDecision(data: FraudCardData): Decision {
     };
   }
 
-  if (band === 'high' || (band === 'unknown' && score >= 60)) {
+  if (band === 'high' || (band === 'unknown' && score > 60)) {
     return {
       action: 'ESCALATE',
       headline: 'Escalate to the SOC and quarantine',
@@ -192,7 +192,7 @@ export function getDecision(data: FraudCardData): Decision {
     };
   }
 
-  if (band === 'suspicious' || (band === 'unknown' && score >= 35)) {
+  if (band === 'suspicious' || (band === 'unknown' && score > 30)) {
     return {
       action: 'REVIEW',
       headline: 'Review before installing',

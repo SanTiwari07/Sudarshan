@@ -382,13 +382,13 @@ export function buildCustomerAndBankingImpact(data: FraudCardData): CustomerAndB
     data.executive_view?.plain_english_narrative?.trim() || intel?.plain_english_narrative?.trim() || '';
   if (!businessInterpretation || businessInterpretation.length < 20) {
     const score = Math.round(data.final_risk_score);
-    if (score >= 80) {
+    if (score > 89) {
       businessInterpretation =
         'CRITICAL FRAUD RISK: Immediate isolation and blocking required to prevent account compromise and direct financial loss.';
-    } else if (score >= 60) {
+    } else if (score > 60) {
       businessInterpretation =
         'HIGH FRAUD THREAT: Quarantine binary and escalate to security analysts for in-depth manual verification before clearance.';
-    } else if (score >= 35) {
+    } else if (score > 30) {
       businessInterpretation =
         'MODERATE FRAUD SUSPICION: Requires manual review of requested capabilities and permission justification.';
     } else {

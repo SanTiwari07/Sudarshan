@@ -341,7 +341,7 @@ try {
             -FilePath $npmCmd.Source `
             -ArgumentList @("run", "dev", "--", "--host", $BindHost, "--port", "$FrontendPort") `
             -WorkingDirectory $frontendDir `
-            -EnvironmentOverrides @{ "VITE_API_BASE_URL" = "$gatewayUrl/api/v1" } `
+            -EnvironmentOverrides @{ "VITE_API_URL" = "$gatewayUrl/api/v1" } `
             -StdOutLog (Join-Path $logsDir "frontend.out.log") `
             -StdErrLog (Join-Path $logsDir "frontend.err.log")
     } elseif (-not $NoFrontend -and -not $SelfTest) {

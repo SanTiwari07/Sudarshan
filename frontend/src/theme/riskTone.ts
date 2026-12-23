@@ -48,8 +48,8 @@ export const RISK_TONES = {
  */
 export function scoreTone(value: number): RiskTone {
   if (!Number.isFinite(value)) return RISK_TONES.neutral;
-  if (value < 35) return RISK_TONES.good;
-  if (value < 60) return RISK_TONES.caution;
+  if (value <= 30) return RISK_TONES.good;
+  if (value <= 60) return RISK_TONES.caution;
   return RISK_TONES.bad;
 }
 

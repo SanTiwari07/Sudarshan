@@ -43,7 +43,7 @@ def test_reconstruct_otp_theft_chain():
     labels = [s.label for s in wf.stages]
     assert "Accessibility Service Activation" in labels
     assert "SMS / OTP Interception" in labels
-    assert "C2 Network Communication" in labels
+    assert "Outside Network Connection" in labels
 
 def test_reconstruct_narrative():
     records = [

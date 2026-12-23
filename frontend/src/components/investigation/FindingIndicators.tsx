@@ -21,7 +21,7 @@ function severityVisual(severity?: string): SeverityVisual {
   if (raw === 'good' || raw.includes('positive')) {
     return { label: 'GOOD', dot: 'bg-emerald-500', text: 'text-emerald-700' };
   }
-  if (raw.includes('warning') || raw.includes('medium') || raw.includes('moderate')) {
+  if (raw.includes('warning') || raw.startsWith('med') || raw.includes('moderate')) {
     return { label: raw.includes('warning') ? 'WARNING' : 'MODERATE', dot: 'bg-amber-500', text: 'text-amber-800' };
   }
   if (raw.includes('low')) {

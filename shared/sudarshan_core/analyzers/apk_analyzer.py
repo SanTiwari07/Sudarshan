@@ -54,6 +54,20 @@ REFLECTION_APIS = [
 URL_REGEX = re.compile(r'http[s]?://(?:[a-zA-Z]|[0-9]|[$-_@.&+]|[!*\(\),]|(?:%[0-9a-fA-F][0-9a-fA-F]))+')
 IP_REGEX  = re.compile(r'\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b')
 
+# Hosts that AndroidX, Kotlin and Chromium leave in ordinary apps: XML namespaces,
+# bug-tracker links in error messages and the "http://*/*" match-all pattern.
+_FRAMEWORK_HOSTS = frozenset({
+    "*", "schemas.android.com", "developer.android.com", "issuetracker.google.com",
+    "crbug.com", "youtrack.jetbrains.com", "ssl.gstatic.com", "www.w3.org", "xmlpull.org",
+})
+
+
+def _network_indicators(text: str) -> List[str]:
+    urls = [m.group(0).rstrip(".,)") for m in URL_REGEX.finditer(text)]
+    if urls:
+        return [u for u in urls if u.split("/")[2].split(":")[0].lower() not in _FRAMEWORK_HOSTS]
+    return [text] if IP_REGEX.search(text) else []
+
 
 # ─── Shannon Entropy ──────────────────────────────────────────────────────────
 
@@ -298,10 +312,11 @@ def _scan_strings(strings, flags: StaticAnalysisFlags) -> List[str]:
     fired = {}
     seen_urls = set()
     for s in strings:
-        if len(s) < 256 and s not in seen_urls and (URL_REGEX.search(s) or IP_REGEX.search(s)):
-            flags.hardcoded_urls_ips.append(s)
-            seen_urls.add(s)
-            fired[s] = None
+        for indicator in _network_indicators(s) if len(s) < 256 else ():
+            if indicator not in seen_urls:
+                flags.hardcoded_urls_ips.append(indicator)
+                seen_urls.add(indicator)
+                fired[indicator] = None
         if "com." not in s and "in.org." not in s:
             continue
         for package in INDIAN_BANK_PACKAGES:

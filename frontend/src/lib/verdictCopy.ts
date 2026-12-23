@@ -27,15 +27,15 @@ export function formatScore(score: number | null | undefined): string {
  * before it stops being low.
  */
 export const BAND_THRESHOLDS = [
-  { at: 35, name: 'Suspicious' },
+  { at: 30, name: 'Suspicious' },
   { at: 60, name: 'High' },
-  { at: 80, name: 'Critical' },
+  { at: 89, name: 'Critical' },
 ] as const;
 
 export function scalePosition(score: number | null | undefined): string {
   const s = typeof score === 'number' && !Number.isNaN(score) ? score : 0;
-  const next = BAND_THRESHOLDS.find((t) => s < t.at);
-  if (!next) return `At or above the Critical threshold of ${BAND_THRESHOLDS[2].at}`;
+  const next = BAND_THRESHOLDS.find((t) => s <= t.at);
+  if (!next) return `Above the Critical threshold of ${BAND_THRESHOLDS[2].at}`;
   const gap = Math.round(next.at - s);
   return `${gap} point${gap === 1 ? '' : 's'} below the ${next.name} threshold of ${next.at}`;
 }

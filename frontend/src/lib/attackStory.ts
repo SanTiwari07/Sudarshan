@@ -73,6 +73,8 @@ const PLAIN_ENGLISH: Record<string, string> = {
     'The app forwarded intercepted messages to a number or server outside the device.',
   'Banking App Detection':
     'The app watched for banking applications being opened, so it could act at the right moment.',
+  'Outside Network Connection':
+    'The app contacted a server outside the device. Most apps do this, so it is not a sign of fraud on its own.',
   'C2 Network Communication':
     'The app contacted an external server, which is how captured data leaves the device.',
   'Dynamic Code Loading':
@@ -97,6 +99,7 @@ const SEQUENCE_LABELS: Record<string, string> = {
   DROPPER_CHAIN: 'Dropper chain',
   CREDENTIAL_SCRAPE: 'Credential scraping',
   BEHAVIORAL_ANOMALY: 'Behavioural anomaly',
+  NETWORK_ONLY: 'Network traffic only',
   NONE: 'No sequence detected',
 };
 

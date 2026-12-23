@@ -31,6 +31,7 @@ Usage
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field, asdict
 from typing import Dict, List, Optional, Tuple
 
@@ -129,6 +130,11 @@ class _StageRule:
     is_precondition: bool = False   # Sandbox action, not sample behaviour
 
 
+NETWORK_STAGE = "Outside Network Connection"
+
+# URLs an app opens inside itself (its own web page, its own resources).
+_LOCAL_URL = re.compile(r"\b(?:jar:|file:|about:|data:|https?://(?:localhost|127\.0\.0\.1)\b)", re.I)
+
 # Ordered by fraud workflow stage (earlier stages first).
 _STAGE_RULES: List[_StageRule] = [
     _StageRule(
@@ -222,11 +228,11 @@ _STAGE_RULES: List[_StageRule] = [
         confidence_base=0.75,
     ),
     _StageRule(
-        label="C2 Network Communication",
-        technique_id="T1623",
+        label=NETWORK_STAGE,
+        technique_id="T1437",
         description=(
-            "Application established a network connection to a command-and-control "
-            "endpoint, likely to exfiltrate harvested data or receive instructions."
+            "Application connected to an address outside the device. This shows "
+            "traffic, not that the address is a command-and-control server."
         ),
         # The agent does hook HTTP and OkHttp - under different names than the
         # two listed here, which never fired. Corrected to the emitted ones.
@@ -364,12 +370,12 @@ _CHAIN_LABELS: List[Tuple[str, List[str]]] = [
         "Accessibility Service Activation",
         "Phishing Overlay Deployment",
         "SMS / OTP Interception",
-        "C2 Network Communication",
+        NETWORK_STAGE,
     ]),
     ("OTP_THEFT_CHAIN", [
         "Accessibility Service Activation",
         "SMS / OTP Interception",
-        "C2 Network Communication",
+        NETWORK_STAGE,
     ]),
     ("OVERLAY_PHISHING_CHAIN", [
         "Phishing Overlay Deployment",
@@ -377,11 +383,11 @@ _CHAIN_LABELS: List[Tuple[str, List[str]]] = [
     ]),
     ("DROPPER_CHAIN", [
         "Dynamic Code Loading",
-        "C2 Network Communication",
+        NETWORK_STAGE,
     ]),
     ("CREDENTIAL_SCRAPE", [
         "UI Credential Scraping",
-        "C2 Network Communication",
+        NETWORK_STAGE,
     ]),
 ]
 
@@ -440,8 +446,7 @@ class WorkflowReconstructor:
             matching = [
                 r for r in sorted_records
                 if r.get("hook", "") in rule.trigger_hooks
-                or r.get("category", "") == rule.category
-                and r.get("hook", "") in rule.trigger_hooks
+                and not (rule.label == NETWORK_STAGE and _LOCAL_URL.search(str(r.get("description") or "")))
             ]
 
             if not matching or rule.label in seen_rule_labels:
@@ -488,7 +493,10 @@ class WorkflowReconstructor:
         # ourselves must never be what makes a run look fraudulent.
         behavioural = [s for s in stages if not s.is_precondition]
         detected_labels = {s.label for s in behavioural}
-        sequence_label = "BEHAVIORAL_ANOMALY" if behavioural else "PRECONDITIONS_ONLY"
+        if detected_labels == {NETWORK_STAGE}:
+            sequence_label = "NETWORK_ONLY"
+        else:
+            sequence_label = "BEHAVIORAL_ANOMALY" if behavioural else "PRECONDITIONS_ONLY"
         chain_confidence = round(
             sum(s.confidence for s in behavioural) / len(behavioural), 2
         ) if behavioural else 0.0
@@ -510,7 +518,8 @@ class WorkflowReconstructor:
 
         return FraudWorkflow(
             stages=stages,
-            fraud_sequence_detected=bool(behavioural),
+            # Nearly every app goes online, so traffic on its own is not fraud.
+            fraud_sequence_detected=bool(detected_labels - {NETWORK_STAGE}),
             sequence_label=sequence_label,
             chain_confidence=chain_confidence,
             total_events_analyzed=len(evidence_records),

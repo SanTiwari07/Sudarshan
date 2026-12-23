@@ -2,6 +2,13 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach } from 'vitest';
 import { cleanup } from '@testing-library/react';
 
+// Node 25+ defines its own empty `localStorage`, which hides the one jsdom provides.
+if (!globalThis.localStorage) {
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: (globalThis as unknown as { jsdom: { window: Window } }).jsdom.window.localStorage,
+  });
+}
+
 /**
  * Unmount between tests.
  *

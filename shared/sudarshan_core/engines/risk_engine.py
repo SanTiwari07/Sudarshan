@@ -383,7 +383,7 @@ def build_threat_scenario_table(flags: Dict[str, Any]) -> List[Dict[str, Any]]:
     if "addJavascriptInterface" in apis:
         rows.append({
             "indicator": "WebView JavaScript Bridge",
-            "threat_scenario": "JavaScript-to-Native RCE via WebView",
+            "threat_scenario": "Web Page Can Call App Code (WebView Bridge)",
             "overlay_risk": "Medium",
             "credential_theft_risk": "Critical",
             "c2_risk": "High",
@@ -419,7 +419,7 @@ def build_threat_scenario_table(flags: Dict[str, Any]) -> List[Dict[str, Any]]:
     if flags.get("has_reflection"):
         rows.append({
             "indicator": "Java Reflection APIs",
-            "threat_scenario": "Anti-Analysis / Hidden Class Invocation",
+            "threat_scenario": "Code Called by Name (Reflection)",
             "overlay_risk": "Low",
             "credential_theft_risk": "Medium",
             "c2_risk": "Medium",
@@ -431,13 +431,13 @@ def build_threat_scenario_table(flags: Dict[str, Any]) -> List[Dict[str, Any]]:
     urls = flags.get("hardcoded_urls_ips", [])
     if urls:
         rows.append({
-            "indicator": "Hardcoded C2 Infrastructure",
-            "threat_scenario": "Command & Control Beaconing",
+            "indicator": "Hardcoded Network Addresses",
+            "threat_scenario": "Possible Command & Control Endpoint",
             "overlay_risk": "Low",
             "credential_theft_risk": "Medium",
             "c2_risk": "Critical",
             "persistence_risk": "Medium",
-            "evidence": f"{len(urls)} hardcoded endpoint(s): {urls[0][:60]}{'…' if len(urls[0]) > 60 else ''}",
+            "evidence": f"{len(urls)} hardcoded address(es): {urls[0][:60]}{'…' if len(urls[0]) > 60 else ''}",
             "confidence": 80,
         })
 

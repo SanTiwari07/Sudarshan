@@ -1,32 +1,25 @@
 import { useMemo } from 'react';
-import { Link } from 'react-router-dom';
-import { AlertTriangle, ArrowRight, Globe, RefreshCw } from 'lucide-react';
+import { AlertTriangle, RefreshCw } from 'lucide-react';
 import type { FraudCardData } from '../types/case';
 import { useAnalysis } from '../context/AnalysisContext';
 import { useIntelPayload } from '../hooks/useIntelPayload';
 import SocCard from '../components/ui/Card';
-import AIIntelligenceOverview from '../components/threatIntel/AIIntelligenceOverview';
+import CaseAssessment from '../components/threatIntel/CaseAssessment';
 import ThreatDnaPanel from '../components/threatIntel/ThreatDnaPanel';
 import IntelligenceSourcesPanel from '../components/threatIntel/IntelligenceSourcesPanel';
 import ThreatCorrelationPanel from '../components/threatIntel/ThreatCorrelationPanel';
-import OperationalRecommendationCard from '../components/threatIntel/OperationalRecommendationCard';
 import ThreatEvidenceExplorer from '../components/threatIntel/ThreatEvidenceExplorer';
 import ThreatIocRegistry from '../components/threatIntel/ThreatIocRegistry';
 import CampaignAttributionPanel from '../components/threatIntel/CampaignAttributionPanel';
 import ThreatSimilarityPanel from '../components/threatIntel/ThreatSimilarityPanel';
 import HistoricalCasesPanel from '../components/threatIntel/HistoricalCasesPanel';
-import EvidenceConfidenceMeter from '../components/threatIntel/EvidenceConfidenceMeter';
 import ThreatIntelPageShell from '../components/threatIntel/ThreatIntelPageShell';
 import PageHeader from '../components/ui/PageHeader';
 import AnalysisTabs, { type AnalysisTab } from '../components/investigation/AnalysisTabs';
 import { INTEL } from '../components/threatIntel/intelTokens';
 import { TYPOGRAPHY } from '../theme/typography';
-import { caseSectionPath } from '../lib/caseRoutes';
 import {
   buildThreatDna,
-  buildConfidenceSources,
-  evidenceConfidenceOverall,
-  buildAnalystActions,
   buildFamilySimilarity,
   collectEvidenceExplorerItems,
 } from '../lib/threatIntelModel';
@@ -56,8 +49,6 @@ function SupportingIntelligence({
   bundle,
   explorer,
   similarity,
-  confidenceSources,
-  overallConf,
 }: {
   dna: ReturnType<typeof buildThreatDna>;
   intel: NonNullable<ReturnType<typeof useIntelPayload>['api']>;
@@ -65,15 +56,13 @@ function SupportingIntelligence({
   bundle: ReturnType<typeof useAnalysis>['investigationBundle'];
   explorer: ReturnType<typeof collectEvidenceExplorerItems>;
   similarity: ReturnType<typeof buildFamilySimilarity>;
-  confidenceSources: ReturnType<typeof buildConfidenceSources>;
-  overallConf: number;
 }) {
   const tabs: AnalysisTab[] = [];
 
   if (dna.length > 0) {
     tabs.push({
       id: 'dna',
-      label: 'Threat DNA',
+      label: 'Fraud behaviours',
       count: dna.length,
       content: <ThreatDnaPanel traits={dna} />,
     });
@@ -81,7 +70,7 @@ function SupportingIntelligence({
 
   tabs.push({
     id: 'correlation',
-    label: 'Correlation Chain',
+    label: 'How evidence links',
     content: <ThreatCorrelationPanel data={data} bundle={bundle} />,
   });
 
@@ -111,7 +100,7 @@ function SupportingIntelligence({
    */
   tabs.push({
     id: 'attribution',
-    label: 'Attribution',
+    label: 'Similar cases',
     content: (
       <div className="space-y-4">
         <CampaignAttributionPanel data={data} intel={intel} />
@@ -119,12 +108,6 @@ function SupportingIntelligence({
         <HistoricalCasesPanel data={data} />
       </div>
     ),
-  });
-
-  tabs.push({
-    id: 'confidence',
-    label: 'Confidence',
-    content: <EvidenceConfidenceMeter sources={confidenceSources} overall={overallConf} />,
   });
 
   if (explorer.length > 0) {
@@ -140,7 +123,7 @@ function SupportingIntelligence({
 
   return (
     <section aria-label="Supporting intelligence">
-      <h3 className={`${TYPOGRAPHY.h2} mb-3`}>Supporting intelligence</h3>
+      <h2 className={`${TYPOGRAPHY.h2} mb-3`}>Details</h2>
       <AnalysisTabs tabs={tabs} />
     </section>
   );
@@ -161,15 +144,9 @@ export default function ThreatIntelView({ data }: { data: FraudCardData | null }
 
   const derived = useMemo(() => {
     if (!data || !intel) return null;
-    const confidenceSources = buildConfidenceSources(data, intel, investigationBundle);
-    const overallConf = evidenceConfidenceOverall(confidenceSources);
-
     return {
       dna: buildThreatDna(data, investigationBundle),
-      confidenceSources,
       similarity: buildFamilySimilarity(data, intel.malware_family || data.family_classification),
-      overallConf,
-      actions: buildAnalystActions(data, intel),
       explorer: collectEvidenceExplorerItems(investigationBundle, data, intel),
     };
   }, [data, intel, investigationBundle]);
@@ -179,9 +156,8 @@ export default function ThreatIntelView({ data }: { data: FraudCardData | null }
   return (
     <ThreatIntelPageShell>
       <PageHeader
-        icon={Globe}
         title="Threat intelligence"
-        description="How this app compares with known Android banking malware, what matched, and what to do about it."
+        description="What the evidence supports, which checks were behind it, and how this app compares with known threats."
         actions={
           <button
             type="button"
@@ -210,80 +186,15 @@ export default function ThreatIntelView({ data }: { data: FraudCardData | null }
         </SocCard>
       ) : intel && derived ? (
         <div className={INTEL.sectionGap}>
-          {/* Tier 1 - the assessment. */}
-          <AIIntelligenceOverview
-            data={data}
+          <CaseAssessment data={data} intel={intel} />
+          <SupportingIntelligence
+            dna={derived.dna}
             intel={intel}
+            data={data}
             bundle={investigationBundle}
-            evidenceConfidence={derived.overallConf}
-            actions={derived.actions}
+            explorer={derived.explorer}
+            similarity={derived.similarity}
           />
-
-          {/*
-            Tier 2 - the action this intelligence implies.
-
-            The attack chain used to render here as well, from the same
-            fraud_workflow the case summary reconstructs. Two renderers of one
-            dataset can only ever agree by luck, so this points at the one that
-            leads the case rather than shipping a rival copy.
-          */}
-          {data.fraud_workflow?.fraud_sequence_detected && (
-            <Link
-              to={`${caseSectionPath(data.sha256, 'summary')}#attack-story`}
-              className={`${TYPOGRAPHY.linkAction} text-sm`}
-            >
-              View the reconstructed attack chain
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden />
-            </Link>
-          )}
-
-          {/*
-            Tier 3 - the reference panels, with the recommendation beside them.
-
-            The recommendation used to sit above these as its own full-width
-            band, which meant the one instruction on the page scrolled away the
-            moment an analyst opened a tab to check the evidence behind it. As
-            a rail it stays on screen while they read, which is the whole point
-            of a recommendation - and the tabs keep about two thirds of the
-            console, which their tables need.
-
-            `dense` is not optional here: the card's own two-up split is keyed
-            to the viewport, so without it this column would try to fit a 58ch
-            measure and a 260px rail into 400px.
-
-            One column below xl, in the original order, because a 400px rail
-            beside a table is not a layout on a laptop.
-          */}
-          <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(340px,420px)]">
-            {/*
-              The recommendation is first in the DOM and moved right only at
-              xl. Source order is what a screen reader and a stacked phone
-              layout follow, and on both the instruction should arrive before
-              the reference tables it is drawn from - `order-last` changes
-              where it sits, never when it is read.
-            */}
-            <div className="min-w-0 xl:sticky xl:top-28 xl:order-last">
-              <OperationalRecommendationCard
-                data={data}
-                intel={intel}
-                actions={derived.actions}
-                dense
-              />
-            </div>
-
-            <div className="min-w-0">
-              <SupportingIntelligence
-                dna={derived.dna}
-                intel={intel}
-                data={data}
-                bundle={investigationBundle}
-                explorer={derived.explorer}
-                similarity={derived.similarity}
-                confidenceSources={derived.confidenceSources}
-                overallConf={derived.overallConf}
-              />
-            </div>
-          </div>
         </div>
       ) : null}
     </ThreatIntelPageShell>

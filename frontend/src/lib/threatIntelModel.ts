@@ -283,13 +283,8 @@ export function buildConfidenceSources(
   const intelActive = intel.sources_status.filter((s) => s.status === 'active').length;
   const intelMax = intel.sources_status.length || 3;
   const intelPct = intelMax ? Math.round((intelActive / intelMax) * 100) : null;
-  const iocPct = intel.iocs.length
-    ? Math.min(100, Math.round(60 + intel.iocs.filter((i) => i.reputation === 'malicious').length * 5))
-    : 0;
   const runtimeCount = bundle?.counts.runtimeBehaviors ?? 0;
-  const dynamicPct = data.dynamic_available
-    ? Math.min(100, 40 + runtimeCount * 8)
-    : null;
+  const malicious = intel.iocs.filter((i) => i.reputation === 'malicious').length;
   // `|| 85` filled in a confidence for any case that matched a family but
   // carried no confidence of its own - a fabricated figure standing in for a
   // missing one. Absent is the honest value.
@@ -317,15 +312,15 @@ export function buildConfidenceSources(
     },
     {
       label: 'IOC Correlation',
-      percent: intel.iocs.length ? iocPct : null,
+      percent: null,
       status: intel.iocs.length ? 'ok' : 'unavailable',
-      detail: `${intel.iocs.length} correlated indicators`,
+      detail: `${intel.iocs.length} indicators, ${malicious} known to be malicious`,
     },
     {
       label: 'Dynamic Behaviour',
-      percent: dynamicPct,
-      status: dynamicPct == null ? 'unavailable' : 'ok',
-      detail: dynamicPct == null ? 'Runtime analysis unavailable' : `${runtimeCount} runtime evidence records`,
+      percent: null,
+      status: data.dynamic_available ? 'ok' : 'unavailable',
+      detail: data.dynamic_available ? `${runtimeCount} runtime evidence records` : 'Runtime analysis unavailable',
     },
     {
       label: 'Malware Classification',
@@ -340,10 +335,12 @@ export function buildConfidenceSources(
 }
 
 export function buildThreatDna(data: FraudCardData, bundle: InvestigationBundle | null): DnaTrait[] {
-  const runtimeOverlay = bundle?.evidenceRecords.some((e) =>
-    /overlay|alert|window/i.test(e.title + (e.description || '')),
-  );
-  const runtimeSms = bundle?.evidenceRecords.some((e) => /sms|otp/i.test(e.title + (e.description || '')));
+  // Matched on what the agent hooked, not on words in the description: every
+  // WebView script used to count as an overlay because its note says "overlay".
+  const ran = (kind: string) =>
+    bundle?.evidenceRecords.some((e) => e.category === 'runtime' && e.runtimeSubcategory === kind);
+  const runtimeOverlay = ran('overlay');
+  const runtimeSms = ran('sms');
   const upiHit = /upi|npci|paytm|phonepe|bhim/i.test(corpusHaystack(data));
   const credHit =
     data.threat_scenario_table?.some((r) => /credential|login|password/i.test(r.threat_scenario)) ||
@@ -464,8 +461,8 @@ export function buildThreatDna(data: FraudCardData, bundle: InvestigationBundle 
 export function buildAttackChain(data: FraudCardData, bundle: InvestigationBundle | null): AttackStage[] {
   const wf = data.fraud_workflow;
   const wfLabels = new Set((wf?.stages || []).map((s) => s.label.toLowerCase()));
-  const hasC2 = data.hardcoded_urls_ips.length > 0 || (data.threat_correlation?.malicious_ips?.length || 0) > 0;
-  const hasOverlayRuntime = bundle?.evidenceRecords.some((e) => /overlay/i.test(e.title));
+  const hasC2 = (data.threat_correlation?.malicious_ips?.length || 0) > 0;
+  const hasOverlayRuntime = bundle?.evidenceRecords.some((e) => e.runtimeSubcategory === 'overlay');
 
   const stages: AttackStage[] = [
     { id: 'apk', label: 'APK', detected: true, evidenceIds: [], detail: data.sha256.slice(0, 16) + '…' },
@@ -514,12 +511,12 @@ export function buildAttackChain(data: FraudCardData, bundle: InvestigationBundl
       label: 'Command & Control',
       detected: hasC2,
       evidenceIds: [],
-      detail: hasC2 ? `${data.hardcoded_urls_ips.length} endpoints` : undefined,
+      detail: hasC2 ? `${data.threat_correlation?.malicious_ips?.length} known-bad addresses` : undefined,
     },
     {
       id: 'transfer',
       label: 'Money Transfer',
-      detected: wf?.sequence_label === 'FULL_ACCOUNT_TAKEOVER' || wf?.fraud_sequence_detected === true,
+      detected: wf?.sequence_label === 'FULL_ACCOUNT_TAKEOVER',
       evidenceIds: [],
     },
   ];

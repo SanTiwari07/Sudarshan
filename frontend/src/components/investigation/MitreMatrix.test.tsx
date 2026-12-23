@@ -2,9 +2,12 @@ import { describe, it, expect } from 'vitest';
 import {
   TACTIC_ORDER,
   TECHNIQUE_TACTIC,
+  caseTechniques,
   groupByTactic,
   parseTechniqueId,
 } from './MitreMatrix';
+import type { FraudCardData } from '../../types/case';
+import type { InvestigationEvidence } from '../../types/investigation';
 
 /**
  * The matrix exists to show whether behaviour CLUSTERS - five techniques under
@@ -28,6 +31,25 @@ describe('parseTechniqueId', () => {
 
   it('returns nothing for a string with no technique id', () => {
     expect(parseTechniqueId('not a technique')).toBe('');
+  });
+});
+
+describe('caseTechniques', () => {
+  const evidence = [
+    { id: 'EVID-1', mitreId: 'T1437.001', mitreName: 'Web Protocols' },
+    { id: 'EVID-2', mitreId: 'T1437.001', mitreName: 'Web Protocols' },
+    { id: 'EVID-3' },
+  ] as InvestigationEvidence[];
+
+  it('lists what the sandbox recorded when the AI wrote nothing', () => {
+    expect(caseTechniques({} as FraudCardData, evidence)).toEqual(['T1437.001 - Web Protocols']);
+  });
+
+  it('adds AI techniques after the recorded ones, once each', () => {
+    const data = {
+      intelligence_report: { mitre_techniques_used: ['T1437.001 - Other name', 'T1412 - Capture SMS Messages'] },
+    } as unknown as FraudCardData;
+    expect(caseTechniques(data, evidence)).toEqual(['T1437.001 - Web Protocols', 'T1412 - Capture SMS Messages']);
   });
 });
 

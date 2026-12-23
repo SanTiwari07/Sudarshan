@@ -184,7 +184,8 @@ Test paths are relative to the repository root. **2,860 tests collected** (2,833
 
 | Feature | Status | Implementation | Evidence | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| ReportLab PDF dossier | Implemented | `shared/sudarshan_core/engines/pdf_generator.py` | `backend/tests/test_pdf_generator.py`, `backend/tests/test_screenshot_report_pipeline.py` | Provenance-tagged fields, gauges, screenshot gallery |
+| ReportLab PDF dossier | Implemented | `shared/sudarshan_core/engines/pdf_generator.py`, `pdf_layout.py` | `backend/tests/test_pdf_generator.py`, `backend/tests/test_screenshot_report_pipeline.py`, `tests/unit/test_report_states_only_evidence.py` | Verdict on page 1, then the working; checks that did not run are printed as not run |
+| Re-scan replaces the earlier run | Implemented | `shared/sudarshan_core/storage/run_artifacts.py` | `tests/unit/test_run_artifacts.py` | One case per APK hash; evidence from two runs is never mixed |
 | Standalone HTML report | Implemented | `shared/sudarshan_core/engines/report_generator.py` | `backend/tests/test_report_generator.py` | Single self-contained file |
 | STIX 2.1 export | Implemented | `backend/app/routes/report.py` | `backend/tests/test_report_generator.py` | Deterministic UUIDv5 identifiers |
 | IOC CSV and TXT export | Implemented | `backend/app/routes/report.py` | `backend/tests/test_report_generator.py` | SIEM-ready CSV and a plain indicator list |
@@ -200,9 +201,9 @@ Test paths are relative to the repository root. **2,860 tests collected** (2,833
 | React 18 SPA | Implemented | `frontend/src/App.tsx` | `frontend/src/test/AuthFlowMatrix.test.tsx` | Lazy routes with retry on stale-chunk failure |
 | Case-addressed routes | Implemented | `frontend/src/lib/caseRoutes.ts` | `frontend/src/lib/caseRoutes.test.ts` | `/case/:sha256` with `evidence`, `intel`, `ask` sections; legacy paths redirect |
 | Upload and live pipeline | Implemented | `frontend/src/components/upload/` | `frontend/src/components/upload/backendPipelineStages.ts` | Stage stepper driven by backend job progress |
-| Case summary and verdict | Implemented | `frontend/src/pages/FraudCard.tsx` | `frontend/src/components/investigation/VerdictBlock.test.tsx`, `RiskInfluenceCard.test.tsx` | Score gauge, risk influence, recommended action |
+| Case summary and verdict | Implemented | `frontend/src/pages/FraudCard.tsx` | `frontend/src/lib/caseFacts.test.ts` | Verdict, reasons, look-alike comparison, next steps |
 | Technical evidence view | Implemented | `frontend/src/pages/TechnicalView.tsx` | `frontend/src/components/investigation/CoreFindingsList.test.tsx`, `AnalysisTabs.test.tsx` | Findings registry, evidence drawers, screenshots |
-| Score ledger and influence detail | Implemented | `frontend/src/components/investigation/ScoreLedgerSlideOver.tsx`, `scoreInfluence/` | `frontend/src/lib/scoreInfluenceModel.ts` | Per-axis contribution, auditable against the engine |
+| Score working | Implemented | `frontend/src/components/investigation/ScoreLedgerSlideOver.tsx` | `frontend/src/components/investigation/ScoreLedgerSlideOver.test.tsx` | The engine's own numbers only; nothing is estimated in the browser |
 | Threat intelligence view | Implemented | `frontend/src/pages/ThreatIntelView.tsx` | `frontend/src/components/threatIntel/IntelligenceSourcesPanel.test.tsx` | Sources, attribution, IOC registry, similarity |
 | Visual impersonation panels | Implemented | `frontend/src/components/investigation/VisualImpersonationPanel.tsx`, `VisualDiffViewer.tsx` | `frontend/src/lib/visualEvidence.test.ts` | Baseline-vs-suspect diff and forensic breakdown |
 | Attack story timeline | Implemented | `frontend/src/components/investigation/AttackStory.tsx` | `frontend/src/lib/attackStory.test.ts` | Causal chain with MITRE technique labels |

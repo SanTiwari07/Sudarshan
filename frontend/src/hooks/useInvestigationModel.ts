@@ -5,7 +5,8 @@ import type {
   InvestigationCounts,
   InvestigationEvidence,
 } from '../types/investigation';
-import { lookalike } from '../lib/caseFacts';
+import { caseTechniques } from '../components/investigation/MitreMatrix';
+import { lookalike, readsTexts } from '../lib/caseFacts';
 import { buildLedgerLines } from '../lib/scoreLedger';
 import { buildForensicTimeline, appendVisualTimelineEvents } from '../lib/timelineMerge';
 import type { ScreenshotManifestEntry } from '../lib/screenshotManifest';
@@ -118,11 +119,11 @@ function buildStaticEvidence(data: FraudCardData): InvestigationEvidence[] {
   if (data.has_sms_read_write) {
     out.push({
       id: 'STAT-SMS',
-      title: 'SMS Interception',
-      severity: 'CRITICAL',
+      title: readsTexts(data) ? 'Asks to read text messages' : 'Asks to send text messages',
+      severity: readsTexts(data) ? 'CRITICAL' : 'HIGH',
       category: 'static',
       sourceEngine: 'Manifest',
-      description: 'READ/RECEIVE SMS permissions',
+      description: 'Text message permission in the manifest',
     });
   }
   if (data.has_system_alert_window) {
@@ -147,7 +148,7 @@ function computeCounts(
     (data.code_findings?.length || 0) +
     (data.threat_scenario_table?.length || 0);
   const runtimeBehaviors = evidenceRecords.filter((e) => e.category === 'runtime').length;
-  const mitreTechniques = data.intelligence_report?.mitre_techniques_used?.length || 0;
+  const mitreTechniques = caseTechniques(data, evidenceRecords).length;
   const iocMatches = data.threat_correlation?.ioc_reputation?.length || 0;
   const familyMatches = data.family_classification !== 'Unknown' ? 1 : 0;
   const screenshots = data.dynamic_analysis?.screenshots?.length || 0;

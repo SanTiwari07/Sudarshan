@@ -1,5 +1,6 @@
 import SocCard from '../ui/Card';
 import type { FraudCardData } from '../../types/case';
+import type { InvestigationEvidence } from '../../types/investigation';
 
 /**
  * MITRE ATT&CK Mobile techniques, grouped by tactic.
@@ -86,6 +87,23 @@ export function parseTechniqueId(raw: string): string {
   return match ? match[0] : '';
 }
 
+/**
+ * Techniques of a case: those the sandbox recorded, then any the AI added.
+ * Reading only the AI's list showed none for every case without an AI key.
+ */
+export function caseTechniques(data: FraudCardData, evidence: InvestigationEvidence[] = []): string[] {
+  const all = new Map<string, string>();
+  for (const e of evidence) {
+    const id = parseTechniqueId(e.mitreId ?? '');
+    if (id && !all.has(id)) all.set(id, e.mitreName ? `${id} - ${e.mitreName}` : id);
+  }
+  for (const raw of data.intelligence_report?.mitre_techniques_used ?? []) {
+    const id = parseTechniqueId(raw);
+    if (id && !all.has(id)) all.set(id, raw);
+  }
+  return [...all.values()];
+}
+
 export function groupByTactic(
   techniques: string[],
 ): Array<{ tactic: Tactic | 'Other'; entries: MitreEntry[] }> {
@@ -117,10 +135,8 @@ export function groupByTactic(
   return ordered;
 }
 
-export function MitreMatrix({ data }: { data: FraudCardData }) {
-  const intel = (data as Record<string, any>).intelligence_report ?? {};
-  const raw: string[] = intel?.mitre_techniques_used ?? [];
-  const groups = groupByTactic(raw);
+export function MitreMatrix({ techniques }: { techniques: string[] }) {
+  const groups = groupByTactic(techniques);
   const total = groups.reduce((n, g) => n + g.entries.length, 0);
 
   if (total === 0) {

@@ -42,7 +42,7 @@ Authorization: Bearer <access_token>
 | Method & Path | Auth Required | Purpose | Request Body / Params | Response Summary |
 | :--- | :--- | :--- | :--- | :--- |
 | `POST /api/v1/auth/login` | None | Authenticate user credentials and issue JWT | `OAuth2PasswordRequestForm` (`username`, `password`) | `{"access_token": "...", "token_type": "bearer", "role": "analyst"}` |
-| `POST /api/v1/auth/register` | None (dev) / Admin (prod) | Register new user account | `UserRegisterRequest` (`username`, `password`, `role`) | `UserResponse` (`id`, `username`, `role`, `created_at`) |
+| `POST /api/v1/auth/register` | None (dev) / Admin (prod) | Register new user account, always as `analyst` | `RegisterRequest` (`username`, `password`) | `UserResponse` (`id`, `username`, `role`, `created_at`) |
 | `GET /api/v1/auth/me` | Bearer Token | Return current authenticated user profile | None | `UserResponse` (`id`, `username`, `role`, `created_at`) |
 | `GET /api/v1/auth/registration-policy` | None | Check if public registration is enabled | None | `{"allow_registration": true/false}` |
 | `PATCH /api/v1/auth/users/{user_id}/role`| Admin only | Update user role | `RoleUpdateRequest` (`role`: `analyst`/`soc_lead`/`admin`) | `UserResponse` |

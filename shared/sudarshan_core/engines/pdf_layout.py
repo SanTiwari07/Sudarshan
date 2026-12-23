@@ -866,7 +866,7 @@ class ReportPDF:
         lines = [re.sub(r"^\[[A-Z]\]\s*", "", str(x))
                  for key in ("stei", "dynamic", "correlation", "banking") for x in _list(recorded.get(key))]
         if lines:
-            out += [self._p("What the engine recorded", self.h2)] + self._bullets([_clip(x, 260) for x in lines[:14]])
+            out += [self._p("What the engine recorded", self.h2)] + self._bullets([_clip(x[:1].upper() + x[1:], 260) for x in lines[:14]])
         return out
 
     def _behaviour(self) -> List[Flowable]:

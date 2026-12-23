@@ -82,6 +82,7 @@ app = FastAPI(
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from sudarshan_core.security.internal_auth import HEADER_NAME, internal_service_token
+from sudarshan_core.storage.run_artifacts import publish_run_artifacts
 
 
 class _InternalServiceAuthMiddleware(BaseHTTPMiddleware):
@@ -743,28 +744,27 @@ async def _execute_analysis_pipeline(
             
             # Phase 3 Durable Storage: Upload artifacts and persist canonically
             canonical_art_dir = UPLOADS_DIR / "sudarshan_artifacts" / sha256_hash
-            canonical_art_dir.mkdir(parents=True, exist_ok=True)
+            manifest_dir = UPLOADS_DIR / sha256_hash
 
-            # 1. Sync dynamic analysis artifacts if present
-            dyn = result.get("dynamic_result") or result.get("dynamic_analysis")
-            if isinstance(dyn, dict) and dyn.get("artifact_dir"):
-                dyn_art_dir = Path(dyn["artifact_dir"])
-                if dyn_art_dir.is_dir() and dyn_art_dir.resolve() != canonical_art_dir.resolve():
-                    import shutil
-                    for item in dyn_art_dir.iterdir():
-                        dest = canonical_art_dir / item.name
-                        if item.is_dir() and not dest.exists():
-                            shutil.copytree(str(item), str(dest))
-                        elif item.is_file() and not dest.exists():
-                            shutil.copy2(str(item), str(dest))
+            try:
+                # 1. The case folder holds this run's files and no earlier run's.
+                dyn = result.get("dynamic_result") or result.get("dynamic_analysis")
+                has_dyn_dir = isinstance(dyn, dict) and bool(dyn.get("artifact_dir"))
+                stale = await asyncio.to_thread(
+                    publish_run_artifacts,
+                    [Path(dyn["artifact_dir"]) if has_dyn_dir else None, manifest_dir],
+                    canonical_art_dir,
+                )
+                if has_dyn_dir and Path(dyn["artifact_dir"]).is_dir():
                     dyn["artifact_dir"] = str(canonical_art_dir)
 
-            # 2. Upload artifacts to durable storage
-            manifest_dir = UPLOADS_DIR / sha256_hash
-            try:
+                # 2. Upload artifacts to durable storage
                 from sudarshan_core.storage.artifact_storage import get_storage
                 storage = get_storage()
-                
+
+                for rel_path in stale:
+                    await storage.delete(f"evidence/{sha256_hash}/{rel_path}")
+
                 # Upload canonical artifacts (screenshots, graphs, timeline)
                 for root, _, files in os.walk(canonical_art_dir):
                     for file in files:
@@ -773,24 +773,10 @@ async def _execute_analysis_pipeline(
                         object_key = f"evidence/{sha256_hash}/{rel_path}"
                         await storage.put_file(str(local_path), object_key)
 
-                # Upload manifest dir if separate
                 if manifest_dir.exists():
-                    for root, _, files in os.walk(manifest_dir):
-                        for file in files:
-                            local_path = Path(root) / file
-                            rel_path = local_path.relative_to(manifest_dir).as_posix()
-                            object_key = f"evidence/{sha256_hash}/{rel_path}"
-                            await storage.put_file(str(local_path), object_key)
-                            dest = canonical_art_dir / rel_path
-                            dest.parent.mkdir(parents=True, exist_ok=True)
-                            if not dest.exists():
-                                import shutil
-                                shutil.copy2(str(local_path), str(dest))
-
-                    import shutil
                     await asyncio.to_thread(shutil.rmtree, manifest_dir, ignore_errors=True)
             except Exception as e:
-                logger.error(f"[Engine] Failed to upload artifacts for {sha256_hash}: {e}")
+                logger.error(f"[Engine] Failed to publish artifacts for {sha256_hash}: {e}")
 
             return result
         except asyncio.TimeoutError:

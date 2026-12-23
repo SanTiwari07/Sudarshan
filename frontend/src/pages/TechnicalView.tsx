@@ -29,7 +29,7 @@ import EvidenceSection from '../components/ui/EvidenceSection';
 import AnalysisTabs, { type AnalysisTab } from '../components/investigation/AnalysisTabs';
 import RelationsGraph from '../components/investigation/RelationsGraph';
 import SecondaryApkPanel from '../components/investigation/SecondaryApkPanel';
-import MitreMatrix from '../components/investigation/MitreMatrix';
+import MitreMatrix, { caseTechniques } from '../components/investigation/MitreMatrix';
 import AskAiPopover from '../components/investigation/AskAiPopover';
 
 /**
@@ -1010,6 +1010,7 @@ export default function TechnicalView({ data }: { data: FraudCardData | null }) 
   if (!data) return null;
 
   const dyn = data.dynamic_analysis;
+  const techniques = caseTechniques(data, investigationBundle?.evidenceRecords);
 
   /*
    * Five questions, five tabs, and inside each one nothing but collapsed
@@ -1179,10 +1180,10 @@ export default function TechnicalView({ data }: { data: FraudCardData | null }) 
   <EvidenceSection
               id="mitre"
               title="MITRE ATT&amp;CK mapping"
-              count={data.intelligence_report?.mitre_techniques_used?.length}
+              count={techniques.length}
               icon={<Shield className="h-4 w-4" />}
             >
-              <MitreMatrix data={data} />
+              <MitreMatrix techniques={techniques} />
             </EvidenceSection>
 
   <EvidenceSection

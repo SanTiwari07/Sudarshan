@@ -391,6 +391,10 @@ async def _persist_and_index(
     saved, never cached for the STIX/IOC export endpoints, and never indexed for
     the AI assistant.
     """
+    # Reports print when the file was analysed. The engine does not stamp it.
+    from datetime import datetime, timezone
+    result["created_at"] = result.get("created_at") or datetime.now(timezone.utc).isoformat()
+
     await save_case(sha256_hash, result, analyst_id=analyst_id)
 
     # History row for trending. save_case cannot do this - it is also called

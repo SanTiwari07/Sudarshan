@@ -98,7 +98,7 @@ function buildSources(
         : 'Sandbox ran; no behaviour signals recorded',
   });
 
-  const mitreCount = data.intelligence_report?.mitre_techniques_used?.length || 0;
+  const mitreCount = bundle?.counts.mitreTechniques ?? data.intelligence_report?.mitre_techniques_used?.length ?? 0;
   rows.push({
     name: 'MITRE ATT&CK mapping',
     internal: true,

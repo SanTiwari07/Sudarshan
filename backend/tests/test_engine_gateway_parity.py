@@ -210,7 +210,7 @@ async def test_engine_async_endpoint_computes_sha256_when_omitted(monkeypatch, t
 def test_engine_idle_import_does_not_load_androguard():
     """Bug 3: importing analysis-engine/app/main.py while idle must not import androguard."""
     env = os.environ.copy()
-    env["PYTHONPATH"] = f"{ROOT / 'analysis-engine'};{ROOT / 'shared'}"
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "analysis-engine"), str(ROOT / "shared")])
     code = (
         "import sys; import app.main; "
         "loaded = [m for m in sys.modules if m == 'androguard' or m.startswith('androguard.')]; "

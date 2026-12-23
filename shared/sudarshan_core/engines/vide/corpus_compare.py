@@ -108,6 +108,7 @@ W_PALETTE = 0.20
 # Kept in step with :data:`compare.DETECTION_THRESHOLD` - the two comparers
 # answer the same question and must not disagree about when it is answered yes.
 DETECTION_THRESHOLD = 0.20
+STANDALONE_THRESHOLD = 0.45  # see compare.STANDALONE_THRESHOLD
 # Minimum evidence that this is a banking UI at all, independent of which bank.
 #
 # This is the gate that keeps a calculator app out of the report, and it does
@@ -608,6 +609,12 @@ def compare_against_corpus(
         # bank-like colour schemes (Material 3 defaults, stock themes). Text
         # must be present before the verdict fires.
         and best.string_containment >= MIN_STRING_FOR_CORPUS_DETECTION
+        # Same rule as compare.STANDALONE_THRESHOLD: a weak match needs the
+        # bank's name. An exclusive hit alone can be a single brand colour.
+        and (
+            best.confidence >= STANDALONE_THRESHOLD
+            or bool(best.attribution.identity_matches)
+        )
     )
 
     # Ordered as an analyst reads a clone report: what it is, which bank, and

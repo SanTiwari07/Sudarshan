@@ -216,11 +216,17 @@ def _profile_from_uiautomator_xml(xml: str) -> UIProfile:
     return UIProfile(source="uiautomator", strings=strings[:80], view_sequence=seq[:120])
 
 
+#: Where the agent files page loads: scored when they reach a remote host,
+#: `app_telemetry` when the page came from the app itself. A phishing page
+#: shipped inside the APK is the second kind.
+_PAGE_CATEGORIES = ("network", "banking", "overlay", "app_telemetry")
+
+
 def collect_webview_html_from_frida_events(dynamic_result: Dict[str, Any]) -> List[str]:
     """Parse Frida session payloads for WebView HTML (loadData hooks)."""
     html_snippets: List[str] = []
     events_map = dynamic_result.get("frida_events") or {}
-    for category in ("network", "banking", "overlay"):
+    for category in _PAGE_CATEGORIES:
         for wrapper in events_map.get(category, []):
             if not isinstance(wrapper, dict):
                 continue
@@ -272,7 +278,7 @@ def collect_overlay_payloads(dynamic_result: Dict[str, Any]) -> List[Dict[str, A
         _add(html, "vide_webview_html")
 
     events_map = dynamic_result.get("frida_events") or {}
-    for category in ("network", "banking", "overlay"):
+    for category in _PAGE_CATEGORIES:
         for wrapper in events_map.get(category, []):
             if not isinstance(wrapper, dict):
                 continue

@@ -16,9 +16,12 @@ Remaining issue fixed in this audit cycle:
 """
 
 from sudarshan_core.engines.vide.compare import (
+    DETECTION_THRESHOLD,
     MIN_STRING_FOR_COLOR_DETECTION,
     MIN_STRING_EVIDENCE,
+    STANDALONE_THRESHOLD,
     compare_profiles,
+    names_institution,
 )
 from sudarshan_core.engines.vide.fuzzy import fuzzy_containment, shares_any
 from sudarshan_core.engines.vide.layout_extractor import (
@@ -146,3 +149,37 @@ def test_real_clone_with_text_and_colour_still_fires():
 def test_min_string_for_color_detection_constant_is_sane():
     """MIN_STRING_FOR_COLOR_DETECTION must be positive and <= MIN_STRING_EVIDENCE."""
     assert 0 < MIN_STRING_FOR_COLOR_DETECTION <= MIN_STRING_EVIDENCE
+
+
+# ── Weak matches need the bank's name ─────────────────────────────────────────
+
+
+def test_generic_login_vocabulary_is_not_a_bank_clone():
+    """NewPipe, VLC and a file manager were reported as bank clones on this."""
+    suspect = UIProfile(
+        source="test_static",
+        strings=["Login", "Register", "Quick Transfer", "Downloads", "Playlist"],
+        colors=["#1b4aa0", "#f5a623", "#ffffff"],
+    )
+    result = compare_profiles(suspect, _make_sbi_baseline())
+
+    assert DETECTION_THRESHOLD <= result.confidence < STANDALONE_THRESHOLD
+    assert result.detected is False
+    assert any("never names" in line for line in result.evidence_lines)
+
+
+def test_the_same_weak_match_fires_once_it_names_the_bank():
+    suspect = UIProfile(
+        source="test_static",
+        strings=["Login", "Register", "Quick Transfer", "Welcome to SBI rewards"],
+        colors=["#1b4aa0", "#f5a623", "#ffffff"],
+    )
+    result = compare_profiles(suspect, _make_sbi_baseline())
+
+    assert DETECTION_THRESHOLD <= result.confidence < STANDALONE_THRESHOLD
+    assert result.detected is True
+
+
+def test_bank_name_must_be_a_whole_word():
+    assert names_institution(_make_sbi_baseline(), ["Pay with SBI today"])
+    assert not names_institution(_make_sbi_baseline(), ["sbicycle", "tinysbin"])

@@ -25,6 +25,7 @@ from typing import Dict, List, Optional, Sequence
 
 from sudarshan_core.engines.vide.baseline_store import InstitutionBaseline, shortlist_baselines
 from sudarshan_core.engines.vide.color_match import describe_color_match, palette_similarity
+from sudarshan_core.engines.vide.discriminative import _phrase_key, _raw_identity_keys
 from sudarshan_core.engines.vide.forensics import build_forensic_breakdown
 from sudarshan_core.engines.vide.fuzzy import fuzzy_containment, label_weights
 from sudarshan_core.engines.vide.ui_profile import UIProfile, VIDECompareResult
@@ -43,6 +44,20 @@ RULE_ID = "VIDE-F001"
 # minimums below plus the official-identity allowlist, which together stop a
 # non-banking app from ever reaching a verdict.
 DETECTION_THRESHOLD = 0.20
+
+# Below this, similarity alone is not a finding: the app must also NAME the bank.
+#
+# The per-axis minimums below were meant to keep non-banking apps out and do
+# not: one generic label ("Apply", "Login", "Transfer") clears the 0.02 string
+# floor, and stock Material palettes clear the colour floor. Measured on ten
+# benign third-party apps, nine were reported as bank clones at 0.20 - VLC as
+# IndusMobile, Amaze File Manager as YONO SBI - and each detection forces the
+# risk score to at least 62, "High Risk".
+#
+# Those nine scored 0.20-0.35; the ten bank look-alikes in tests/apks scored
+# 0.61-0.82. 0.45 sits in that gap. Partial clones under it are still caught
+# when they carry the bank's own name, which none of the benign apps did.
+STANDALONE_THRESHOLD = 0.45
 
 W_STRINGS = 0.40
 W_STRUCTURE = 0.35
@@ -120,6 +135,14 @@ def claims_official_identity(
     return bool(allowed) and signer_sha256.lower() in allowed
 
 
+def names_institution(baseline: InstitutionBaseline, strings: Sequence[str]) -> bool:
+    """Does any suspect string carry the bank's own name as whole words?"""
+    keys = {f" {key} " for key in _raw_identity_keys(baseline)}
+    return any(
+        key in f" {_phrase_key(text)} " for text in strings if text for key in keys
+    )
+
+
 def compare_profiles(
     suspect: UIProfile,
     baseline: InstitutionBaseline,
@@ -168,7 +191,18 @@ def compare_profiles(
     # that happens to use a brand-like colour scheme. Text is the discriminating
     # signal; without it, colour is only shape evidence.
     color_only = string_score < MIN_STRING_FOR_COLOR_DETECTION and color_score >= MIN_COLOR_EVIDENCE
-    detected = over_threshold and has_evidence and not official and not color_only
+    # Generic login vocabulary plus stock colours describes most apps with an
+    # account screen. A weak match needs the bank's name behind it.
+    corroborated = confidence >= STANDALONE_THRESHOLD or names_institution(
+        baseline, suspect.strings
+    )
+    detected = (
+        over_threshold
+        and has_evidence
+        and corroborated
+        and not official
+        and not color_only
+    )
 
     color_matches = list(color_result["matches"])  # type: ignore[arg-type]
 
@@ -204,6 +238,11 @@ def compare_profiles(
             f"{DETECTION_THRESHOLD:.2f} and the app does not carry "
             f"{baseline.display_name}'s registered package name and signing "
             f"certificate"
+        )
+    elif over_threshold and has_evidence and not corroborated and not color_only and not official:
+        evidence.append(
+            f"VIDE not raised: {confidence:.2f} similarity rests on generic "
+            f"labels and colours, and the app never names {baseline.display_name}"
         )
     elif official and over_threshold:
         evidence.append(

@@ -91,7 +91,7 @@ FRIDA_VERSION=17.16.4
 FRIDA_LISTEN_HOST=127.0.0.1
 ROOT_REQUIRED=true
 AUTO_CONNECT=true
-FRIDA_ANALYSIS_DURATION=240     # exploration window, seconds
+FRIDA_ANALYSIS_DURATION=130     # exploration window, seconds
 SUDARSHAN_PREGRANT_PERMISSIONS=1
 SUDARSHAN_ACTION_DELAY_SCALE=1.0
 
@@ -139,6 +139,18 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned   # first run only
 | `.\start.ps1` | Foreground; logs stream in the terminal |
 | `.\start.ps1 -Detach` | Background; recommended for daily use |
 | `.\start.ps1 -SkipSandbox` | Static analysis only — no emulator or Frida required |
+
+### Windows without Docker
+
+```powershell
+.\scripts\run_local.ps1 -Sandbox
+```
+
+Starts the analysis engine, the gateway, the web UI and a headless Android emulator, and stops all four on `Ctrl+C`. Leave out `-Sandbox` for static analysis only. It needs a `.venv` with the backend and engine requirements, and builds the Rust static engine on the first run when `cargo` is installed.
+
+The emulator must be named `Sudarshan_Sandbox` (or pass `-SandboxAvd <name>`) and use an x86_64 **Google APIs** system image; tested with Android 14. **Google Play** images block root, so the sandbox cannot use them.
+
+An existing `backend\sudarshan.db` is used when there is one, so its accounts and cases are kept.
 
 ### Linux and macOS
 

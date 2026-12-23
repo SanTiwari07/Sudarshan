@@ -175,6 +175,7 @@ __pycache__/
 artifacts/
 
 uploads/
+/data/
 
 # Gradle build caches (never source)
 **/.gradle/

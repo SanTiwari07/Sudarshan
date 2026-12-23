@@ -65,7 +65,7 @@ analysis-engine/
 ```
 shared/sudarshan_core/
 ├── ai/                    # Gemini provider, circuit breaker, settings
-├── analyzers/             # Native Androguard APK analyzer
+├── analyzers/             # Static analysis; calls the Rust engine in rust-engine/
 ├── brand/                 # Institutional logos and branding assets
 ├── config/                # Platform configuration and environment settings
 ├── data/                  # Bank signer registry (bank_signer_registry.json)
@@ -74,8 +74,8 @@ shared/sudarshan_core/
 │   ├── frida_hooks/       # Compiled Frida JavaScript instrumentation bundles
 │   ├── vide/              # Visual Impersonation Detection Engine
 │   ├── apk_repair.py      # Corrupted APK & AXML reconstructor
-│   ├── apktool_engine.py  # Subprocess wrapper for APKTool 2.10.0
-│   ├── jadx_engine.py     # Subprocess wrapper for JADX 1.5.1
+│   ├── apktool_engine.py  # Resource decoding (Rust, APKTool fallback)
+│   ├── jadx_engine.py     # Class-level fraud patterns (Rust, optional JADX)
 │   ├── frida_sandbox.py   # Frida session lifecycle & PID attachment
 │   ├── bfci_scorer.py     # Behavioral Fraud Confidence Index (BFCI v2)
 │   ├── risk_engine.py     # Deterministic Risk Engine (STEI, FRS, Triad)

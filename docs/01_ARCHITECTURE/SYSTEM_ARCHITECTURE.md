@@ -103,6 +103,7 @@ graph TB
 ### 3.3 Containerized Analysis Engine (`analysis-engine/`)
 - Encapsulated inside Ubuntu 24.04 with Java 17 and Python 3.12.
 - Executes heavy bytecode decompilation and static extraction:
+  - **`sudarshan-static` (Rust, `rust-engine/`):** does the three jobs below by default; the Python and Java tools are fallbacks.
   - **Androguard:** DEX/AXML structure, permissions, entropy, reflection checks.
   - **APKTool 2.10.0:** Resource decompilation, layout XML decoding, AndroidManifest reconstruction.
   - **JADX 1.5.1:** Java decompilation, string decryption search, targeted fraud class identification.

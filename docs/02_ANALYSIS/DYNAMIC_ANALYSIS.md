@@ -48,6 +48,8 @@ graph TD
 - Default dynamic analysis duration: **130 seconds** (`FRIDA_ANALYSIS_DURATION`).
 - The budget manager monitors activity: if the sample is actively producing high-priority fraud events, the window adapts to ensure end-to-end fraud workflows complete.
 
+The sample, and any app it installed, is uninstalled when the run ends (emulators only). Set `SUDARSHAN_KEEP_SAMPLE=1` to keep it.
+
 ### 2.3 Anti-Analysis Detection & Neutralization
 - Monitors sample attempts to detect emulator artifacts:
   - Checking `ro.kernel.qemu`, `ro.hardware.goldfish`

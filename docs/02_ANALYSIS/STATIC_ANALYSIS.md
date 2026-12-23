@@ -17,9 +17,9 @@ graph LR
     REPAIR -->|No| PARALLEL[Parallel Static Engines]
     REBUILD --> PARALLEL
 
-    PARALLEL --> ANDRO[Androguard Parser<br/>DEX Entropy & Perms]
-    PARALLEL --> APKTOOL[APKTool 2.10.0<br/>Layout XML & Resources]
-    PARALLEL --> JADX[JADX 1.5.1<br/>Java Decompilation]
+    PARALLEL --> ANDRO[Rust sudarshan-static<br/>Manifest, DEX & Perms]
+    PARALLEL --> APKTOOL[Rust sudarshan-static<br/>Layout XML & Resources]
+    PARALLEL --> JADX[Rust sudarshan-static<br/>Class Facts]
     PARALLEL --> YARA[YARA Scanner<br/>Runtime String Rules]
     PARALLEL -.->|Optional| MOBSF[MobSF Client<br/>AppSec Score]
 
@@ -36,7 +36,12 @@ graph LR
 
 ## 2. Core Decompilation & Extraction Engines
 
-### 2.1 Native Androguard Bytecode Parser
+### 2.0 Rust static engine (`rust-engine/`)
+- One command-line program, `sudarshan-static`, reads the manifest, DEX files and resources. Python calls it through `shared/sudarshan_core/analyzers/native_static.py`.
+- It replaces three slow steps: Androguard's whole-program analysis, and starting Java for APKTool and for JADX. Androguard and APKTool remain as fallbacks for a file it cannot read or a host without the binary; JADX runs when `SUDARSHAN_ENABLE_JADX=true`.
+- It only extracts facts. Scoring stays in the deterministic Python risk engine.
+
+### 2.1 Bytecode and manifest analysis
 - **File:** `shared/sudarshan_core/analyzers/apk_analyzer.py`
 - Operates directly on ZIP bytecode structures, reading `AndroidManifest.xml` and `classes.dex` without unpacking everything onto disk.
 - **Key Metrics Extracted:**
@@ -51,13 +56,13 @@ graph LR
 - Trojan authors intentionally corrupt AXML string pool headers or inject invalid resource IDs to crash analysis tools while allowing Android's lenient OS parser to install them.
 - `apk_repair.py` detects malformed chunk lengths, repairs header tables, reconstructs valid AXML byte streams, and re-signs the package for decompiler compatibility.
 
-### 2.3 APKTool 2.10.0 Resource Decompilation
+### 2.3 Resource decoding (`apktool_engine.py`)
 - Disassembles binary Android resources into cleartext XML (`res/layout/*.xml`, `res/values/strings.xml`).
 - Provides the layout AST structures directly utilized by VIDE for visual clone detection.
 
-### 2.4 JADX 1.5.1 Java Decompiler
-- Converts DEX bytecode back to high-level Java source code.
-- Scans for known fraud patterns: overlay generation classes, accessibility service keyloggers, and SMS broadcast interceptors.
+### 2.4 Class-level fraud patterns (`jadx_engine.py`)
+- Checks each class's parent, calls and strings for known fraud patterns: overlay windows, accessibility services, SMS interception.
+- Behaviour that ordinary libraries share (reflection, adding a window, sockets) is reported for the app's own classes only.
 
 ### 2.5 YARA String Scanner (`yara_scanner.py`)
 - Employs 8 targeted YARA rules defined in `shared/sudarshan_core/engines/yara_rules/`:

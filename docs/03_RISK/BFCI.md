@@ -30,6 +30,8 @@ $$\sum w_i = 1.0$$
 | **network** | `0.045` | C2 network communication ($0.05 \times 0.90$) |
 | **persistence** | `0.045` | Device administration and anti-kill mechanisms ($0.05 \times 0.90$) |
 
+`network` counts remote endpoints only. Pages and files an app loads from itself (`localhost`, `file:`, in-memory HTML) are recorded as `app_telemetry`, which is not scored; VIDE still reads them for look-alike pages.
+
 ---
 
 ## 3. Evidence integrity rules (ruleset `bfci-v2.1`)

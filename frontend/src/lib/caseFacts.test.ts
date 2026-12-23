@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FraudCardData } from '../types/case';
-import { analysisSources, caseHeadline, caseReasons, lookalike, nextSteps, notFound, scoreNote } from './caseFacts';
+import { analysisSources, caseHeadline, caseReasons, lookalike, nextSteps, notFound, readsTexts, scoreNote } from './caseFacts';
 
 const base = {
   risk_band: 'Safe',
@@ -57,5 +57,27 @@ describe('caseFacts', () => {
   it('reports checks that did not run as not used', () => {
     const states = Object.fromEntries(analysisSources(clone, [{ name: 'VirusTotal', status: 'missing_key' }]).map((s) => [s.label, s.state]));
     expect(states).toMatchObject({ 'Sandbox run': 'used', 'Threat databases': 'not used', 'AI explanation': 'not used' });
+  });
+});
+
+describe('text message access', () => {
+  const sms = (all_permissions: string[], risk_band = 'High Risk') =>
+    ({ ...base, risk_band, has_sms_read_write: true, all_permissions }) as unknown as FraudCardData;
+
+  it('does not say an app reads texts when it can only send them', () => {
+    const sender = sms(['android.permission.SEND_SMS']);
+    expect(readsTexts(sender)).toBe(false);
+    expect(caseReasons(sender)[0].title).toBe('Asks to send text messages');
+    expect(nextSteps(sender, false).join(' ')).not.toContain('Reset banking credentials');
+  });
+
+  it('keeps the warning for apps that can read them', () => {
+    const reader = sms(['android.permission.SEND_SMS', 'android.permission.RECEIVE_SMS']);
+    expect(caseReasons(reader)[0].title).toBe('Asks to read text messages');
+    expect(nextSteps(reader, false).join(' ')).toContain('Reset banking credentials');
+  });
+
+  it('does not ask for a password reset on an app scored Safe', () => {
+    expect(nextSteps(sms(['android.permission.READ_SMS'], 'Safe'), false).join(' ')).not.toContain('Reset');
   });
 });

@@ -281,11 +281,12 @@ def score_key(score: float) -> str:
         s = float(score)
     except (TypeError, ValueError):
         return "neutral"
-    if s >= 85:
+    # The limits in risk_engine: up to 30, up to 60, up to 89, above 89.
+    if s > 89:
         return "critical"
-    if s >= 60:
+    if s > 60:
         return "high"
-    if s >= 30:
+    if s > 30:
         return "suspicious"
     return "safe"
 

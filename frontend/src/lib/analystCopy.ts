@@ -1,6 +1,7 @@
 import type { FraudCardData } from '../types/case';
 import type { InvestigationBundle } from '../types/investigation';
 import { getRiskStyle } from '../theme/colors';
+import { readsTexts } from './caseFacts';
 
 export const TERM_HELP: Record<string, string> = {
   'Static Analysis':
@@ -90,7 +91,7 @@ export function riskLevelMeaning(data: FraudCardData): string {
 
 export function buildWhatThisMeans(data: FraudCardData): string {
   const parts: string[] = [];
-  if (data.has_sms_read_write) {
+  if (readsTexts(data)) {
     parts.push('read one-time passwords (OTPs) from SMS');
   }
   if (data.has_accessibility_abuse) {

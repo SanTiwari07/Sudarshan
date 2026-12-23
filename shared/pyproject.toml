@@ -22,4 +22,4 @@ include = ["sudarshan_core*"]
 # The brand mark is resolved the same way, by both report renderers. Without
 # this the PDF masthead and the HTML export lose their logo in any installed
 # copy of the package while still working from a source checkout.
-"sudarshan_core.brand" = ["*.png"]
+"sudarshan_core.brand" = ["*.png", "fonts/*"]

@@ -1,5 +1,6 @@
 import type { FraudCardData } from '../types/case';
 import { isInconclusive } from './decision';
+import { readsTexts } from './caseFacts';
 
 /**
  * What is worth asking about *this* case.
@@ -55,7 +56,7 @@ export function buildCaseQuestions(data: FraudCardData): CaseQuestion[] {
     });
   }
 
-  if (data.has_sms_read_write) {
+  if (readsTexts(data)) {
     q.push({ text: 'Did it intercept OTP messages?', kind: 'impact' });
   }
 

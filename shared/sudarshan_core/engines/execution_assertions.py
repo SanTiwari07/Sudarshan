@@ -68,14 +68,20 @@ INCOMPLETE_EXERCISE_CONFIDENCE_PENALTY = 0.50
 # Android framework identifiers, not sample-specific strings - the framework
 # API surface is what it is regardless of which trojan is calling it.
 
+#
+# Only calls that need the condition to be true belong here. Every Android view
+# calls sendAccessibilityEvent, so only the service-side onAccessibilityEvent
+# shows a granted service. The bare word "overlay" also appears in the harness's
+# own descriptions ("non-overlay type=1"), so it is not a signal either.
+
 _ACCESSIBILITY_SIGNALS = re.compile(
-    r"AccessibilityService|AccessibilityNodeInfo|AccessibilityEvent|"
+    r"AccessibilityService|AccessibilityNodeInfo|onAccessibilityEvent|"
     r"onServiceConnected|performGlobalAction|BIND_ACCESSIBILITY",
     re.IGNORECASE,
 )
 _OVERLAY_SIGNALS = re.compile(
     r"WindowManager\.addView|TYPE_APPLICATION_OVERLAY|TYPE_SYSTEM_ALERT|"
-    r"SYSTEM_ALERT_WINDOW|\baddView\b|\bOverlay\b|canDrawOverlays|ACTION_MANAGE_OVERLAY_PERMISSION",
+    r"SYSTEM_ALERT_WINDOW|\baddView\b|\bactive overlay\b|canDrawOverlays|ACTION_MANAGE_OVERLAY_PERMISSION",
     re.IGNORECASE,
 )
 _SMS_RECEIVE_SIGNALS = re.compile(
@@ -412,7 +418,16 @@ def build_execution_assertions(
             matrix.accessibility_granted.evidence = acc_hit
 
     # ── overlay ────────────────────────────────────────────────────────────
-    overlay_hit = _first_match(blobs, _OVERLAY_SIGNALS)
+    buckets = dynamic.get("frida_events")
+    overlay_events = (buckets.get("overlay") if isinstance(buckets, dict) else None) or []
+    # The hook marks an ordinary dialog or toast "non-overlay", and the API list
+    # repeats the bare method name without saying which kind of window it was.
+    # Neither shows an overlay when the full events are there to be read.
+    window_blobs = [
+        b for b in blobs
+        if "non-overlay" not in b and not (buckets and b.strip() == "WindowManager.addView")
+    ]
+    overlay_hit = _first_match(window_blobs, _OVERLAY_SIGNALS) or _as_text(overlay_events[:1])[:180]
     if overlay_hit:
         matrix.overlay_triggered.fired = True
         matrix.overlay_triggered.evidence = overlay_hit

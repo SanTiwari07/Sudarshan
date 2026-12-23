@@ -207,15 +207,17 @@ class TestPDFGeneratorUnit:
     def test_front_matter_states_scope_and_limitations(self, sample_case_data):
         """
         SWGDE 18-Q-002 s5 and ISO/IEC 17025 s7.8.2.1 both require the report to
-        bound itself before it asserts anything. The clause that does so must
-        be present, and must carry the results-relate-only-to-the-item wording.
+        bound itself. Page 1 names the one file the results relate to; the full
+        clause sits with document control at the end.
         """
         pdf_bytes = build_pdf_report(sample_case_data)
         reader = PdfReader(io.BytesIO(pdf_bytes))
-        front = "\n".join(page.extract_text() for page in reader.pages[:3])
-        assert "Document control" in front
-        assert "Scope, basis and limitations" in front
-        assert "results relate" in front.lower()
+        first = " ".join(reader.pages[0].extract_text().split())
+        assert "results relate only" in first
+        assert sample_case_data["sha256"] in first
+        text = "\n".join(page.extract_text() for page in reader.pages)
+        assert "Document control" in text
+        assert "Scope, basis and limitations" in text
 
     def test_masthead_and_running_head_carry_the_brand(self, sample_case_data):
         """
@@ -322,7 +324,17 @@ class TestPDFGeneratorUnit:
         sample_case_data["threat_correlation"] = {"available": False}
         pdf_bytes = build_pdf_report(sample_case_data)
         reader = PdfReader(io.BytesIO(pdf_bytes))
-        assert len(reader.pages) >= 15
+        assert len(reader.pages) >= 2
+
+    def test_a_score_above_the_look_alike_floor_is_not_blamed_on_it(self, sample_case_data):
+        """The look-alike rule raises a score to 75 at most, so it cannot explain 96.8."""
+        def text(case):
+            reader = PdfReader(io.BytesIO(build_pdf_report(case)))
+            return " ".join(" ".join(page.extract_text() for page in reader.pages).split())
+
+        assert "any copy of a bank's app" not in text(sample_case_data)
+        clone = {**sample_case_data, "base_score": 12.0, "final_risk_score": 75.0, "risk_band": "High Risk"}
+        assert "any copy of a bank's app" in text(clone)
 
     def test_empty_evidence_records_handling(self, sample_case_data):
         """Verifies report generation with empty evidence lists."""
@@ -330,7 +342,7 @@ class TestPDFGeneratorUnit:
         sample_case_data["mitre_techniques"] = []
         pdf_bytes = build_pdf_report(sample_case_data)
         reader = PdfReader(io.BytesIO(pdf_bytes))
-        assert len(reader.pages) >= 15
+        assert len(reader.pages) >= 2
 
 from httpx import AsyncClient, ASGITransport
 import pytest

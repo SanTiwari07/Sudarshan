@@ -60,8 +60,8 @@ HOOK_TO_MITRE: dict = {
     "DexClassLoader.<init>":                      ("T1407",     "Download New Code at Runtime"),
     "DevicePolicyManager.isAdminActive":          ("T1626.001", "Device Admin Abuse"),
     "DevicePolicyManager.lockNow":                ("T1626.001", "Device Admin Abuse"),
-    "URL.openConnection":                         ("T1437.001", "Web Protocols C2"),
-    "OkHttp.RealCall.execute":                    ("T1437.001", "Web Protocols C2"),
+    "URL.openConnection":                         ("T1437.001", "Web Protocols"),
+    "OkHttp.RealCall.execute":                    ("T1437.001", "Web Protocols"),
     "KeyStore.getInstance":                       ("T1634",     "Credentials from Password Store"),
     "SystemProperties.get":                       ("T1497.001", "Virtualization/Sandbox Evasion"),
     "Debug.isDebuggerConnected":                  ("T1497.001", "Virtualization/Sandbox Evasion"),
@@ -192,11 +192,21 @@ def _build_record(
         ts_ms = int(dt.timestamp() * 1000)
     iso_ts = dt.isoformat()
 
-    # MITRE resolution
-    mitre_id, mitre_name = _resolve_mitre(hook)
+    # MITRE resolution. The hooks file ordinary app behaviour under
+    # `app_telemetry` (reading a bundled resource, opening the TLS trust store),
+    # so those records carry no technique: the same call only means an attack
+    # when the hook put it in a threat category.
+    if event.get("category") == "app_telemetry":
+        mitre_id, mitre_name = "", ""
+    else:
+        mitre_id, mitre_name = _resolve_mitre(hook)
 
     # Human description: prefer hook-provided, else synthesize from API name
     raw_desc = data.get("description", "")
+    # The URL hook describes every openConnection as a network connection, but
+    # Android opens files inside a package through the same call.
+    if hook == "URL.openConnection" and str(data.get("url") or "").startswith(("jar:", "file:")):
+        raw_desc = f"Opened a file on the device: {data['url']}"
     human_desc = raw_desc or f"{hook} called (category: {event.get('category', 'unknown')})"
 
     # Reserved keys that have their own top-level fields
@@ -565,7 +575,7 @@ class EvidenceStore:
                     description=f"Network request to {url}",
                     human_description=f"Network request: {url}",
                     mitre_technique_id="T1437.001",
-                    mitre_technique_name="Web Protocols C2",
+                    mitre_technique_name="Web Protocols",
                     screenshot_ref="",
                     screenshot_id="",
                     runtime_context=self._runtime_context.copy(),

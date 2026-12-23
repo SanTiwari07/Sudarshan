@@ -105,9 +105,11 @@ class MitreMapper:
 
     def _on_event(self, event: Dict[str, Any]) -> None:
         """Map Frida events to MITRE ATT&CK techniques."""
+        if event.get("category") == "app_telemetry":
+            return  # ordinary app behaviour, see evidence_store._build_record
         data = event.get("data", {})
         hook = data.get("hook", "")
-        
+
         # Special case handling
         if hook == "ContentResolver.query":
             uri = data.get("args", [""])[0] if data.get("args") else ""

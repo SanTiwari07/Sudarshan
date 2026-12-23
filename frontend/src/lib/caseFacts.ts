@@ -55,13 +55,25 @@ export function knownFamily(data: FraudCardData): string | null {
   return family && family !== 'Unknown' ? family : null;
 }
 
+/**
+ * The engine sets one flag for reading, receiving or sending texts. An app that
+ * can only send them must not be said to read them.
+ */
+export function readsTexts(data: FraudCardData): boolean {
+  if (!data.has_sms_read_write) return false;
+  const asked = (data.all_permissions ?? []).join(' ');
+  return !asked.includes('SEND_SMS') || /(READ|RECEIVE)_SMS/.test(asked);
+}
+
 const list = (items: string[]) =>
   items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
 
 function abilities(data: FraudCardData): string[] {
   const out: string[] = [];
   if (data.has_accessibility_abuse) out.push('control the screen through accessibility');
-  if (data.has_sms_read_write) out.push('read text messages, including one-time passwords');
+  if (data.has_sms_read_write) {
+    out.push(readsTexts(data) ? 'read text messages, including one-time passwords' : 'send text messages');
+  }
   if (data.has_system_alert_window) out.push('draw its own screens over other apps');
   return out;
 }
@@ -140,8 +152,10 @@ export function caseReasons(data: FraudCardData): CaseReason[] {
   if (data.has_sms_read_write) {
     out.push({
       id: 'sms',
-      title: 'Asks to read text messages',
-      detail: 'Bank one-time passwords arrive by text message.',
+      title: readsTexts(data) ? 'Asks to read text messages' : 'Asks to send text messages',
+      detail: readsTexts(data)
+        ? 'Bank one-time passwords arrive by text message.'
+        : 'Texts can be sent without the user, at their cost.',
       section: 'static',
       basis: 'In the file',
     });
@@ -202,7 +216,8 @@ export function scoreNote(data: FraudCardData): string | null {
   const base = data.base_score;
   if (!Number.isFinite(total) || !Number.isFinite(base) || total - base < 1) return null;
   const copy = lookalike(data);
-  if (copy && total >= 75) {
+  // That rule raises a score to 75 at most. Anything higher came from other rules.
+  if (copy && total > 60 && total <= 75) {
     return `The parts add up to ${base.toFixed(1)}. The score was raised to ${total.toFixed(0)} because a fixed rule treats any copy of a bank's app as high risk.`;
   }
   return `The parts add up to ${base.toFixed(1)}. Fixed rules raised the final score to ${total.toFixed(1)}.`;
@@ -265,7 +280,7 @@ export function nextSteps(data: FraudCardData, inconclusive: boolean): string[] 
     out.push(`Ask ${copy.bank || copy.app} whether they published this file.`);
     out.push('If they did not, report it to CERT-In and ask for it to be taken down.');
   }
-  if (data.has_sms_read_write || data.has_accessibility_abuse) {
+  if (!band.includes('safe') && (readsTexts(data) || data.has_accessibility_abuse)) {
     out.push('Reset banking credentials on any device where it was installed.');
   }
   if (!data.frs_breakdown?.dynamic_ran) out.push('Run it in the sandbox to see what it does.');

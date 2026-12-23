@@ -66,7 +66,7 @@ def _axis_ct(flags: Dict[str, Any]) -> Tuple[float, List[str]]:
     # SMS interception - OTP theft
     if flags.get("has_sms_read_write"):
         score += 35.0
-        evidence.append("READ/RECEIVE_SMS: OTP interception via SMS (+35 CT)")
+        evidence.append("SMS permission (read, receive or send): one-time passwords at risk (+35 CT)")
 
     # Overlay windows - fake login phishing
     if flags.get("has_system_alert_window"):
@@ -337,7 +337,7 @@ def build_threat_scenario_table(flags: Dict[str, Any]) -> List[Dict[str, Any]]:
             "credential_theft_risk": "Critical",
             "c2_risk": "Medium",
             "persistence_risk": "Low",
-            "evidence": "READ_SMS / RECEIVE_SMS - bank OTP messages readable before user sees them",
+            "evidence": "Asks to read, receive or send text messages",
             "confidence": 95,
         })
 
@@ -1214,7 +1214,7 @@ def _calculate_dynamic_score(dynamic: Optional[Dict]) -> Tuple[float, List[str]]
         net_contribution = min(len(network_logs) * 0.5, 5.0)
         score += net_contribution
         evidence.append(
-            f"{len(network_logs)} C2 network connections observed "
+            f"{len(network_logs)} network connections observed "
             f"(BFCI component N, wn=0.05, +{net_contribution:.1f})"
         )
 

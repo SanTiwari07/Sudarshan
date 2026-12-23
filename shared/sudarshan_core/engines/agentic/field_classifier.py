@@ -110,6 +110,21 @@ class FieldClassification:
 
 
 
+def normalise_caption(*parts: str) -> str:
+    """
+    Reduce captions and resource ids to the one spelling the registry matches.
+
+    ``Mother\u2019s Name`` (the apostrophe a phone keyboard types),
+    ``etMotherName`` and ``mother_name1`` all have to read as the same words;
+    each used to miss its pattern and be filled as a different field.
+    """
+    blob = " ".join(p for p in parts if p)
+    blob = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", blob).lower()
+    blob = re.sub("['\u2019\u2018\u02bc`]", "", blob)
+    blob = re.sub(r"(?<=[a-z])(?=\d)", " ", blob)
+    return re.sub(r"[_\-./:*()]+", " ", blob)
+
+
 def classify_field(
     *,
     field_label: str = "",
@@ -132,12 +147,8 @@ def classify_field(
     if input_type: evidence.append(f"inputType={input_type}")
     if is_password: evidence.append("password=true")
 
-    def _haystack(*parts: str) -> str:
-        blob = " ".join(p for p in parts if p).lower()
-        return re.sub(r"[_\-./]+", " ", blob)
-
-    blob = _haystack(field_label, hint, resource_id, content_desc, text, class_name)
-    declared_blob = _haystack(hint, resource_id, content_desc)
+    blob = normalise_caption(field_label, hint, resource_id, content_desc, text, class_name)
+    declared_blob = normalise_caption(hint, resource_id, content_desc)
 
     matched_on_declared = False
     hit_def = None

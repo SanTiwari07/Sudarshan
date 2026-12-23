@@ -375,6 +375,22 @@ _MISSING_COMPONENT_MARKERS = (
 )
 
 
+def _toggle_states(obs: Any) -> List[Tuple[str, Any]]:
+    """
+    The on/off state of every checkbox and switch on a screen.
+
+    Ticking a box changes nothing the screen hash covers, so the click was
+    judged to have done nothing and the retry ladder pressed the box again -
+    unticking it.
+    """
+    return [
+        (getattr(n, "text", "") or getattr(n, "resource_id", ""),
+         getattr(n, "checked", None))
+        for n in (getattr(obs, "ui_nodes", None) or [])
+        if getattr(n, "is_checkable", False)
+    ]
+
+
 def _launcher_component_missing(result: Any) -> bool:
     """
     Whether a relaunch failed because the target component is gone.
@@ -3655,6 +3671,7 @@ class AgenticExplorer:
                     post_obs.screen_hash != self._pre_action_screen_hash
                     or package_of(post_obs.activity) != package_of(obs.activity)
                     or post_obs.activity != getattr(obs, "activity", "")
+                    or _toggle_states(post_obs) != _toggle_states(obs)
                 )
                 # If ADB "succeeded" but the UI did not change, climb the retry
                 # ladder - EXCEPT for text entry, which is not supposed to change
@@ -3712,6 +3729,7 @@ class AgenticExplorer:
                         ui_changed = (
                             post_obs.screen_hash != self._pre_action_screen_hash
                             or package_of(post_obs.activity) != package_of(obs.activity)
+                            or _toggle_states(post_obs) != _toggle_states(obs)
                         )
                         if ui_changed:
                             pipeline_log(

@@ -40,7 +40,7 @@ def test_perception_pipeline_uses_sandbox_provider():
 
     result = asyncio.run(_run())
     assert result is not None
-    assert mock_provider.adb.call_count >= 2
+    assert mock_provider.adb.call_count >= 1
     first_call = mock_provider.adb.call_args_list[0][0]
     assert first_call[0] == "-s"
     assert first_call[1] == "192.168.56.101:5555"

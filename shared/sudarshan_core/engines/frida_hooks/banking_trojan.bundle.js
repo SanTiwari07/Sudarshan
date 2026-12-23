@@ -1,5 +1,5 @@
 📦
-530705 /banking_trojan.js
+530754 /banking_trojan.js
 ✄
 var __defProp = Object.defineProperty;
 var __export = (target, all) => {
@@ -13705,6 +13705,10 @@ function emit(category, data) {
   }
   send({ type: "event", payload: event });
 }
+var LOCAL_URL = /^(?:(?:jar|file|data|about|javascript|content|blob|android\.resource):|https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?:[:\/?#]|$))/i;
+function urlCategory(url) {
+  return url && LOCAL_URL.test(String(url)) ? "app_telemetry" : "network";
+}
 function registerHook(name) {
   runtimeContext.hooks_installed++;
   send({ type: "hook_installed", hook: name, total: runtimeContext.hooks_installed });
@@ -14474,7 +14478,7 @@ function initHooks() {
         var URL = Java.use("java.net.URL");
         URL.openConnection.overload().implementation = function() {
           var urlStr = this.toString();
-          emit("network", {
+          emit(urlCategory(urlStr), {
             hook: "URL.openConnection",
             class_name: "java.net.URL",
             severity: "MED",
@@ -14668,7 +14672,7 @@ function initHooks() {
         var WebView = Java.use("android.webkit.WebView");
         WebView.loadUrl.overload("java.lang.String").implementation = function(url) {
           rememberWebView(this);
-          emit("network", {
+          emit(urlCategory(url), {
             hook: "WebView.loadUrl",
             class_name: "android.webkit.WebView",
             severity: "HIGH",
@@ -14681,7 +14685,7 @@ function initHooks() {
         registerHook("WebView.loadUrl");
         WebView.loadData.overload("java.lang.String", "java.lang.String", "java.lang.String").implementation = function(data, mime, encoding) {
           var preview = data ? data.substring(0, 500) : "";
-          emit("network", {
+          emit("app_telemetry", {
             hook: "WebView.loadData",
             class_name: "android.webkit.WebView",
             severity: "HIGH",
@@ -14701,7 +14705,7 @@ function initHooks() {
         ).implementation = function(baseUrl, data, mime, encoding, historyUrl) {
           rememberWebView(this);
           var preview = data ? data.substring(0, 500) : "";
-          emit("network", {
+          emit(urlCategory(baseUrl || "about:blank"), {
             hook: "WebView.loadDataWithBaseURL",
             class_name: "android.webkit.WebView",
             severity: "HIGH",
@@ -14713,8 +14717,9 @@ function initHooks() {
         };
         registerHook("WebView.loadDataWithBaseURL");
         WebView.evaluateJavascript.overload("java.lang.String", "android.webkit.ValueCallback").implementation = function(script, callback) {
+          if (sdsnDraining) return this.evaluateJavascript(script, callback);
           var scriptPreview = script ? script.substring(0, 200) : "";
-          emit("network", {
+          emit("app_telemetry", {
             hook: "WebView.evaluateJavascript",
             class_name: "android.webkit.WebView",
             severity: "HIGH",
@@ -14726,7 +14731,7 @@ function initHooks() {
         registerHook("WebView.evaluateJavascript");
         try {
           WebView.addJavascriptInterface.overload("java.lang.Object", "java.lang.String").implementation = function(obj, name) {
-            emit("network", {
+            emit("app_telemetry", {
               hook: "WebView.addJavascriptInterface",
               class_name: "android.webkit.WebView",
               severity: "HIGH",
@@ -14741,7 +14746,7 @@ function initHooks() {
         }
         try {
           WebView.postUrl.overload("java.lang.String", "[B").implementation = function(url, body) {
-            emit("network", {
+            emit(urlCategory(url), {
               hook: "WebView.postUrl",
               class_name: "android.webkit.WebView",
               severity: "HIGH",
@@ -14762,7 +14767,7 @@ function initHooks() {
         "(function(){",
         'if(window.__sdsn){return window.__sdsn_drain?window.__sdsn_drain():"[]";}',
         "window.__sdsn=1;window.__sdsnQ=[];",
-        "function push(k,m,u,b){try{if(window.__sdsnQ.length<200){",
+        'function push(k,m,u,b){try{try{u=new URL(u||"",location.href).href;}catch(e){}if(window.__sdsnQ.length<200){',
         'window.__sdsnQ.push({k:k,m:String(m||"GET"),u:String(u||""),',
         'b:b?String(b).substring(0,512):"",t:Date.now()});}}catch(e){}}',
         "function ser(f){try{var o=[],els=f.elements||[];",
@@ -14823,7 +14828,7 @@ function initHooks() {
         for (var i = 0; i < records.length; i++) {
           var r = records[i];
           if (!r || !r.u) continue;
-          emit("network", {
+          emit(urlCategory(r.u), {
             hook: "WebView.js." + (r.k || "request"),
             class_name: "android.webkit.WebView",
             severity: "HIGH",
@@ -14857,15 +14862,19 @@ function initHooks() {
         reportHookError("WebView.js.drain_channel", e.message);
       }
       var sdsnEvalFailureReported = false;
+      var sdsnDraining = false;
       function sdsnDrainNow() {
         for (var i = 0; i < sdsnWebViews.length; i++) {
           try {
+            sdsnDraining = true;
             sdsnWebViews[i].evaluateJavascript(SDSN_SHIM, SdsnDrainCallback.$new());
           } catch (e) {
             if (!sdsnEvalFailureReported) {
               sdsnEvalFailureReported = true;
               send({ type: "diag", msg: "webview_eval_failed", error: e.message });
             }
+          } finally {
+            sdsnDraining = false;
           }
         }
       }
@@ -15033,23 +15042,6 @@ function initHooks() {
         reportHookError("PathClassLoader", e.message);
       }
       try {
-        var System = Java.use("java.lang.System");
-        System.loadLibrary.implementation = function(libName) {
-          var lib = libName ? libName.toString() : null;
-          emit("dangerous_apis", {
-            hook: "System.loadLibrary",
-            class_name: "java.lang.System",
-            severity: "HIGH",
-            lib_name: lib,
-            description: "App loaded native library: " + lib
-          });
-          return this.loadLibrary(libName);
-        };
-        registerHook("System.loadLibrary");
-      } catch (e) {
-        reportHookError("System.loadLibrary", e.message);
-      }
-      try {
         var Runtime2 = Java.use("java.lang.Runtime");
         Runtime2.exec.overload("java.lang.String").implementation = function(cmd) {
           var cmdStr = cmd ? cmd.toString() : null;
@@ -15089,10 +15081,12 @@ function initHooks() {
           var command = "";
           try {
             var cmd = this.command();
-            command = cmd ? cmd.toString() : "";
+            var argv = [];
+            for (var ai = 0; cmd && ai < cmd.size(); ai++) argv.push(String(cmd.get(ai)));
+            command = argv.join(" ");
           } catch (e2) {
           }
-          emit("code_execution", {
+          emit(command.indexOf("/system/bin/trigger_perfetto ") === 0 ? "app_telemetry" : "code_execution", {
             hook: "ProcessBuilder.start",
             class_name: "java.lang.ProcessBuilder",
             severity: "CRITICAL",
@@ -15256,9 +15250,18 @@ function initHooks() {
       } catch (e) {
         reportHookError("BufferedReader.readLine", e.message);
       }
+      function isCrashTeardown() {
+        return captureStack(40).some(function(frame) {
+          return frame.indexOf("com.android.internal.os.RuntimeInit$KillApplicationHandler") !== -1;
+        });
+      }
       try {
         var System = Java.use("java.lang.System");
         System.exit.implementation = function(code3) {
+          if (isCrashTeardown()) {
+            send({ type: "diag", msg: "app_crash_teardown" });
+            return this.exit(code3);
+          }
           emit("anti_analysis", {
             hook: "System.exit",
             class_name: "java.lang.System",
@@ -15274,6 +15277,10 @@ function initHooks() {
       try {
         var Process2 = Java.use("android.os.Process");
         Process2.killProcess.implementation = function(pid) {
+          if (isCrashTeardown()) {
+            send({ type: "diag", msg: "app_crash_teardown" });
+            return this.killProcess(pid);
+          }
           emit("anti_analysis", {
             hook: "Process.killProcess",
             class_name: "android.os.Process",
@@ -15289,6 +15296,10 @@ function initHooks() {
       try {
         var Runtime2 = Java.use("java.lang.Runtime");
         Runtime2.exit.implementation = function(code3) {
+          if (isCrashTeardown()) {
+            send({ type: "diag", msg: "app_crash_teardown" });
+            return this.exit(code3);
+          }
           emit("anti_analysis", {
             hook: "Runtime.exit",
             class_name: "java.lang.Runtime",
@@ -15411,43 +15422,20 @@ function initHooks() {
         reportHookError("Intent.installPackageRequest", e.message);
       }
       try {
-        var URLClass = Java.use("java.net.URL");
-        URLClass.openConnection.overload().implementation = function() {
-          var urlStr = this.toString();
-          if (urlStr && !isDuplicate("url_" + urlStr)) {
-            emit("smoke", {
-              hook: "URL.openConnection",
-              class_name: "java.net.URL",
-              severity: "INFO",
-              url: urlStr,
-              description: "Application opened network URL connection: " + urlStr
-            });
+        var RuntimeLib = Java.use("java.lang.Runtime");
+        var loadLibrary0 = null;
+        [
+          ["java.lang.Class", "java.lang.String"],
+          ["java.lang.ClassLoader", "java.lang.String"]
+        ].some(function(sig) {
+          try {
+            loadLibrary0 = RuntimeLib.loadLibrary0.overload.apply(RuntimeLib.loadLibrary0, sig);
+          } catch (e) {
           }
-          return this.openConnection();
-        };
-        registerHook("URL.openConnection");
-      } catch (e) {
-        reportHookError("URL.openConnection", e.message);
-      }
-      try {
-        var WebView = Java.use("android.webkit.WebView");
-        WebView.loadUrl.overload("java.lang.String").implementation = function(url) {
-          emit("smoke", {
-            hook: "WebView.loadUrl",
-            class_name: "android.webkit.WebView",
-            severity: "INFO",
-            url,
-            description: "WebView loaded URL: " + url
-          });
-          return this.loadUrl(url);
-        };
-        registerHook("WebView.loadUrl");
-      } catch (e) {
-        reportHookError("WebView.loadUrl", e.message);
-      }
-      try {
-        var SystemClass = Java.use("java.lang.System");
-        SystemClass.loadLibrary.implementation = function(libname) {
+          return loadLibrary0 !== null;
+        });
+        if (loadLibrary0 === null) throw new Error("no known Runtime.loadLibrary0 overload");
+        loadLibrary0.implementation = function(origin, libname) {
           emit("smoke", {
             hook: "System.loadLibrary",
             class_name: "java.lang.System",
@@ -15455,7 +15443,7 @@ function initHooks() {
             library: libname,
             description: "Native library loaded: " + libname
           });
-          return this.loadLibrary(libname);
+          return loadLibrary0.call(this, origin, libname);
         };
         registerHook("System.loadLibrary");
       } catch (e) {

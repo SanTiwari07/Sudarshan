@@ -52,7 +52,12 @@ _HOOK_RE = re.compile(r"""hook:\s*(['"])([^'"]+)\1""")
 
 #: ``emit('category', { ... hook: 'Name' ... })`` - non-greedy, bounded so a
 #: runaway match cannot swallow the next hook.
-_EMIT_RE = re.compile(r"""emit\(\s*['"]([a-z_]+)['"]\s*,\s*\{(.{0,800}?)\}\s*\)""", re.S)
+_EMIT_RE = re.compile(
+    r"""emit\(\s*(?:['"]([a-z_]+)['"]|urlCategory\([^{]*?\))\s*,\s*\{(.{0,800}?)\}\s*\)""", re.S
+)
+
+#: What the agent's ``urlCategory(url)`` can return.
+URL_CATEGORIES = ("network", "app_telemetry")
 
 #: Hook names the ENGINE synthesises rather than the agent observing an API.
 #:
@@ -83,7 +88,8 @@ def _emitted_by_category(path: Path) -> Dict[str, Set[str]]:
     for match in _EMIT_RE.finditer(text):
         hook = _HOOK_RE.search(match.group(2))
         if hook:
-            out.setdefault(match.group(1), set()).add(hook.group(2))
+            for category in (match.group(1),) if match.group(1) else URL_CATEGORIES:
+                out.setdefault(category, set()).add(hook.group(2))
     return out
 
 

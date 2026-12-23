@@ -1,6 +1,6 @@
 """
 SUDARSHAN - Semantic Field Registry
-Provides centralized keywords, input types, and disambiguation rules.
+Centralized keywords and disambiguation rules.
 """
 from typing import Dict, List, Pattern
 import re
@@ -20,75 +20,123 @@ class SemanticDefinition:
         self.input_types = input_types or []
         self.pattern = _compile_fuzzy(keywords)
 
-# 100+ types based on user's comprehensive list
+def _d(field_type: str, *keywords: str) -> SemanticDefinition:
+    return SemanticDefinition(FieldType[field_type], list(keywords))
+
+
+# FIRST MATCH WINS, so order is meaning: a specific caption must sit above the
+# general word it contains ("Name of Mother" above "name", "Permanent Account
+# Number" above "account number", "Login PIN" above "login").
+#
+# Keywords are matched against text already normalised by
+# field_classifier.normalise_caption: lower case, apostrophes removed ("mothers
+# name"), punctuation turned into spaces ("d o b", "mm yy").
 SEMANTIC_REGISTRY = [
-    SemanticDefinition(FieldType.PHONE, ["phone", "phone number", "phone no", "mobile", "mobile number", "mobile no", "contact number", "telephone"], ["phone"]),
-    SemanticDefinition(FieldType.EMAIL_OTP, ["email otp", "email code"]),
-    SemanticDefinition(FieldType.EMAIL, ["email", "email address", "email id", "e-mail", "mail address"], ["textEmailAddress"]),
-    SemanticDefinition(FieldType.PASSWORD, ["login password", "password", "pass word", "passwd", "pwd"], ["textPassword", "numberPassword"]),
-    SemanticDefinition(FieldType.PASSCODE, ["passcode", "pass code"], ["textPassword", "numberPassword"]),
-    SemanticDefinition(FieldType.SECURITY_ANSWER, ["security answer", "security question answer", "secret answer"], ["text"]),
-    SemanticDefinition(FieldType.USERNAME, ["username", "user name", "login", "login name", "profile username"]),
-    SemanticDefinition(FieldType.USER_ID, ["user id", "userid", "login id"]),
-    SemanticDefinition(FieldType.CUSTOMER_ID, ["customer id", "client id"]),
-    SemanticDefinition(FieldType.CUSTOMER_NUMBER, ["customer number", "customer no", "crn"]),
-    SemanticDefinition(FieldType.CIF, ["cif", "cif number"]),
-    
-    SemanticDefinition(FieldType.MPIN, ["mpin", "m-pin", "m pin", "mobile pin", "login mpin"], ["numberPassword"]),
-    SemanticDefinition(FieldType.TPIN, ["tpin", "t-pin", "transaction pin"], ["numberPassword"]),
-    SemanticDefinition(FieldType.UPI_PIN, ["upi pin", "upi passcode"], ["numberPassword"]),
-    SemanticDefinition(FieldType.ATM_PIN, ["atm pin", "atm card pin"], ["numberPassword"]),
-    SemanticDefinition(FieldType.CARD_PIN, ["card pin", "debit pin", "credit card pin"], ["numberPassword"]),
-    SemanticDefinition(FieldType.PIN_CODE, ["pin code", "pincode", "postal pin"], ["number", "text"]),
-    SemanticDefinition(FieldType.POSTAL_CODE, ["postal code", "postcode", "area code"], ["number", "text"]),
-    SemanticDefinition(FieldType.ZIP_CODE, ["zip", "zip code", "zipcode"], ["number", "text"]),
-    SemanticDefinition(FieldType.PIN, ["pin"], ["numberPassword", "number", "textPassword"]),
-    SemanticDefinition(FieldType.OTP, ["otp", "one time password", "verification code", "verify code", "sms code", "security code", "auth code"], ["number", "text"]),
-    
-    SemanticDefinition(FieldType.BENEFICIARY_NAME, ["beneficiary name", "payee name", "recipient name"], ["textPersonName"]),
-    SemanticDefinition(FieldType.FIRST_NAME, ["first name", "firstname", "given name"], ["textPersonName"]),
-    SemanticDefinition(FieldType.LAST_NAME, ["last name", "lastname", "surname", "family name"], ["textPersonName"]),
-    SemanticDefinition(FieldType.MOTHER_NAME, ["mother name", "mother's name", "mothers name", "mother's full name", "mothers full name"], ["textPersonName"]),
-    SemanticDefinition(FieldType.MOTHER_MAIDEN_NAME, ["mother maiden name", "mother's maiden name", "mothers maiden name", "maiden name"], ["textPersonName"]),
-    SemanticDefinition(FieldType.FATHER_NAME, ["father name", "father's name", "fathers name", "parent name", "parent's name", "parents name"], ["textPersonName"]),
-    SemanticDefinition(FieldType.GUARDIAN_NAME, ["guardian name", "guardian's name", "guardians name", "legal guardian"], ["textPersonName"]),
-    SemanticDefinition(FieldType.SPOUSE_NAME, ["spouse name", "husband name", "wife name"], ["textPersonName"]),
-    SemanticDefinition(FieldType.FULL_NAME, ["name", "full name", "your name"], ["textPersonName"]),
-    
-    SemanticDefinition(FieldType.DATE_OF_BIRTH, ["date of birth", "dob", "birth date", "birthday"], ["date"]),
-    SemanticDefinition(FieldType.AGE, ["age", "current age"], ["number"]),
-    
-    SemanticDefinition(FieldType.ADDRESS, ["address", "full address", "street address"], ["textPostalAddress"]),
-    SemanticDefinition(FieldType.CITY, ["city", "town", "district"], ["textPostalAddress"]),
-    SemanticDefinition(FieldType.STATE, ["state", "province"], ["textPostalAddress"]),
-    SemanticDefinition(FieldType.COUNTRY, ["country", "nationality"], ["textPostalAddress"]),
-    
-    SemanticDefinition(FieldType.PAN, ["pan", "pan number", "pan card"], ["textVisiblePassword", "text"]),
-    SemanticDefinition(FieldType.AADHAAR, ["aadhaar", "aadhar", "uid", "uidai"], ["number"]),
-    SemanticDefinition(FieldType.PASSPORT, ["passport", "passport number"], ["text"]),
-    SemanticDefinition(FieldType.VOTER_ID, ["voter id", "voter card", "epic"], ["text"]),
-    SemanticDefinition(FieldType.DRIVING_LICENSE, ["driving license", "driving licence", "dl number"], ["text"]),
-    
-        SemanticDefinition(FieldType.EMPLOYEE_ID, ["employee id", "emp id"]),
-    SemanticDefinition(FieldType.POLICY_NUMBER, ["policy number", "policy no"]),
-    SemanticDefinition(FieldType.REFERRAL_CODE, ["referral code", "referral"]),
-    SemanticDefinition(FieldType.RECOVERY_CODE, ["recovery code"]),
-    SemanticDefinition(FieldType.BENEFICIARY_ACCOUNT, ["beneficiary account", "beneficiary account number", "payee account"], ["number"]),
-    SemanticDefinition(FieldType.ACCOUNT_NUMBER, ["account number", "account no", "bank account number", "acct", "a/c"], ["number"]),
-    SemanticDefinition(FieldType.ACCOUNT_HOLDER_NAME, ["account holder", "account holder name", "account name"], ["textPersonName"]),
-    SemanticDefinition(FieldType.IFSC, ["ifsc", "ifsc code"], ["text"]),
-    SemanticDefinition(FieldType.BRANCH_CODE, ["branch code"], ["text", "number"]),
-    
-    SemanticDefinition(FieldType.CARD_NUMBER, ["card number", "card no", "debit card", "credit card"], ["number"]),
-    SemanticDefinition(FieldType.CARD_EXPIRY, ["expiry", "expiration", "valid thru", "mm/yy"], ["datetime", "text"]),
-    SemanticDefinition(FieldType.CARD_CVV, ["cvv", "cvc", "security code"], ["numberPassword", "number"]),
-    
-    SemanticDefinition(FieldType.UPI_ID, ["upi id", "upi address", "vpa", "virtual payment address"], ["textEmailAddress"]),
-    
-    SemanticDefinition(FieldType.AMOUNT, ["amount", "payment amount", "transfer amount"], ["numberDecimal", "number"]),
-    SemanticDefinition(FieldType.SEARCH_QUERY, ["search", "query", "find", "look up"], ["text", "textWebEditText"]),
-    
-    SemanticDefinition(FieldType.SECURITY_ANSWER, ["security answer", "secret answer"], ["text"]),
+    _d("EMAIL_OTP", "email otp", "email code"),
+    _d("PHONE", "phone", "phone number", "phone no", "mobile", "mobile number", "mobile no",
+       "mob", "mob no", "contact number", "contact no", "telephone", "whats app", "cell number"),
+    _d("EMAIL", "email", "e mail", "mail id", "mail address"),
+    _d("PASSWORD", "login password", "password", "pass word", "passwd", "pwd"),
+    _d("PASSCODE", "passcode", "pass code"),
+    _d("SECURITY_ANSWER", "security answer", "security question answer", "security question",
+       "secret answer"),
+
+    # Payment rails before ADDRESS, which would otherwise claim "UPI address".
+    _d("UPI_PIN", "upi pin", "upi passcode"),
+    _d("UPI_ID", "upi id", "upi address", "upi", "vpa", "virtual payment address"),
+    _d("MPIN", "mpin", "m pin", "mobile pin", "login mpin", "login pin"),
+    _d("TPIN", "tpin", "t pin", "transaction pin"),
+    _d("ATM_PIN", "atm pin", "atm card pin"),
+    _d("CARD_PIN", "card pin", "debit pin", "credit card pin"),
+    _d("PIN_CODE", "pin code", "postal pin", "area pin"),
+    _d("POSTAL_CODE", "postal code", "post code", "area code"),
+    _d("ZIP_CODE", "zip", "zip code"),
+    _d("PIN", "pin"),
+    _d("OTP", "otp", "one time password", "verification code", "verify code", "sms code",
+       "security code", "auth code"),
+
+    _d("CUSTOMER_ID", "customer id", "client id", "cust id"),
+    _d("CUSTOMER_NUMBER", "customer number", "customer no", "crn"),
+    _d("CIF", "cif", "cif number"),
+    _d("USER_ID", "user id", "login id"),
+    _d("USERNAME", "user name", "login", "login name"),
+
+    # Attributes of a person, before the names that may qualify them
+    # ("Father's occupation", "Relationship with nominee").
+    _d("DATE_OF_BIRTH", "date of birth", "dob", "d o b", "birth date", "birthday"),
+    _d("AGE", "age"),
+    _d("GENDER", "gender", "sex"),
+    _d("RELATIONSHIP", "relationship", "relation"),
+    _d("OCCUPATION", "occupation", "profession", "designation", "employment type", "job title"),
+    _d("INCOME", "annual income", "monthly income", "income", "salary", "turnover"),
+
+    # Names of institutions and accounts.
+    _d("BENEFICIARY_NAME", "beneficiary name", "payee name", "recipient name"),
+    _d("ACCOUNT_HOLDER_NAME", "account holder", "account holder name", "account name",
+       "name on account", "name as per bank"),
+    _d("CARD_HOLDER_NAME", "card holder", "card holder name", "name on card"),
+    _d("BRANCH_CODE", "branch code"),
+    _d("BRANCH_NAME", "branch name", "branch"),
+    _d("BANK_NAME", "bank name", "name of bank", "name of your bank"),
+    _d("COMPANY_NAME", "company name", "company", "employer", "employer name", "organisation",
+       "organization", "firm name"),
+
+    # Names of people. A relative is a DIFFERENT person from the applicant, so
+    # any mention of one outranks the bare word "name".
+    _d("MOTHER_MAIDEN_NAME", "mother maiden name", "mothers maiden name", "maiden name"),
+    _d("MOTHER_NAME", "mother", "mothers"),
+    _d("FATHER_NAME", "father", "fathers", "parent name", "parents name"),
+    _d("SPOUSE_NAME", "spouse", "spouses", "husband", "husbands", "wife", "wifes"),
+    _d("GUARDIAN_NAME", "guardian", "guardians"),
+    _d("NOMINEE_NAME", "nominee", "nominees"),
+    _d("FIRST_NAME", "first name", "given name"),
+    _d("LAST_NAME", "last name", "sur name", "family name"),
+    _d("FULL_NAME", "name", "full name", "applicant"),
+
+    # Address parts before ADDRESS's own generic word.
+    _d("ADDRESS", "address", "full address", "street address"),
+    _d("HOUSE_NUMBER", "house no", "house number", "house", "flat no", "flat number", "flat",
+       "door no", "door number", "h no"),
+    _d("STREET", "street", "road", "locality", "area"),
+    _d("LANDMARK", "landmark"),
+    _d("TALUKA", "taluka", "taluk"),
+    _d("TEHSIL", "tehsil"),
+    _d("DISTRICT", "district"),
+    _d("CITY", "city", "town", "village"),
+    _d("STATE", "state", "province"),
+    _d("COUNTRY", "country", "nationality"),
+
+    # "Permanent Account Number" is the PAN, not a bank account.
+    _d("PAN", "pan", "pan number", "pan card", "permanent account number"),
+    _d("AADHAAR", "aadhaar", "aadhar", "adhar", "adhaar", "uid", "uidai"),
+    _d("PASSPORT", "passport"),
+    _d("VOTER_ID", "voter id", "voter card", "epic"),
+    _d("DRIVING_LICENSE", "driving license", "driving licence", "dl number", "dl no"),
+    _d("VEHICLE_NUMBER", "vehicle", "vehicle number", "vehicle no", "registration plate"),
+
+    _d("EMPLOYEE_ID", "employee id", "emp id"),
+    _d("POLICY_NUMBER", "policy number", "policy no"),
+    _d("REFERRAL_CODE", "referral code", "referral"),
+    _d("PROMO_CODE", "promo code", "coupon code", "coupon"),
+    _d("RECOVERY_CODE", "recovery code"),
+    _d("TRANSACTION_ID", "transaction id", "txn id", "utr"),
+    _d("REFERENCE_NUMBER", "reference number", "reference no", "challan", "consumer number",
+       "consumer no", "bill number", "bill no", "application number", "application no"),
+    _d("BENEFICIARY_ACCOUNT", "beneficiary account", "beneficiary account number", "payee account"),
+    _d("ACCOUNT_NUMBER", "account number", "account no", "bank account", "acct", "a c", "ac no"),
+    _d("IFSC", "ifsc", "ifsc code"),
+
+    _d("CARD_EXPIRY", "expiry", "expiration", "valid thru", "valid till", "valid upto",
+       "mm yy", "mm yyyy"),
+    _d("CARD_CVV", "cvv", "cvc"),
+    # A credit limit is what card-phishing forms ask for next to the number.
+    _d("CREDIT_LIMIT", "credit limit", "available limit", "card limit", "total limit"),
+    _d("CARD_NUMBER", "card number", "card no", "debit card", "credit card", "digits of card",
+       "digits of your card", "digits of debit card", "card digits"),
+
+    _d("AMOUNT", "amount", "payment amount", "transfer amount", "balance"),
+    _d("DATE", "dd mm yyyy", "date"),
+    _d("SEARCH_QUERY", "search", "query", "find", "look up"),
 ]
 
 def resolve_contextual_ambiguity(candidate_type: FieldType, screen_type: str, input_type: str, max_length: int) -> FieldType:

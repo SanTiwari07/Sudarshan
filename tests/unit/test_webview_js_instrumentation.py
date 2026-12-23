@@ -106,13 +106,15 @@ def test_the_shim_only_observes(source):
 def test_captured_requests_emit_into_the_scored_network_category(source):
     """
     `network` carries BFCI weight, so an in-page C2 call reaches the score
-    rather than sitting in an unscored bucket.
+    rather than sitting in an unscored bucket. Only the app's own local pages
+    are filed elsewhere (see test_frida_agent_source.py).
     """
     from sudarshan_core.engines.bfci_scorer import BFCI_WEIGHTS
 
     idx = source.index("WebView.js.")
     window = source[max(0, idx - 800): idx]
-    assert "emit('network'" in window
+    assert "emit(urlCategory(r.u)" in window
+    assert "'app_telemetry' : 'network'" in source
     assert "network" in BFCI_WEIGHTS
 
 

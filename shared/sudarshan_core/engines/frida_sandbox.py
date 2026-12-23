@@ -49,7 +49,9 @@ from typing import Any, Dict, List, Optional, Tuple
 from sudarshan_core.engines.event_bus import EventType, RuntimeEvent, RuntimeEventBus
 from sudarshan_core.engines.bfci_scorer import calculate_bfci_v2, explain_bfci, BFCI_WEIGHTS
 from sudarshan_core.engines.dae_pipeline import DAEPipelineTracker, DAEStage
+from sudarshan_core.analyzers.native_static import Manifest, NativeError, read_manifest
 from sudarshan_core.engines.apk_repair import compute_sha256
+from sudarshan_core.sandbox.device_channel import FOCUS_COMMAND
 from sudarshan_core.engines.dynamic_budget import (
     DYNAMIC_MAX_WALL_TIME_SECONDS,
     TIMEOUT_REASON,
@@ -823,9 +825,7 @@ def _adb_install_apk(apk_path: str, device: str) -> Tuple[bool, str, Dict[str, A
         if res_ok and os.path.exists(res_path):
             pkg_to_uninstall = None
             try:
-                from androguard.misc import AnalyzeAPK as _AAA
-                _a_r, _, _ = _AAA(res_path)
-                pkg_to_uninstall = _a_r.get_package()
+                pkg_to_uninstall = _read_manifest(res_path).package_name
             except Exception:
                 pass
             if pkg_to_uninstall:
@@ -875,9 +875,7 @@ def _adb_install_apk(apk_path: str, device: str) -> Tuple[bool, str, Dict[str, A
             try:
                 # Best-effort: extract package name from the repaired APK to
                 # target the uninstall precisely (avoids uninstalling the wrong pkg)
-                from androguard.misc import AnalyzeAPK as _AAA
-                _a_r, _, _ = _AAA(rep_path_or_err)
-                pkg_to_uninstall = _a_r.get_package()
+                pkg_to_uninstall = _read_manifest(rep_path_or_err).package_name
             except Exception:
                 pass
             if not pkg_to_uninstall:
@@ -971,12 +969,44 @@ def _find_aapt_executable(tool: str) -> Optional[str]:
     return None
 
 
+def _read_manifest(apk_path: str) -> "Manifest":
+    """
+    Manifest facts without disassembling the app.
+
+    These call sites used androguard's AnalyzeAPK, which analyses every method
+    of every DEX (5-10 s) to answer "what is the package name".
+    """
+    try:
+        return read_manifest(apk_path)
+    except NativeError as exc:
+        logger.warning("[Frida] native manifest read failed (%s), using androguard", exc)
+
+    from androguard.core.apk import APK
+
+    apk = APK(apk_path)
+    schemes: List[str] = []
+    for activity in apk.get_activities() or []:
+        for data in apk.get_intent_filters("activity", activity).get("data", []):
+            if data.get("scheme"):
+                schemes.append(data["scheme"])
+    return Manifest(
+        package_name=apk.get_package() or "",
+        main_activity=apk.get_main_activity() or "",
+        activities=list(apk.get_activities() or []),
+        services=[], receivers=[], providers=[],
+        permissions=list(apk.get_permissions() or []),
+        uri_schemes=schemes,
+        app_label="", version_name=None, min_sdk=None, target_sdk=None,
+        certificate=None,
+    )
+
+
 def _extract_apk_info(apk_path: str) -> Tuple[Optional[str], Optional[str]]:
     """Extract package name and main activity from APK.
 
     Strategy (in order):
       1. aapt2 / aapt - fastest, requires Android SDK build-tools in PATH
-      2. androguard - pure-Python fallback, always available (in requirements.txt)
+      2. the native manifest reader, falling back to androguard
     """
     import shutil
     package_name, main_activity = None, None
@@ -1007,24 +1037,11 @@ def _extract_apk_info(apk_path: str) -> Tuple[Optional[str], Optional[str]]:
                 pass
 
     try:
-        from androguard.misc import AnalyzeAPK
-        try:
-            import loguru
-            loguru.logger.disable("androguard")
-        except ImportError:
-            pass
-        a, _, _ = AnalyzeAPK(apk_path)
-        pkg = a.get_package()
-        act = a.get_main_activity()
-        if pkg and pkg not in ("Failed", "Unknown", "None"):
-            package_name = pkg
-            main_activity = act
-            logger.debug(f"[Frida] Extracted via androguard: {package_name} / {main_activity}")
-            return package_name, main_activity
-    except ImportError:
-        logger.warning("[Frida] androguard not installed - install it: pip install androguard")
+        manifest = _read_manifest(apk_path)
+        if manifest.package_name not in ("", "Failed", "Unknown", "None"):
+            return manifest.package_name, manifest.main_activity or None
     except Exception as e:
-        logger.warning(f"[Frida] androguard failed to parse APK: {e}")
+        logger.warning("[Frida] manifest could not be parsed: %s", e)
 
     # ── Strategy 3: ZipFile binary AndroidManifest regex inspection ─────────
     try:
@@ -1135,7 +1152,7 @@ def _get_foreground_component(device: str) -> str:
         "-s",
         device,
         "shell",
-        "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'",
+        FOCUS_COMMAND,
         timeout=15,
     )
     if ok and out:
@@ -1310,10 +1327,12 @@ def _focused_window_name(device: str) -> str:
     """The raw mCurrentFocus window description, or "" if it cannot be read."""
     ok, out = _adb(
         "-s", device, "shell",
-        "dumpsys window | grep -E 'mCurrentFocus'",
+        FOCUS_COMMAND,
         timeout=15,
     )
-    return out.strip() if ok and out else ""
+    if not ok or not out:
+        return ""
+    return "\n".join(line for line in out.splitlines() if "mCurrentFocus" in line).strip()
 
 
 def _blocking_dialog_in_focus(device: str) -> str:
@@ -1834,7 +1853,7 @@ def _poll_until_package_owns_window(
     while time.monotonic() < deadline:
         ok, out = _adb(
             "-s", device, "shell",
-            "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'",
+            FOCUS_COMMAND,
             timeout=10,
         )
         if ok and out and package_name in out:
@@ -2275,7 +2294,7 @@ def _verify_launch_readiness(
     # Check 6: Foreground window belongs to our package
     ok, win_out = _adb(
         "-s", device, "shell",
-        "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'",
+        FOCUS_COMMAND,
         timeout=15,
     )
     if ok and win_out and package_name not in win_out:
@@ -2799,7 +2818,7 @@ class FridaSession:
         if dump is None:
             _ok, dump = _adb(
                 "-s", self.device_serial, "shell",
-                "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'",
+                FOCUS_COMMAND,
                 timeout=15,
             )
         if not dump:
@@ -3715,7 +3734,7 @@ class FridaSession:
 
             ok, out = _adb(
                 "-s", self.device_serial, "shell",
-                "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'",
+                FOCUS_COMMAND,
                 timeout=10,
             )
             if not ok or not out:
@@ -4892,10 +4911,9 @@ class FridaSession:
                 )
                 exported_activities: List[str] = []
                 try:
-                    from androguard.misc import AnalyzeAPK
-                    _a, _, _ = AnalyzeAPK(getattr(self, '_apk_path', "") or "")
+                    _manifest = _read_manifest(getattr(self, '_apk_path', "") or "")
                     exported_activities = [
-                        act for act in (_a.get_activities() or [])
+                        act for act in _manifest.activities
                         if act and act != self.main_activity
                     ]
                 except Exception:
@@ -4971,21 +4989,14 @@ class FridaSession:
                 )
                 uri_scheme: Optional[str] = None
                 try:
-                    from androguard.misc import AnalyzeAPK
-                    _a2, _, _ = AnalyzeAPK(getattr(self, '_apk_path', "") or "")
-                    for act in (_a2.get_activities() or []):
-                        try:
-                            filters = _a2.get_intent_filters("activity", act)
-                            for scheme in filters.get("scheme", []):
-                                if scheme and scheme not in (
-                                    "http", "https", "market", "intent",
-                                ):
-                                    uri_scheme = scheme
-                                    break
-                        except Exception:
-                            pass
-                        if uri_scheme:
-                            break
+                    _manifest = _read_manifest(getattr(self, '_apk_path', "") or "")
+                    uri_scheme = next(
+                        (
+                            scheme for scheme in _manifest.uri_schemes
+                            if scheme not in ("http", "https", "market", "intent")
+                        ),
+                        None,
+                    )
                 except Exception:
                     pass
 
@@ -5266,7 +5277,7 @@ class FridaSession:
             # Record first_activity and first_window milestones
             _ok_w, _win = _adb(
                 "-s", self.device_serial, "shell",
-                "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'",
+                FOCUS_COMMAND,
                 timeout=15,
             )
             # A hand-off is detected ONCE, here, and answers two questions that
@@ -6080,17 +6091,73 @@ async def run_frida_analysis(
     # believe its budget was already spent and finalise immediately.
     try:
         async with _device_lock_for(device_serial):
-            return await _run_device_session(
-                apk_path=apk_path,
-                package_name=package_name,
-                device_serial=device_serial,
-                base_result=base_result,
-                static_findings=static_findings,
-                stage_name=stage_name,
-            )
+            installed_before = await asyncio.to_thread(_installed_by_user, device_serial)
+            try:
+                return await _run_device_session(
+                    apk_path=apk_path,
+                    package_name=package_name,
+                    device_serial=device_serial,
+                    base_result=base_result,
+                    static_findings=static_findings,
+                    stage_name=stage_name,
+                )
+            finally:
+                await asyncio.to_thread(
+                    _remove_sample, device_serial, installed_before,
+                    base_result.get("package_name") or package_name,
+                )
     finally:
         deadline.log_state("dynamic_analysis_end")
         clear_active_deadline()
+
+
+def _installed_by_user(device: str) -> Optional[set]:
+    """Third-party packages on the device, or None when they cannot be listed."""
+    ok, out = _adb("-s", device, "shell", "pm list packages -3", timeout=20)
+    if not ok:
+        return None
+    return {
+        line.strip()[len("package:"):]
+        for line in (out or "").splitlines() if line.strip().startswith("package:")
+    }
+
+
+def _remove_sample(device: str, before: Optional[set], target: Optional[str]) -> None:
+    """
+    Uninstall the sample and whatever it installed, so the next case starts clean.
+
+    Left in place, the last sample keeps running through the next one's
+    analysis and its behaviour is reported as theirs. Emulators only: on a
+    physical phone the package may be the owner's own app. Set
+    SUDARSHAN_KEEP_SAMPLE=1 to keep it for a manual look.
+    """
+    if os.getenv("SUDARSHAN_KEEP_SAMPLE", "0").lower() in ("1", "true", "yes"):
+        return
+    try:
+        ok, qemu = _adb(
+            "-s", device, "shell",
+            "getprop ro.kernel.qemu; getprop ro.boot.qemu", timeout=10,
+        )
+        if not ok or "1" not in (qemu or "").split():
+            return
+        now = _installed_by_user(device)
+        if now is None or before is None:
+            return
+        # uiautomator2 installs its own helper the first time it is used.
+        added = {p for p in now - before if not p.startswith("com.github.uiautomator")}
+        if target in now:
+            added.add(target)
+        for package in sorted(added):
+            removed, out = _adb("-s", device, "uninstall", package, timeout=30)
+            if removed and "Success" in (out or ""):
+                logger.info("[Frida] Removed %s from the sandbox", package)
+            else:
+                logger.warning(
+                    "[Frida] Could not remove %s from the sandbox (%s) - reset the "
+                    "emulator before the next analysis", package, (out or "").strip()[:200],
+                )
+    except Exception as exc:                          # noqa: BLE001
+        logger.warning("[Frida] Sandbox cleanup failed: %s", exc)
 
 
 #: Buckets that hold events about the HARNESS, not about the sample. A run

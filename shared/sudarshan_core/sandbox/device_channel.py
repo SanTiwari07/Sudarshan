@@ -53,6 +53,18 @@ from typing import Any, Dict, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
+#: Accessibility classes that accept typed text.
+INPUT_CLASS_PATTERN = r"android\.widget\.(EditText|(Multi)?AutoCompleteTextView)"
+
+#: What is in front right now. Not plain `dumpsys window`: that starts with a
+#: frozen copy of the last app that stopped responding, so after one ANR every
+#: later analysis read the previous sample as the foreground app. `displays`
+#: holds the focus on Android 10+, `windows` before it.
+FOCUS_COMMAND = (
+    "(dumpsys window displays; dumpsys window windows) "
+    "| grep -E 'mCurrentFocus|mFocusedApp'"
+)
+
 #: Opt-out. Set SUDARSHAN_DEVICE_CHANNEL=0 to force every caller back onto the
 #: subprocess ADB path -- useful to isolate whether a regression came from this
 #: layer without rebuilding the image.
@@ -323,6 +335,29 @@ class DeviceChannel:
                 "[DeviceChannel] set_text_node(%s) failed: %s", selector, exc,
             )
             return False
+
+    def set_text_at(self, x: int, y: int, value: str) -> bool:
+        """
+        Set the text of the input drawn at (x, y), without tapping it.
+
+        Most samples give their fields no resource id, and tapping one to focus
+        it raises the soft keyboard, which then hides the fields below and the
+        submit button. Addressing the field by where it is needs neither.
+        """
+        device = self._device()
+        if device is None:
+            return False
+        try:
+            selector = {"classNameMatches": INPUT_CLASS_PATTERN}
+            for i in range(device(**selector).count):
+                node = device(**selector, instance=i)
+                b = node.info["bounds"]
+                if b["left"] <= x <= b["right"] and b["top"] <= y <= b["bottom"]:
+                    node.set_text(value)
+                    return True
+        except Exception as exc:                # noqa: BLE001
+            logger.debug("[DeviceChannel] set_text_at(%s,%s) failed: %s", x, y, exc)
+        return False
 
     def set_text_focused(self, value: str) -> bool:
         """Set the focused field's text. Fallback when no selector is known."""

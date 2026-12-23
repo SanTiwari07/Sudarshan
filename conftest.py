@@ -35,3 +35,14 @@ if not os.getenv("SUDARSHAN_TEST_USE_REAL_KEYS"):
         "GEMINI_API_KEY", "GEMINI_PRIMARY_API_KEY", "GEMINI_FALLBACK_API_KEY", "GOOGLE_API_KEY",
     ):
         os.environ[_key] = ""
+
+# Keep the suite off real devices. With an emulator running, upload tests took
+# the live sandbox path: they installed APKs on it, fought any analysis already
+# in progress, and hung. A private adb server that scans for nothing sees none.
+if not os.getenv("SUDARSHAN_TEST_USE_REAL_DEVICE"):
+    os.environ.update(
+        ANDROID_ADB_SERVER_PORT="5039",
+        ADB_LOCAL_TRANSPORT_MAX_PORT="5553",
+        ADB_USB="0",
+        ADB_MDNS_AUTO_CONNECT="0",
+    )

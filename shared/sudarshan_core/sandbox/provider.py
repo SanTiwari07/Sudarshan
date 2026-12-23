@@ -469,6 +469,51 @@ class SandboxProvider(ABC):
             version=self.config.frida_version,
         )
 
+    def _remote_binary_is_truncated(
+        self, serial: str, remote: str, abi: str = "", abilist: str = ""
+    ) -> bool:
+        """
+        True when the agent on the device is not the size of the host binary.
+
+        Existence is not enough: an interrupted push leaves a file that `ls`
+        finds and the kernel cannot run. Unknown sizes answer False, so a host
+        without the binary keeps using whatever the device already has.
+        """
+        ok, out = self.adb_shell(serial, f"stat -c %s {remote}", timeout=10)
+        size = (out or "").strip()
+        if not ok or not size.isdigit():
+            return False
+        spec = self.resolve_frida_binary(serial, abi=abi, abilist=abilist)
+        if not spec.found or spec.path is None:
+            return False
+        try:
+            expected = os.path.getsize(spec.path)
+        except OSError:
+            return False
+        if int(size) == expected:
+            return False
+        logger.warning(
+            "[%s] %s on %s is %s bytes, expected %d - replacing it",
+            self.name, remote, serial, size, expected,
+        )
+        return True
+
+    def _wait_for_frida_process(
+        self, serial: str, names: List[str], timeout_s: float = 6.0
+    ) -> bool:
+        """Poll for the agent instead of sleeping a fixed worst case."""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            running, _ = self._frida_process_running(serial, names)
+            if running:
+                # A binary that starts and immediately dies was seen once above;
+                # one short re-check separates that from a server that is up.
+                time.sleep(0.3)
+                return self._frida_process_running(serial, names)[0]
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.3)
+
     def push_frida_server(self, serial: str, abi: str = "", abilist: str = "") -> str:
         """
         Push the ABI-matched Frida server to the device.
@@ -499,15 +544,21 @@ class SandboxProvider(ABC):
             remote,
             serial,
         )
+        # Upload beside the target and rename. The server is ~110 MB, so a device
+        # that drops mid-push otherwise leaves a truncated file at the final
+        # path, which later runs would execute (and segfault on) forever.
+        partial = f"{remote}.part"
         ok, out = self.adb(
-            "-s", serial, "push", str(spec.path), remote, timeout=120
+            "-s", serial, "push", str(spec.path), partial, timeout=120
         )
         if not ok and "pushed" not in (out or "").lower():
             raise FridaUnavailable(
                 f"Failed to push Frida binary to {serial}: {out}",
                 details={"serial": serial, "host_binary": str(spec.path)},
             )
-        self.adb_shell(serial, f"chmod 755 {remote}", timeout=10)
+        self.adb_shell(
+            serial, f"mv -f {partial} {remote} && chmod 755 {remote}", timeout=15
+        )
         self.adb_shell(
             serial,
             f"cp {remote} {legacy} && chmod 755 {legacy}",
@@ -680,6 +731,9 @@ class SandboxProvider(ABC):
         for remote in remote_paths:
             ok_ls, ls_out = self.adb_shell(serial, f"ls {remote}", timeout=10)
             if ok_ls and "No such file" not in (ls_out or ""):
+                if self._remote_binary_is_truncated(serial, remote, abi, abilist):
+                    self.adb_shell(serial, f"rm -f {remote}", timeout=10)
+                    continue
                 have_remote = True
                 status.binary_path = remote
                 break
@@ -717,8 +771,7 @@ class SandboxProvider(ABC):
             port = self.config.frida_port
             start_cmd = build_frida_start_command(remote, port, self.config)
             self.adb_shell(serial, start_cmd, timeout=10)
-            time.sleep(3)
-            started_run, out2 = self._frida_process_running(serial, names)
+            started_run = self._wait_for_frida_process(serial, names)
             if started_run:
                 started = True
                 status.running = True
@@ -736,8 +789,7 @@ class SandboxProvider(ABC):
                 f"/data/local/tmp/{bin_name}", port, self.config
             )
             self.adb_shell(serial, legacy_cmd, timeout=10)
-            time.sleep(3)
-            started_run, out3 = self._frida_process_running(serial, [bin_name, "frida-server"])
+            started_run = self._wait_for_frida_process(serial, [bin_name, "frida-server"])
             if started_run:
                 status.running = True
                 status.restarted = True

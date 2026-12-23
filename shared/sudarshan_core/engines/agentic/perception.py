@@ -39,6 +39,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from sudarshan_core.engines.agentic.sanitizer import sanitize, sanitize_block
 from sudarshan_core.sandbox import get_sandbox_provider
+from sudarshan_core.sandbox.device_channel import INPUT_CLASS_PATTERN
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,59 @@ IME_PACKAGE_MARKERS: Tuple[str, ...] = (
     "com.touchtype.swiftkey",
 )
 _IME_PACKAGE_MARKERS = IME_PACKAGE_MARKERS
+
+#: Dump to a file and print it, but only if THIS dump succeeded. The previous
+#: dump is removed first: `uiautomator dump` fails whenever another client holds
+#: the UiAutomation connection, and reading the file anyway returned the screen
+#: of whichever app was analysed before.
+UI_DUMP_COMMAND = (
+    "rm -f /data/local/tmp/ui_dump.xml; "
+    "uiautomator dump /data/local/tmp/ui_dump.xml >/dev/null 2>&1 "
+    "&& cat /data/local/tmp/ui_dump.xml"
+)
+
+
+def strip_system_windows(ui_xml: str) -> str:
+    """
+    Remove the status bar, navigation bar and soft keyboard from a dump.
+
+    A dump holds every window on screen, not only the app's. Left in, the
+    status-bar clock was part of the screen's identity, so a form became a "new
+    screen" each time the minute changed and was filled again from the top; and
+    each key of the keyboard was offered as a button of the app.
+
+    Only bars go: a full-height System UI window is a dialog (screen-capture
+    consent, for one) that the walk has to answer. A dump holding no app window
+    is returned untouched, for `_reclaim_from_keyboard` to deal with.
+    """
+    try:
+        root = ET.fromstring(ui_xml)
+    except ET.ParseError:
+        return ui_xml
+
+    def height(window: ET.Element) -> int:
+        m = re.match(r"\[-?\d+,(-?\d+)\]\[-?\d+,(-?\d+)\]",
+                     window.attrib.get("bounds", "") or "")
+        return int(m.group(2)) - int(m.group(1)) if m else 0
+
+    windows = list(root)
+    screen_height = max((height(w) for w in windows), default=0)
+    chrome = []
+    for window in windows:
+        package = window.attrib.get("package", "")
+        if any(m in package for m in IME_PACKAGE_MARKERS) or (
+            package == "com.android.systemui"
+            and height(window) * 5 < screen_height
+        ):
+            chrome.append(window)
+    if not chrome or len(chrome) == len(windows):
+        return ui_xml
+    for window in chrome:
+        root.remove(window)
+    return (
+        "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>"
+        + ET.tostring(root, encoding="unicode")
+    )
 
 
 # ─── Observation dataclass ────────────────────────────────────────────────────
@@ -669,10 +723,7 @@ class PerceptionPipeline:
 
         regained = await asyncio.to_thread(self._channel.dump_hierarchy)
         if not regained:
-            ok, out = await self._adb(
-                "shell", "uiautomator", "dump", "/data/local/tmp/ui_dump.xml",
-            )
-            ok, out = await self._adb("shell", "cat", "/data/local/tmp/ui_dump.xml")
+            ok, out = await self._adb("shell", UI_DUMP_COMMAND)
             m = re.search(r"(<\?xml.*)", out or "", re.DOTALL) if ok else None
             regained = m.group(1) if m else ""
         if regained and not self._hierarchy_is_the_keyboards(regained):
@@ -748,8 +799,7 @@ class PerceptionPipeline:
             # Channel unavailable, or the agent hiccuped on this one dump. The
             # subprocess path is slower but always present.
             try:
-                await self._adb("shell", "uiautomator", "dump", "/data/local/tmp/ui_dump.xml")
-                ok, output = await self._adb("shell", "cat", "/data/local/tmp/ui_dump.xml")
+                ok, output = await self._adb("shell", UI_DUMP_COMMAND)
                 if ok:
                     m = re.search(r"(<\?xml.*)", output, re.DOTALL)
                     xml = m.group(1) if m else None
@@ -770,8 +820,7 @@ class PerceptionPipeline:
             xml = await asyncio.to_thread(self._channel.dump_hierarchy)
             if not xml:
                 try:
-                    await self._adb("shell", "uiautomator", "dump", "/data/local/tmp/ui_dump.xml")
-                    ok, output = await self._adb("shell", "cat", "/data/local/tmp/ui_dump.xml")
+                    ok, output = await self._adb("shell", UI_DUMP_COMMAND)
                     if ok:
                         m = re.search(r"(<\?xml.*)", output, re.DOTALL)
                         xml = m.group(1) if m else None
@@ -779,7 +828,7 @@ class PerceptionPipeline:
                     pass
 
         if xml:
-            return await self._reclaim_from_keyboard(xml)
+            return strip_system_windows(await self._reclaim_from_keyboard(xml))
         return None
 
     def _parse_ui_nodes(self, xml_content: str) -> List[UINode]:
@@ -836,7 +885,13 @@ class PerceptionPipeline:
         # The caption of an input is a separate node rendered just above it, so
         # the last text we walked past in document order is that caption. Held
         # here and consumed by _emit() for input nodes only.
-        pending_label = {"text": ""}
+        pending_label: Dict[str, Any] = {"text": "", "region": None}
+
+        def _scroll_region(elem: ET.Element) -> Optional[ET.Element]:
+            cur = parent_map.get(elem)
+            while cur is not None and cur.attrib.get("scrollable") != "true":
+                cur = parent_map.get(cur)
+            return cur
 
         def _emit(
             elem: ET.Element,
@@ -859,7 +914,9 @@ class PerceptionPipeline:
             enabled = elem.attrib.get("enabled", "true") != "false"
             is_checkable = elem.attrib.get("checkable") == "true"
             is_scrollable = elem.attrib.get("scrollable") == "true"
-            is_input = elem.attrib.get("class", "") == "android.widget.EditText"
+            is_input = bool(
+                re.fullmatch(INPUT_CLASS_PATTERN, elem.attrib.get("class", ""))
+            )
             is_password = elem.attrib.get("password") == "true"
             # Optional attributes: absent from a standard uiautomator dump,
             # present on some vendor builds. Read defensively - a missing
@@ -892,7 +949,17 @@ class PerceptionPipeline:
             # the same precedence `_Widget.input_caption` already applies in
             # ui_observation.py. Fields with no hint are unaffected: `hint` is
             # "" there and the walk still supplies the caption.
-            field_label = (hint or pending_label["text"]) if is_input else ""
+            #
+            # A caption scrolls with its field. Text from outside the field's
+            # scrolling region is the toolbar title showing above a form whose
+            # own caption has scrolled away, and claiming it mislabelled the top
+            # field on every screenful after the first.
+            field_label = ""
+            if is_input:
+                field_label = hint or (
+                    pending_label["text"]
+                    if pending_label["region"] is _scroll_region(elem) else ""
+                )
             input_type = elem.attrib.get("inputType", "") or elem.attrib.get(
                 "input-type", ""
             )
@@ -963,7 +1030,9 @@ class PerceptionPipeline:
             is_clickable = elem.attrib.get("clickable") == "true"
             is_checkable = elem.attrib.get("checkable") == "true"
             is_scrollable = elem.attrib.get("scrollable") == "true"
-            is_input = elem.attrib.get("class", "") == "android.widget.EditText"
+            is_input = bool(
+                re.fullmatch(INPUT_CLASS_PATTERN, elem.attrib.get("class", ""))
+            )
             bounds_str = elem.attrib.get("bounds", "")
             if not bounds_str:
                 continue
@@ -983,6 +1052,7 @@ class PerceptionPipeline:
                 and _looks_like_field_caption(own_text)
             ):
                 pending_label["text"] = own_text
+                pending_label["region"] = _scroll_region(elem)
 
             if is_clickable or is_checkable or is_scrollable or is_input:
                 _emit(

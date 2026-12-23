@@ -63,6 +63,8 @@ _DEFAULT_LENGTHS: Dict[FieldType, Tuple[Optional[int], Optional[int]]] = {
     FieldType.PHONE:             (10, 10),
     FieldType.MOBILE:            (10, 10),
     FieldType.POSTAL_CODE:       (6, 6),
+    FieldType.PIN_CODE:          (6, 6),
+    FieldType.AADHAAR:           (12, 12),
     FieldType.ACCOUNT_NUMBER:    (12, 12),
     FieldType.BENEFICIARY_ACCOUNT: (12, 12),
     FieldType.CUSTOMER_NUMBER:   (10, 10),
@@ -261,6 +263,9 @@ def _profile_value(
     """
     p = profile
     ft = constraints.field_type
+    # "12 MG Road, Pune" -> "12", "MG Road": the parts of an address have to
+    # agree with the whole when a form asks for both.
+    house, _, street = p.address.split(",")[0].partition(" ")
 
     candidate: Optional[str] = {
         FieldType.FULL_NAME:     p.full_name,
@@ -268,6 +273,13 @@ def _profile_value(
         FieldType.LAST_NAME:     p.last_name,
         FieldType.MOTHER_NAME:   p.mother_name,
         FieldType.FATHER_NAME:   p.father_name,
+        FieldType.GUARDIAN_NAME: p.father_name,
+        FieldType.NOMINEE_NAME:  p.mother_name,
+        FieldType.SPOUSE_NAME:   f"Kiran {p.last_name}",
+        FieldType.MOTHER_MAIDEN_NAME: f"{p.mother_name.split(' ')[0]} Joshi",
+        FieldType.PROFILE_NAME:  p.full_name,
+        FieldType.ACCOUNT_HOLDER_NAME: p.full_name,
+        FieldType.CARD_HOLDER_NAME:    p.full_name,
         FieldType.EMAIL:         p.email,
         FieldType.PHONE:         p.phone,
         FieldType.MOBILE:        p.phone,
@@ -282,7 +294,15 @@ def _profile_value(
         FieldType.ADDRESS:       p.address,
         FieldType.CITY:          p.city,
         FieldType.STATE:         p.state,
+        FieldType.DISTRICT:      p.city,
+        FieldType.HOUSE_NUMBER:  house,
+        FieldType.FLAT_NUMBER:   house,
+        FieldType.STREET:        street,
+        FieldType.ADDRESS_LINE_1: p.address,
+        FieldType.ADDRESS_LINE_2: p.city,
         FieldType.POSTAL_CODE:   p.pincode,
+        FieldType.PIN_CODE:      p.pincode,
+        FieldType.ZIP_CODE:      p.pincode,
         FieldType.DATE_OF_BIRTH: p.date_of_birth,
     }.get(ft)
 

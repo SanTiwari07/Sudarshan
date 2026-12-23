@@ -299,6 +299,8 @@ class ActionItem:
     detection_source: str = "uiautomator"
     confidence: float = 0.99
     bounds: str = ""
+    #: On/off state of a checkbox as last observed; None when not reported.
+    checked: Optional[bool] = None
     selected: bool = False
     dispatched: bool = False
     executed: bool = False
@@ -1688,6 +1690,9 @@ class ExplorationGraph:
         # unlabelled field on a login form is the identifier; see
         # credentials.resolve_field_kind.
         input_index = 0
+        from sudarshan_core.engines.agentic.credentials import all_secret_values
+
+        issued_values = all_secret_values()
 
         for idx, n in enumerate(ui_nodes):
             node_id = getattr(n, "node_id", f"n{idx}")
@@ -1866,6 +1871,10 @@ class ExplorationGraph:
                     detection_source=detection_source,
                     confidence=confidence,
                     bounds=bounds,
+                    # Scrolling a long form makes a new screen that repeats some
+                    # of its fields. One already holding a value this run typed
+                    # is done; refilling it cost more than the fields still left.
+                    explored=bool(text) and text in issued_values,
                 ))
             elif is_checkable:
                 items.append(ActionItem(
@@ -1878,6 +1887,7 @@ class ExplorationGraph:
                     center_x=cx,
                     center_y=cy,
                     is_checkable=True,
+                    checked=getattr(n, "checked", None),
                     is_clickable=is_clickable,
                     semantic_role=semantic_role,
                     detection_source=detection_source,
@@ -2147,6 +2157,7 @@ class ExplorationGraph:
                 known.center_x = item.center_x
                 known.center_y = item.center_y
                 known.bounds = item.bounds
+                known.checked = item.checked
             return state
 
         state_id = self._next_state_id()
@@ -2832,7 +2843,8 @@ class ExplorationGraph:
         all_inputs = [a for a in ranked if a.action_type == "input"]
         unfilled = [a for a in all_inputs if not a.resolved]
         filled = [a for a in all_inputs if a.resolved]
-        unfilled.sort(key=lambda a: getattr(a, "fill_attempts", 0))
+        # Then top to bottom, as a person fills a form.
+        unfilled.sort(key=lambda a: (a.fill_attempts, a.center_y, a.center_x))
         pending_inputs = unfilled + filled
         # The hold is gated on `unfilled`, NOT on `pending_inputs`.
         #
@@ -2853,6 +2865,7 @@ class ExplorationGraph:
         # state whose inputs were unexplored again, so the walk re-filled the
         # same four boxes until the budget ran out. The form was completed
         # repeatedly and submitted never.
+        ready_to_commit = False
         if unfilled:
             held = [a for a in ranked if _is_form_commit_action(a)]
             rest = [
@@ -2895,7 +2908,19 @@ class ExplorationGraph:
                         if a.action_type == "input"),
                     [a.label for a in commits],
                 )
-                ranked = commits + [a for a in ranked if a not in commits]
+                # "I agree to the terms" is part of the form: pressed first, the
+                # button is refused and the walk has no second reason to try it.
+                consents = [
+                    a for a in ranked
+                    if a.action_type == "check" and a.checked is False
+                    and not a.resolved and a not in commits
+                ]
+                leading = consents + commits
+                ready_to_commit = True
+                ranked = leading + [a for a in ranked if a not in leading]
+            else:
+                # The rest of the form, button included, is below the fold.
+                ranked.sort(key=lambda a: a.action_type != "scroll")
 
         # ── Fair scheduling: clicks must not starve scroll ────────────────────
         # rank_actions puts clicks above scroll and the loop below returns the
@@ -2908,7 +2933,13 @@ class ExplorationGraph:
         # first contact, which keeps the natural
         # click -> click -> scroll -> new content -> click order.
         visits = state.visit_count
-        if visits > _SCROLL_FAIRNESS_VISITS and not pending_inputs:
+        # A finished form is the exception: filling it took the visits, and
+        # scrolling away from its button is how it was never submitted.
+        if (
+            visits > _SCROLL_FAIRNESS_VISITS
+            and not pending_inputs
+            and not ready_to_commit
+        ):
             pending_scrolls = [
                 a for a in ranked
                 if a.action_type == "scroll"
@@ -2930,12 +2961,19 @@ class ExplorationGraph:
         # sticky screen cannot absorb the budget. The remaining actions are left
         # unresolved on purpose - they stay available if the walk returns with a
         # different approach, and the run does NOT terminate (invariant 1).
-        if visits > ExplorationBudget.MAX_REPEATED_STATE_VISITS:
+        #
+        # Filling a field is two visits (one to type, one to check) and is
+        # progress, so filled fields raise the limit. Without that a form of more than five fields was abandoned
+        # half-filled, and no KYC form could ever be submitted.
+        visit_limit = ExplorationBudget.MAX_REPEATED_STATE_VISITS + sum(
+            2 for a in state.actionable_elements
+            if a.action_type == "input" and a.resolved
+        )
+        if visits > visit_limit:
             logger.info(
                 "[Explorer] MAX_REPEATED_STATE_VISITS state=%s visits=%d/%d - "
                 "diverting (%d action(s) left pending)",
-                sid, visits, ExplorationBudget.MAX_REPEATED_STATE_VISITS,
-                len(unexplored),
+                sid, visits, visit_limit, len(unexplored),
             )
             # Only a real parent counts as a diversion. _navigate_toward() is
             # deliberately NOT used here: it presses back, and this state still
@@ -2957,7 +2995,9 @@ class ExplorationGraph:
 
         rejected = [
             a for a in ranked
-            if is_victim_rejected(a.victim_score) and a.action_type != "scroll"
+            # A field is never a refusal: "Flat / House No" is not a "No".
+            if is_victim_rejected(a.victim_score)
+            and a.action_type not in ("scroll", "input")
         ]
         if rejected:
             remaining = [a for a in ranked if a not in rejected]

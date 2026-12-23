@@ -38,6 +38,7 @@ from typing import Any, Dict, Optional, Tuple
 from sudarshan_core.engines.agentic.device_properties import get_screen_size
 from sudarshan_core.engines.agentic.tool_registry import get_tool
 from sudarshan_core.sandbox import get_sandbox_provider
+from sudarshan_core.sandbox.device_channel import FOCUS_COMMAND
 
 logger = logging.getLogger(__name__)
 
@@ -120,9 +121,10 @@ DISMISS_KEYBOARD_AFTER_TYPING: bool = os.getenv(
     "SUDARSHAN_DISMISS_KEYBOARD", "1"
 ).lower() in ("1", "true", "yes")
 
-#: Probes the IME state. `mInputShown` is the field on every API level the
-#: corpus runs on; `mIsInputViewShown` is its name on some vendor builds, so
-#: both are read and either one answers.
+#: Probes the IME state. `mInputShown` is whether the keyboard is on screen and
+#: decides whenever it is present. `mIsInputViewShown` is the keyboard service's
+#: own flag: it stays true after the keyboard is gone, so it is read only on
+#: vendor builds that report nothing else.
 _KEYBOARD_PROBE = "dumpsys input_method | grep -E 'mInputShown|mIsInputViewShown'"
 
 #: IME action keys. "next" is a TAB rather than an ENTER on purpose: on a
@@ -575,7 +577,7 @@ class ToolExecutor:
         which the caller treats as 'cannot tell' rather than 'settled'.
         """
         ok, out = await self._adb(
-            "shell", "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'"
+            "shell", FOCUS_COMMAND
         )
         if not ok or not out:
             return None
@@ -657,13 +659,20 @@ class ToolExecutor:
     # ── Tool Implementations ───────────────────────────────────────────────────
 
     async def _get_ui_xml(self) -> str:
-        """Helper to reliably fetch UI dump XML from device via tmp file."""
-        await self._adb("shell", "uiautomator", "dump", "/data/local/tmp/ui_dump.xml")
-        ok, xml = await self._adb("shell", "cat", "/data/local/tmp/ui_dump.xml")
+        """The hierarchy on screen now, or "" - never an earlier one."""
+        from sudarshan_core.engines.agentic.perception import (
+            UI_DUMP_COMMAND, strip_system_windows,
+        )
+
+        if self._channel.available:
+            xml = await asyncio.to_thread(self._channel.dump_hierarchy)
+            if xml:
+                return strip_system_windows(xml)
+        ok, xml = await self._adb("shell", UI_DUMP_COMMAND)
         if ok and xml:
             m = re.search(r'(<\?xml.*)', xml, re.DOTALL)
             if m:
-                return m.group(1)
+                return strip_system_windows(m.group(1))
         return ""
 
     async def _tool_click_text(self, action: Dict) -> ToolResult:
@@ -803,10 +812,11 @@ class ToolExecutor:
         if not ok or not out:
             return None
         text = out.lower()
-        if "mInputShown=true".lower() in text or "misinputviewshown=true" in text:
-            return True
-        if "minputshown=false" in text or "misinputviewshown=false" in text:
-            return False
+        for flag in ("minputshown", "misinputviewshown"):
+            if f"{flag}=true" in text:
+                return True
+            if f"{flag}=false" in text:
+                return False
         return None
 
     async def hide_keyboard(self) -> ToolResult:
@@ -918,6 +928,13 @@ class ToolExecutor:
         # proper value for it instead of falling back to the legacy "test".
         if not field_type or field_type == "UNKNOWN":
             coerced = coerce_field_type(field_hint.replace(' ', '_'))
+            if coerced.value == "UNKNOWN":
+                # A planner names the field by its caption ("PAN Number"),
+                # which is not a type but does say which one it is.
+                from sudarshan_core.engines.agentic.field_classifier import (
+                    classify_field,
+                )
+                coerced = classify_field(hint=field_hint, index=1).field_type
             if coerced.value != "UNKNOWN":
                 field_type = coerced.value
 
@@ -976,6 +993,10 @@ class ToolExecutor:
                 wrote = await asyncio.to_thread(
                     self._channel.set_text_node, actual_value,
                     resourceId=resource_id,
+                )
+            if not wrote:
+                wrote = await asyncio.to_thread(
+                    self._channel.set_text_at, x, y, actual_value
                 )
             if not wrote and await asyncio.to_thread(self._channel.click_xy, x, y):
                 await asyncio.sleep(_paced(0.3))

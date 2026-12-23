@@ -59,10 +59,15 @@ class FieldType(str, Enum):
     FATHER_NAME = "FATHER_NAME"
     GUARDIAN_NAME = "GUARDIAN_NAME"
     SPOUSE_NAME = "SPOUSE_NAME"
+    NOMINEE_NAME = "NOMINEE_NAME"
     
     # Demographics
     DATE_OF_BIRTH = "DATE_OF_BIRTH"
     AGE = "AGE"
+    GENDER = "GENDER"
+    OCCUPATION = "OCCUPATION"
+    RELATIONSHIP = "RELATIONSHIP"
+    INCOME = "INCOME"
     DATE = "DATE"
     TIME = "TIME"
     
@@ -90,12 +95,15 @@ class FieldType(str, Enum):
     PASSPORT = "PASSPORT"
     VOTER_ID = "VOTER_ID"
     DRIVING_LICENSE = "DRIVING_LICENSE"
+    VEHICLE_NUMBER = "VEHICLE_NUMBER"
     
     # Instruments
     BANK_NAME = "BANK_NAME"
     ACCOUNT_NUMBER = "ACCOUNT_NUMBER"
     ACCOUNT_HOLDER_NAME = "ACCOUNT_HOLDER_NAME"
     BRANCH_CODE = "BRANCH_CODE"
+    BRANCH_NAME = "BRANCH_NAME"
+    CREDIT_LIMIT = "CREDIT_LIMIT"
     CARD_NUMBER = "CARD_NUMBER"
     CARD_HOLDER_NAME = "CARD_HOLDER_NAME"
     CARD_EXPIRY = "CARD_EXPIRY"
@@ -186,8 +194,13 @@ _LEGACY_KIND: Dict[FieldType, str] = {
     FieldType.FATHER_NAME: "name",
     FieldType.GUARDIAN_NAME: "name",
     FieldType.SPOUSE_NAME: "name",
+    FieldType.NOMINEE_NAME: "name",
     FieldType.DATE_OF_BIRTH: "text",
     FieldType.AGE: "text",
+    FieldType.GENDER: "text",
+    FieldType.OCCUPATION: "text",
+    FieldType.RELATIONSHIP: "text",
+    FieldType.INCOME: "amount",
     FieldType.DATE: "text",
     FieldType.TIME: "text",
     FieldType.ADDRESS: "address",
@@ -211,10 +224,13 @@ _LEGACY_KIND: Dict[FieldType, str] = {
     FieldType.PASSPORT: "text",
     FieldType.VOTER_ID: "text",
     FieldType.DRIVING_LICENSE: "text",
+    FieldType.VEHICLE_NUMBER: "text",
     FieldType.BANK_NAME: "text",
     FieldType.ACCOUNT_NUMBER: "account",
     FieldType.ACCOUNT_HOLDER_NAME: "name",
     FieldType.BRANCH_CODE: "text",
+    FieldType.BRANCH_NAME: "text",
+    FieldType.CREDIT_LIMIT: "amount",
     FieldType.CARD_NUMBER: "account",
     FieldType.CARD_HOLDER_NAME: "name",
     FieldType.CARD_EXPIRY: "account",
@@ -298,6 +314,10 @@ NUMERIC_FIELD_TYPES: FrozenSet[FieldType] = frozenset({
     FieldType.ZIP_CODE,
     FieldType.CUSTOMER_NUMBER,
     FieldType.AMOUNT,
+    FieldType.INCOME,
+    FieldType.CREDIT_LIMIT,
+    FieldType.AGE,
+    FieldType.AADHAAR,
     FieldType.QUANTITY,
     FieldType.PORT,
 })

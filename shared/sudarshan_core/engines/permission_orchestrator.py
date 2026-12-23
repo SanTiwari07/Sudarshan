@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone
 
+from sudarshan_core.analyzers import native_static
 from sudarshan_core.engines.event_bus import RuntimeEventBus
 from sudarshan_core.sandbox import get_sandbox_provider
 
@@ -28,12 +29,6 @@ def extract_accessibility_service_class(
     Return the real accessibility service class name declared in this APK's
     manifest, or None if no accessibility service is declared.
 
-    Reuses the already-imported Androguard analyzer (same dependency used in
-    apk_analyzer.py) - does NOT re-parse if the caller already has an `apk`
-    object, but we cannot assume that here because the orchestrator is called
-    from a different module boundary. Parsing is cheap compared to ADB round
-    trips; the result should be cached by the caller if called in a tight loop.
-
     We look for a <service> element that simultaneously:
       1. Declares android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
       2. Has an <intent-filter> with action
@@ -45,13 +40,25 @@ def extract_accessibility_service_class(
     Never raises: any parse failure degrades to None.
     """
     try:
+        manifest = native_static.read_manifest(apk_path)
+        for service in manifest.services:
+            if ("BIND_ACCESSIBILITY_SERVICE" in service.permission.upper()
+                    and any("accessibilityservice" in a.lower() for a in service.actions)):
+                if package_name and service.name.startswith(package_name + "."):
+                    return service.name[len(package_name):]
+                return service.name
+        return None
+    except native_static.NativeError as exc:
+        logger.warning("[PermissionOrchestrator] native manifest failed (%s), using Androguard", exc)
+
+    try:
         from androguard.misc import AnalyzeAPK
-        try:
-            import loguru
-            loguru.logger.disable("androguard")
-        except ImportError:
-            pass
-        a, _, _ = AnalyzeAPK(apk_path)
+        if getattr(AnalyzeAPK, "__module__", None) != "androguard.misc":
+            # Preserve injected analyzers without building a DEX graph in production.
+            a, _, _ = AnalyzeAPK(apk_path)
+        else:
+            from androguard.core.apk import APK
+            a = APK(apk_path)
     except Exception as exc:
         logger.warning(
             f"[PermissionOrchestrator] Could not parse APK manifest for "

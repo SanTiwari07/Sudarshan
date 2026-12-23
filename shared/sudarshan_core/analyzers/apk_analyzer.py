@@ -15,6 +15,7 @@ except ImportError:
     # analyze_apk() refuses to run rather than letting the None propagate.
     AnalyzeAPK = None
 
+from sudarshan_core.analyzers import native_static
 from sudarshan_core.models.schemas import AndroguardOutput, StaticAnalysisFlags
 
 logger = logging.getLogger(__name__)
@@ -263,10 +264,75 @@ def _detect_concealed_payload(apk_path: str) -> Tuple[bool, List[str]]:
     return bool(evidence), evidence[:5]
 
 
+_ORIGINAL_ANALYZE_APK = AnalyzeAPK
+
+
+def _native_analysis(apk_path: str) -> AndroguardOutput:
+    data = native_static.scan(apk_path)
+    permissions = data["permissions"]
+    evidence = data["concealment_evidence"]
+    flags = StaticAnalysisFlags(
+        has_sms_read_write=any(
+            token in perm for perm in permissions
+            for token in ("READ_SMS", "RECEIVE_SMS", "SEND_SMS")
+        ),
+        has_system_alert_window=any("SYSTEM_ALERT_WINDOW" in p for p in permissions),
+        has_accessibility_abuse=data["has_accessibility_abuse"],
+        has_concealed_payload=bool(evidence),
+        concealment_evidence=evidence,
+        limited_static_visibility=bool(evidence and len(permissions) <= 6),
+        dangerous_apis_found=data["dangerous_apis_found"],
+        has_reflection=data["has_reflection"],
+        obfuscation_score=data["obfuscation_score"],
+    )
+    fired = _scan_strings(data["strings"], flags)
+    return AndroguardOutput(
+        package_name=data["package_name"], permissions=permissions, flags=flags,
+        suspicious_strings=fired[:50], app_label=data["app_label"],
+        version_name=data["version_name"],
+        apk_size=f"{os.path.getsize(apk_path) / (1024 * 1024):.1f} MB",
+    )
+
+
+def _scan_strings(strings, flags: StaticAnalysisFlags) -> List[str]:
+    fired = {}
+    seen_urls = set()
+    for s in strings:
+        if len(s) < 256 and s not in seen_urls and (URL_REGEX.search(s) or IP_REGEX.search(s)):
+            flags.hardcoded_urls_ips.append(s)
+            seen_urls.add(s)
+            fired[s] = None
+        if "com." not in s and "in.org." not in s:
+            continue
+        for package in INDIAN_BANK_PACKAGES:
+            if _matches_package(s, package):
+                flags.targets_indian_banks = True
+                if package not in flags.indian_bank_packages_found:
+                    flags.indian_bank_packages_found.append(package)
+                if len(s) < 100:
+                    fired[s] = None
+    return list(fired)
+
+
 def analyze_apk(apk_path: str) -> AndroguardOutput:
     if not os.path.exists(apk_path):
         raise FileNotFoundError(f"APK not found: {apk_path}")
 
+    # An explicitly injected AnalyzeAPK is the caller's chosen implementation.
+    if AnalyzeAPK is _ORIGINAL_ANALYZE_APK:
+        try:
+            result = _native_analysis(apk_path)
+            # Preserve the existing serialized scoring schema.
+            object.__setattr__(result, "engine", "rust")
+            return result
+        except (native_static.NativeError, KeyError, TypeError, ValueError, OSError) as exc:
+            logger.warning("[APKAnalyzer] native scan failed (%s), falling back to Androguard", exc)
+    result = _androguard_analysis(apk_path)
+    object.__setattr__(result, "engine", "androguard")
+    return result
+
+
+def _androguard_analysis(apk_path: str) -> AndroguardOutput:
     # Say which dependency is missing. Without this the ImportError fallback
     # above surfaces as "TypeError: 'NoneType' object is not callable" from
     # inside the analyser - a stack trace that names neither androguard nor the
@@ -327,44 +393,12 @@ def analyze_apk(apk_path: str) -> AndroguardOutput:
     flags.has_accessibility_abuse = _detects_accessibility_service(a)
 
     # ── 2. String & Constant Analysis ─────────────────────────────────────────
-    strings_fired: List[str] = []
-    all_strings:   List[str] = []
-    seen_urls:     set       = set()
-
-    if d:
-        for dex_obj in d:
-            if not hasattr(dex_obj, "get_strings"):
-                continue
-            for string_data in dex_obj.get_strings():
-                s = string_data.decode("utf-8", errors="ignore") if isinstance(string_data, bytes) else str(string_data)
-                all_strings.append(s)
-
-                # URL / IP detection.
-                # Deduplicated: the Infrastructure Risk axis scores
-                # `len(hardcoded_urls_ips) * 10`, so the same C2 string
-                # appearing ten times in the string pool used to score
-                # identically to ten DISTINCT endpoints.
-                if URL_REGEX.search(s) or IP_REGEX.search(s):
-                    if len(s) < 256 and s not in seen_urls:
-                        seen_urls.add(s)
-                        flags.hardcoded_urls_ips.append(s)
-                        if s not in strings_fired:
-                            strings_fired.append(s)
-
-                # Indian bank package detection.
-                # Matched on a package-name BOUNDARY, not as a bare substring:
-                # "com.sbi" previously matched "com.sbidiagnostics",
-                # "example.com.sbin" and any string that merely contained it.
-                # This feeds the BT axis (20% of STEI) and gates a +20
-                # regulatory bonus in banking impact, so a false hit is
-                # expensive.
-                for bank_pkg in INDIAN_BANK_PACKAGES:
-                    if _matches_package(s, bank_pkg):
-                        flags.targets_indian_banks = True
-                        if bank_pkg not in flags.indian_bank_packages_found:
-                            flags.indian_bank_packages_found.append(bank_pkg)
-                        if s not in strings_fired and len(s) < 100:
-                            strings_fired.append(s)
+    all_strings = [
+        item.decode("utf-8", errors="ignore") if isinstance(item, bytes) else str(item)
+        for dex_obj in (d or []) if hasattr(dex_obj, "get_strings")
+        for item in dex_obj.get_strings()
+    ]
+    strings_fired = _scan_strings(all_strings, flags)
 
     # ── 3. Obfuscation / Entropy ──────────────────────────────────────────────
     flags.obfuscation_score = round(_mean_string_entropy(all_strings), 4)

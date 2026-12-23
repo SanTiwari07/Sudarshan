@@ -21,6 +21,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from sudarshan_core.analyzers import native_static
+
 logger = logging.getLogger(__name__)
 
 
@@ -283,6 +285,23 @@ def _authoritative_manifest_components(apk_path: str) -> Dict[str, Any]:
 
     Returns {} when nothing could be parsed, so callers keep their fallbacks.
     """
+    try:
+        manifest = native_static.read_manifest(apk_path)
+        return {key: value for key, value in {
+            "package_name": manifest.package_name,
+            "main_activity": manifest.main_activity,
+            "activities": manifest.activities,
+            "services": [svc.name for svc in manifest.services],
+            "receivers": manifest.receivers,
+            "accessibility_services": [
+                svc.name for svc in manifest.services
+                if "BIND_ACCESSIBILITY_SERVICE" in svc.permission
+                or any("accessibilityservice" in action.lower() for action in svc.actions)
+            ],
+        }.items() if value}
+    except native_static.NativeError as exc:
+        logger.warning("[APKRepair] native manifest failed (%s), using aapt/Androguard", exc)
+
     out: Dict[str, Any] = {}
 
     # ── aapt: authoritative for the LAUNCHER activity ────────────────────────

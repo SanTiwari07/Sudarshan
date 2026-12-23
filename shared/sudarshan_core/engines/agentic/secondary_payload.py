@@ -37,6 +37,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set
 
+from sudarshan_core.analyzers import native_static
+
 logger = logging.getLogger(__name__)
 
 #: Refuse to preserve anything larger than this. A malicious sample can point
@@ -430,6 +432,13 @@ class SecondaryPayloadTracker:
         """
         if not payload.local_path:
             return payload
+        try:
+            manifest = native_static.read_manifest(payload.local_path)
+            payload.package_name = manifest.package_name
+            payload.version_name = manifest.version_name or ""
+            return payload
+        except native_static.NativeError as exc:
+            logger.warning("[SecondaryPayload] native manifest failed (%s), using Androguard", exc)
         try:
             from androguard.core.apk import APK  # type: ignore
 

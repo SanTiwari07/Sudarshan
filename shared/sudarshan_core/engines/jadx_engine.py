@@ -1,31 +1,4 @@
-"""
-SUDARSHAN - JADX Static Analysis Engine
-=========================================
-Wraps the JADX CLI to decompile DEX bytecode to Java source code, enabling
-deeper static code analysis beyond what Androguard's bytecode scanning provides.
-
-JADX integration goals:
-  - Decompile .dex bytecode to readable Java source
-  - Extract string literals that survive obfuscation (using --show-bad-code)
-  - Detect fraud-relevant class names and method signatures in decompiled source
-  - Identify dynamic code loading patterns in source context
-
-JADX is NOT required; if not found in PATH the engine degrades gracefully.
-
-Environment variable:
-  JADX_PATH   Override path to jadx binary (default: "jadx")
-
-Usage::
-
-    from sudarshan_core.engines.jadx_engine import JadxEngine
-
-    engine = JadxEngine()
-    result = engine.analyze(apk_path)
-    # result.fraud_class_hits - list of decompiled class names matching fraud patterns
-    # result.suspicious_strings - string literals from decompiled source
-    # result.dynamic_load_hits - class / method names indicating dynamic loading
-"""
-
+"""Class-level DEX fraud analysis. Set SUDARSHAN_ENABLE_JADX=true for Java source analysis."""
 from __future__ import annotations
 
 import logging
@@ -37,6 +10,8 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
+
+from sudarshan_core.analyzers import native_static
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +27,7 @@ _FRAUD_PATTERNS = [
     ("OVERLAY_WINDOW",         re.compile(r"WindowManager\.LayoutParams\.TYPE_APPLICATION_OVERLAY", re.IGNORECASE)),
     ("DYNAMIC_CLASS_LOAD",     re.compile(r"(DexClassLoader|InMemoryDexClassLoader)\s*\(", re.IGNORECASE)),
     ("REFLECTION_INVOKE",      re.compile(r"getDeclaredMethod.*invoke|Class\.forName", re.IGNORECASE)),
-    ("BANKING_KEYWORD",        re.compile(r"(sbi|hdfc|icici|axis|kotak|phonepe|paytm|bhim|googlepay)", re.IGNORECASE)),
+    ("BANKING_KEYWORD",        re.compile(r"\b(sbi|hdfc|icici|axis|kotak|phonepe|paytm|bhim|googlepay)\b", re.IGNORECASE)),
     ("OTP_HARVEST",            re.compile(r"(getMessageBody|SmsMessage\.createFromPdu)", re.IGNORECASE)),
     ("OVERLAY_DRAW",           re.compile(r"WindowManager\.addView|canDrawOverlays", re.IGNORECASE)),
     ("C2_SOCKET",              re.compile(r"new\s+Socket\s*\(|SSLSocketFactory", re.IGNORECASE)),
@@ -75,9 +50,65 @@ class JadxResult:
     error: Optional[str] = None
 
 
+def _java_enabled() -> bool:
+    return os.getenv("SUDARSHAN_ENABLE_JADX", "").strip().lower() == "true"
+
+
+#: Things ordinary library code does. Reported for the app's own classes only:
+#: AndroidX alone filled the 50-entry list and pushed the sample off it. The
+#: other labels are reported wherever they appear, because a sample can name
+#: its classes anything it likes.
+_COMMON_LABELS = frozenset({"REFLECTION_INVOKE", "BANKING_KEYWORD", "OVERLAY_DRAW", "C2_SOCKET"})
+_LIBRARY_PACKAGES = (
+    "androidx.", "android.support.", "kotlin.", "kotlinx.", "com.google.android.",
+    "com.google.common.", "com.google.gson.", "okhttp3.", "okio.", "retrofit2.",
+)
+
+
+def _class_findings(classes: list[dict]) -> JadxResult:
+    result = JadxResult(available=True, jadx_version="sudarshan-static",
+                        decompiled_class_count=len(classes))
+    urls = {}
+    for fact in classes:
+        name = fact["name"]
+        parent = fact["superclass"].rsplit(".", 1)[-1]
+        calls = {".".join(m.rsplit(".", 2)[-2:])
+                 for m in fact["calls"] if "." in m}
+        indicators = {
+            "ACCESSIBILITY_SERVICE": parent == "AccessibilityService",
+            "DEVICE_ADMIN": parent == "DeviceAdminReceiver",
+            "SMS_RECEIVER": calls & {"SmsManager.sendTextMessage", "SmsManager.sendMultipartTextMessage"},
+            "OVERLAY_WINDOW": fact["overlay_type"] and "WindowManager$LayoutParams.<init>" in calls,
+            "DYNAMIC_CLASS_LOAD": calls & {"DexClassLoader.<init>", "InMemoryDexClassLoader.<init>"},
+            "REFLECTION_INVOKE": "Class.forName" in calls or
+                {"Class.getDeclaredMethod", "Method.invoke"} <= calls,
+            "BANKING_KEYWORD": fact["banking_keyword"],
+            "OTP_HARVEST": calls & {"SmsMessage.getMessageBody", "SmsMessage.createFromPdu"},
+            "OVERLAY_DRAW": calls & {"WindowManager.addView", "Settings.canDrawOverlays"},
+            "C2_SOCKET": "Socket.<init>" in calls or any(x.startswith("SSLSocketFactory.") for x in calls),
+        }
+        for label, matched in indicators.items():
+            if matched and not (
+                label in _COMMON_LABELS and name.startswith(_LIBRARY_PACKAGES)
+            ):
+                target = (result.dynamic_load_hits if label == "DYNAMIC_CLASS_LOAD"
+                          else result.fraud_class_hits)
+                target.append(f"{label}:{name}")
+        for s in fact["strings"]:
+            if re.fullmatch(r'https?://[^"]{8,200}', s):
+                urls[s] = None
+    result.fraud_class_hits = sorted(
+        dict.fromkeys(result.fraud_class_hits),
+        key=lambda hit: hit.split(":")[0] in _COMMON_LABELS,
+    )[:50]
+    result.dynamic_load_hits = list(dict.fromkeys(result.dynamic_load_hits))[:20]
+    result.suspicious_strings = list(urls)[:30]
+    return result
+
+
 class JadxEngine:
     """
-    Wraps the JADX CLI for APK decompilation and source-level fraud pattern scanning.
+    Analyze native class facts or explicitly requested JADX source.
     """
 
     def __init__(self, jadx_path: str = JADX_PATH) -> None:
@@ -85,7 +116,11 @@ class JadxEngine:
         self._available: Optional[bool] = None
 
     def is_available(self) -> bool:
-        """Check whether jadx is installed and executable."""
+        if self.jadx_path != JADX_PATH:
+            return self._java_available()
+        return self._java_available() if _java_enabled() else bool(native_static.find_binary())
+
+    def _java_available(self) -> bool:
         if self._available is None:
             binary = shutil.which(self.jadx_path)
             if not binary and self.jadx_path in ("jadx", JADX_PATH):
@@ -106,13 +141,21 @@ class JadxEngine:
 
     def analyze(self, apk_path: str) -> JadxResult:
         """
-        Decompile the APK with JADX and scan for fraud-relevant source patterns.
+        Scan DEX classes for fraud-relevant patterns.
 
         Returns JadxResult. If JADX is unavailable or fails, returns a result
         with available=False and no findings.
         """
-        if not self.is_available():
-            return JadxResult(available=False, error="jadx not found in PATH")
+        if self.jadx_path != JADX_PATH and not self._java_available():
+            return JadxResult(error="configured jadx path unavailable")
+        if not _java_enabled():
+            try:
+                return _class_findings(native_static.scan(apk_path)["classes"])
+            except (native_static.NativeError, KeyError, TypeError) as exc:
+                logger.warning("[JADX] native DEX scan failed (%s), Java disabled", exc)
+                return JadxResult(error=str(exc))
+        if not self._java_available():
+            return JadxResult(error="jadx not found in PATH")
 
         with tempfile.TemporaryDirectory(prefix="sudarshan_jadx_") as tmp_dir:
             out_dir = Path(tmp_dir) / "src"

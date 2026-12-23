@@ -1,4 +1,11 @@
+FROM rust:1.100-bookworm AS static-builder
+WORKDIR /build
+COPY rust-engine/Cargo.toml rust-engine/Cargo.lock ./
+COPY rust-engine/src ./src
+RUN cargo build --locked --release
+
 FROM ubuntu:24.04
+COPY --from=static-builder /build/target/release/sudarshan-static /usr/local/bin/sudarshan-static
 
 LABEL maintainer="Sudarshan Core Engineering Team"
 LABEL description="Sudarshan APK Analysis Engine Microservice"

@@ -33,6 +33,12 @@ jobs:
         run: |
           python -m compileall -q backend shared
 
+      - name: Build and test the Rust static engine
+        working-directory: rust-engine
+        run: |
+          cargo test --release --locked
+          cargo build --release --locked
+
       # Exclude dynamic analysis tests which require Android emulator/Frida
       - name: Run Unit Tests
         env:

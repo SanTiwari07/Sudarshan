@@ -29,20 +29,10 @@ load_dotenv(dotenv_path=_env_path)
 from fastapi import FastAPI, File, HTTPException, UploadFile, BackgroundTasks, Query
 from pydantic import BaseModel, Field
 
-# Imports from app modules
-from sudarshan_core.analyzers.apk_analyzer import analyze_apk
-from sudarshan_core.engines.apktool_engine import ApktoolEngine
-from sudarshan_core.engines.jadx_engine import JadxEngine
-from sudarshan_core.engines.frida_sandbox import run_frida_analysis
+# Heavy static/dynamic engines (Androguard, APKTool, JADX, Frida, VIDE, MobSF)
+# are imported lazily inside handlers/pipeline so importing this service while
+# idle does not pay Androguard's ~1s import & memory footprint.
 from sudarshan_core.engines.dynamic_budget import DYNAMIC_MAX_WALL_TIME_SECONDS
-from sudarshan_core.engines.risk_engine import calculate_risk_score as compute_fraud_risk_score
-from sudarshan_core.engines.classification_engine import classify_family
-from sudarshan_core.engines.vide import run_vide_analysis
-from sudarshan_core.engines.vide.pipeline import safe_run_vide_analysis
-from sudarshan_core.engines.vide.ui_profile import UIProfile
-from sudarshan_core.models.manifest import build_manifest
-from sudarshan_core.services.mobsf_client import MobSFAnalysisError, MobSFClient, MobSFNotAvailable
-from sudarshan_core.services.threat_correlator import correlate, extract_dynamic_urls
 
 # ─── Structured Logging Configuration ───────────────────────────────────────
 # CRITICAL: Androguard at DEBUG level generates tens of thousands of log records
@@ -173,10 +163,52 @@ DEFAULT_TIMEOUT_SECONDS = int(
 UPLOADS_DIR = Path(os.getenv("UPLOADS_DIR", "/app/uploads"))
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
-# Tool wrappers are stateless; building them per request re-ran the availability
-# probe (a subprocess) on every call, including on /status health polling.
-_apktool = ApktoolEngine()
-_jadx = JadxEngine()
+# Tool wrappers are stateless; create them lazily on first use and reuse them
+# so neither import time nor /status polling pays repeated constructor/probe overhead.
+_apktool = None
+_jadx = None
+
+
+def _get_apktool():
+    global _apktool
+    if _apktool is None:
+        from sudarshan_core.engines.apktool_engine import ApktoolEngine
+        _apktool = ApktoolEngine()
+    return _apktool
+
+
+def _get_jadx():
+    global _jadx
+    if _jadx is None:
+        from sudarshan_core.engines.jadx_engine import JadxEngine
+        _jadx = JadxEngine()
+    return _jadx
+
+
+def _mobsf_enabled() -> bool:
+    """MobSF is opt-in (SUDARSHAN_ENABLE_MOBSF=true) because scans take minutes."""
+    return (
+        os.getenv("SUDARSHAN_ENABLE_MOBSF", "").strip().lower() in ("1", "true", "yes", "on")
+        and bool(os.getenv("MOBSF_HOST", "").strip())
+    )
+
+
+def _compute_file_sha256(path: str) -> str:
+    hasher = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(HASH_CHUNK_BYTES):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def _flags_to_dict(flags: Any) -> Dict[str, Any]:
+    if hasattr(flags, "model_dump"):
+        return flags.model_dump()
+    if hasattr(flags, "dict"):
+        return flags.dict()
+    if isinstance(flags, dict):
+        return dict(flags)
+    return {k: v for k, v in vars(flags).items() if not k.startswith("_")}
 
 # Bound how many analyses run at once. Each one occupies a worker thread and
 # spawns APKTool/JADX subprocesses, and the container is capped at cpus: 2.0.
@@ -279,10 +311,12 @@ def _adb_connected() -> bool:
 async def status():
     # Every probe here shells out. Run them concurrently off the loop rather
     # than serially on it.
+    apktool = _get_apktool()
+    jadx = _get_jadx()
     adb_connected, apktool_ok, jadx_ok = await asyncio.gather(
         asyncio.to_thread(_adb_connected),
-        asyncio.to_thread(_apktool.is_available),
-        asyncio.to_thread(_jadx.is_available),
+        asyncio.to_thread(apktool.is_available),
+        asyncio.to_thread(jadx.is_available),
     )
 
     return {
@@ -291,6 +325,7 @@ async def status():
             "apktool": apktool_ok,
             "jadx": jadx_ok,
             "androguard": True,
+            "mobsf_enabled": _mobsf_enabled(),
             "adb_connected": adb_connected,
         },
         "uploads_dir": str(UPLOADS_DIR),
@@ -309,13 +344,26 @@ async def _execute_analysis_pipeline(
     skip_dynamic: bool = False,
 ) -> Dict[str, Any]:
     """Execute the full static & dynamic analysis pipeline with hard timeout protection."""
+    from sudarshan_core.analyzers.apk_analyzer import analyze_apk
+    from sudarshan_core.engines.classification_engine import classify_family
+    from sudarshan_core.engines.frida_sandbox import run_frida_analysis
     from sudarshan_core.engines.pipeline_timing import PipelineTimer
+    from sudarshan_core.engines.risk_engine import calculate_risk_score as compute_fraud_risk_score
+    from sudarshan_core.engines.vide.pipeline import safe_run_vide_analysis
+    from sudarshan_core.engines.vide.ui_profile import UIProfile
+    from sudarshan_core.models.manifest import build_manifest
+    from sudarshan_core.models.schemas import StaticAnalysisFlags
+    from sudarshan_core.services.mobsf_client import MobSFAnalysisError, MobSFClient, MobSFNotAvailable
+    from sudarshan_core.services.threat_correlator import correlate, extract_dynamic_urls
 
     timer = PipelineTimer(job_id=sha256_hash[:12], case_id=sha256_hash)
     logger.info(f"[Engine] Executing analysis pipeline for SHA-256: {sha256_hash} (Timeout: {timeout_seconds}s)")
 
     async def _run():
-        # 1. Primary Static Analysis - Androguard, MobSF, APKTool, JADX in parallel where safe
+        # 1. Primary Static Analysis - Androguard, optional MobSF, APKTool, JADX in parallel
+        apktool = _get_apktool()
+        jadx = _get_jadx()
+
         async def _run_androguard():
             timer.stage_started("NATIVE_ANALYSIS")
             out = await asyncio.to_thread(analyze_apk, apk_path)
@@ -324,17 +372,16 @@ async def _execute_analysis_pipeline(
 
         androguard_task = asyncio.create_task(_run_androguard())
 
-        # MobSF is OPTIONAL enrichment. Unguarded, an unreachable MOBSF_HOST
-        # raised MobSFAnalysisError straight out of the pipeline and the whole
-        # request 500'd - so the gateway silently fell back to its own
-        # (toolchain-less) local run. The backend has always guarded this
-        # (routes/upload.py); the engine did not.
+        # MobSF is opt-in enrichment (SUDARSHAN_ENABLE_MOBSF=true + MOBSF_HOST).
         mobsf_budget = int(os.getenv("MOBSF_MAX_SECONDS", "0") or "0")
+        mobsf_opted_in = _mobsf_enabled()
 
         async def _run_mobsf() -> Optional[Dict[str, Any]]:
+            client = MobSFClient()
+            if not await client.is_available():
+                return None
             timer.stage_started("MOBSF")
             try:
-                client = MobSFClient()
                 if mobsf_budget > 0:
                     res = await asyncio.wait_for(
                         client.analyze(apk_path),
@@ -361,22 +408,22 @@ async def _execute_analysis_pipeline(
                 return None
 
         async def _run_apktool():
-            if await asyncio.to_thread(_apktool.is_available):
+            if await asyncio.to_thread(apktool.is_available):
                 timer.stage_started("APKTOOL")
-                res = await asyncio.to_thread(_apktool.analyze, apk_path)
+                res = await asyncio.to_thread(apktool.analyze, apk_path)
                 timer.stage_completed("APKTOOL")
                 return res
             return None
 
         async def _run_jadx():
-            if await asyncio.to_thread(_jadx.is_available):
+            if await asyncio.to_thread(jadx.is_available):
                 timer.stage_started("JADX")
-                res = await asyncio.to_thread(_jadx.analyze, apk_path)
+                res = await asyncio.to_thread(jadx.analyze, apk_path)
                 timer.stage_completed("JADX")
                 return res
             return None
 
-        if os.getenv("MOBSF_HOST"):
+        if mobsf_opted_in:
             androguard_output, mobsf_res, apktool_res, jadx_res = await asyncio.gather(
                 androguard_task,
                 _run_mobsf(),
@@ -391,41 +438,68 @@ async def _execute_analysis_pipeline(
             )
             mobsf_res = None
 
-        flags = androguard_output.flags
         package_name = androguard_output.package_name
-        permissions = androguard_output.permissions or []
+        permissions = list(androguard_output.permissions or [])
+        flags_dict = _flags_to_dict(androguard_output.flags)
+        suspicious_strings = list(getattr(androguard_output, "suspicious_strings", []) or [])
 
-        flags_dict = {
+        if mobsf_res:
+            mobsf_client = MobSFClient()
+            package_name = mobsf_res.get("package_name") or package_name
+            mobsf_perms = mobsf_client.get_all_permissions(mobsf_res)
+            if mobsf_perms:
+                permissions = mobsf_perms
+            mobsf_flags = mobsf_client.extract_flags(mobsf_res)
+            # Preserve Androguard obfuscation/concealment signals while overlaying MobSF flags.
+            flags_dict = {**flags_dict, **mobsf_flags}
+
+        if apktool_res and apktool_res.available:
+            suspicious_strings = list(dict.fromkeys(
+                suspicious_strings + (apktool_res.resource_strings or [])
+            ))[:100]
+
+        if jadx_res and jadx_res.available:
+            for hit in jadx_res.fraud_class_hits:
+                label = hit.split(":")[0]
+                if label == "ACCESSIBILITY_SERVICE":
+                    flags_dict["has_accessibility_abuse"] = True
+                elif label == "SMS_RECEIVER":
+                    flags_dict["has_sms_read_write"] = True
+                # Not OVERLAY_DRAW: adding a window is how any app shows a popup.
+                elif label == "OVERLAY_WINDOW":
+                    flags_dict["has_system_alert_window"] = True
+                elif label == "DEVICE_ADMIN":
+                    flags_dict["has_device_admin"] = True
+                elif label == "DYNAMIC_CLASS_LOAD":
+                    flags_dict["has_dynamic_code_loading"] = True
+            suspicious_strings = list(dict.fromkeys(
+                suspicious_strings + (jadx_res.suspicious_strings or [])
+            ))[:100]
+
+        manifest_flags_dict = {
+            **flags_dict,
             "dangerous_permissions": permissions,
             "all_permissions": permissions,
-            "activities": [],
-            "services_list": [],
-            "receivers": [],
-            "dangerous_apis_found": flags.dangerous_apis_found,
-            "hardcoded_urls_ips": flags.hardcoded_urls_ips,
-            "targets_indian_banks": flags.targets_indian_banks,
-            "indian_bank_packages_found": getattr(flags, "indian_bank_packages_found", []),
-            "obfuscation_score": getattr(flags, "obfuscation_score", 0.0),
-            "has_reflection": getattr(flags, "has_reflection", False),
-            "has_accessibility_abuse": getattr(flags, "has_accessibility_abuse", False),
-            "has_sms_read_write": getattr(flags, "has_sms_read_write", False),
-            "has_system_alert_window": getattr(flags, "has_system_alert_window", False),
+            "activities": (mobsf_res or {}).get("activities", []),
+            "services_list": (mobsf_res or {}).get("services", []),
+            "receivers": (mobsf_res or {}).get("receivers", []),
         }
-
         if apktool_res and apktool_res.decoded_manifest_xml:
-            flags_dict["decoded_manifest_xml"] = apktool_res.decoded_manifest_xml
+            manifest_flags_dict["decoded_manifest_xml"] = apktool_res.decoded_manifest_xml
         if jadx_res and jadx_res.fraud_class_hits:
-            flags_dict["jadx_fraud_hits"] = jadx_res.fraud_class_hits
+            manifest_flags_dict["jadx_fraud_hits"] = jadx_res.fraud_class_hits
 
         # 3. Investigation Manifest Generation (blocking disk I/O)
         analysis_mode_str = "androguard+mobsf" if mobsf_res else "androguard"
+        app_label = getattr(androguard_output, "app_label", "") or ""
         timer.stage_started("MANIFEST")
         manifest = await asyncio.to_thread(
             build_manifest,
             sha256=sha256_hash,
             package_name=package_name,
-            flags_dict=flags_dict,
+            flags_dict=manifest_flags_dict,
             analysis_mode=analysis_mode_str,
+            app_name=(mobsf_res or {}).get("app_name") or app_label or None,
             all_permissions=permissions,
             dangerous_permissions=(mobsf_res or {}).get("dangerous_permissions", []),
             activities=(mobsf_res or {}).get("activities", []),
@@ -464,8 +538,8 @@ async def _execute_analysis_pipeline(
                         # set to tell expected capability from unexpected at runtime.
                         static_findings={
                             "permissions": permissions,
-                            "flags": flags_dict,
-                            "app_label": getattr(androguard_output, "app_label", "") or "",
+                            "flags": manifest_flags_dict,
+                            "app_label": app_label,
                         },
                     )
                 timer.stage_completed("AGENTIC_EXPLORER")
@@ -487,38 +561,42 @@ async def _execute_analysis_pipeline(
                 }
 
         # 5. mitmproxy HAR attribution
-        #
-        # The dynamic session already ingests the HAR, bounded to its own
-        # analysis window (NetworkCapture(session_started_at=...)). This block
-        # used to re-read the WHOLE shared HAR with an unbounded capture and
-        # report every entry - including other samples' traffic - as this
-        # sample's `mitmproxy_flows_added`. Report the session's attributed
-        # count instead, and attribute nothing when no dynamic session ran.
         if dynamic_result and isinstance(dynamic_result, dict):
             _net = dynamic_result.get("network_collection") or {}
             dynamic_result["mitmproxy_flows_added"] = int(
                 _net.get("har_entries_in_window", 0) or 0
             )
 
-        # 6. Threat Correlation & Risk Scoring
+        # 6. Classification, Threat Correlation & Risk Scoring (exact parity with gateway)
+        flags_model = StaticAnalysisFlags(**{
+            k: v for k, v in flags_dict.items()
+            if k in StaticAnalysisFlags.model_fields
+        })
+        family_name, matched_rule = classify_family(flags_model)
+        ai_confidence = 1.0 if family_name == "Unknown" else 1.2
+
         timer.stage_started("THREAT_CORRELATION")
         threat_corr = await correlate(
             sha256=sha256_hash,
-            urls=flags.hardcoded_urls_ips,
+            urls=flags_dict.get("hardcoded_urls_ips", []),
             package_name=package_name,
             dynamic_urls=extract_dynamic_urls(dynamic_result),
         )
         timer.stage_completed("THREAT_CORRELATION")
 
+        if threat_corr.get("known_family") and family_name == "Unknown":
+            family_name = threat_corr["known_family"]
+            ai_confidence = 1.15
+
         if dynamic_result and isinstance(dynamic_result, dict):
             dynamic_result["has_high_risk_capabilities"] = bool(
-                getattr(flags, "has_accessibility_abuse", False)
-                or getattr(flags, "has_system_alert_window", False)
-                or getattr(flags, "has_sms_read_write", False)
+                flags_dict.get("has_accessibility_abuse")
+                or flags_dict.get("has_system_alert_window")
+                or flags_dict.get("has_sms_read_write")
             )
 
         suspect_ui = None
-        if apktool_res and apktool_res.ui_profile:
+        if apktool_res and apktool_res.available and apktool_res.ui_profile:
             suspect_ui = UIProfile.from_dict(apktool_res.ui_profile)
 
         timer.stage_started("VIDE_DYNAMIC")
@@ -533,20 +611,9 @@ async def _execute_analysis_pipeline(
         timer.stage_completed("VIDE_DYNAMIC")
 
         timer.stage_started("RISK")
-        family_name, matched_rule = classify_family(flags)
-        # Must match backend/app/routes/upload.py:768 exactly. This call used to
-        # omit ai_confidence entirely, so it defaulted to 1.0 (risk_engine.py:848)
-        # and every sample the classifier DID recognise scored at 1/1.2 of what
-        # the gateway would give the same file - through the path production
-        # actually runs. Identical in kind to the missing `all_permissions=`
-        # regression recorded as Bug 4 in audit/DETECTION_VALIDATION.md, and
-        # invisible for the same reason: it only diverges once a family matches.
-        # backend/tests/test_static_scoring_wiring.py now compares the keyword
-        # sets of every calculate_risk_score call site so this cannot recur.
-        ai_confidence = 1.0 if family_name == "Unknown" else 1.2
         risk_output = await asyncio.to_thread(
             compute_fraud_risk_score,
-            flags=flags,
+            flags=flags_dict,
             ai_confidence=ai_confidence,
             dynamic_result=dynamic_result,
             correlation_result=threat_corr,
@@ -558,16 +625,17 @@ async def _execute_analysis_pipeline(
 
         # MobSF is the only source for component inventory, certificate and
         # AppSec score. When it is not configured these stay empty/None - they
-        # are NOT invented. Previously this block hardcoded eight fields,
-        # including a fabricated "appsec_score": 50.0 that an analyst could not
-        # distinguish from a computed score.
+        # are NOT invented.
         mobsf = mobsf_res or {}
         analysis_mode = "androguard+mobsf" if mobsf_res else "androguard"
+        resolved_app_name = mobsf.get("app_name") or app_label or package_name
 
         return {
             "sha256": sha256_hash,
             "package_name": package_name,
-            "app_name": getattr(androguard_output, "app_name", package_name),
+            "app_name": resolved_app_name,
+            "version_name": mobsf.get("version_name") or getattr(androguard_output, "version_name", None),
+            "apk_size": mobsf.get("size") or getattr(androguard_output, "apk_size", None),
             "analysis_mode": analysis_mode,
             "family_classification": family_name,
             "matched_rule": matched_rule,
@@ -575,25 +643,40 @@ async def _execute_analysis_pipeline(
             "ai_confidence_multiplier": risk_output["ai_confidence_multiplier"],
             "final_risk_score": risk_output["final_risk_score"],
             "risk_band": risk_output["risk_band"],
+            "verdict": risk_output.get("verdict", risk_output["risk_band"]),
+            "execution_assertions": risk_output.get("execution_assertions"),
+            "incomplete_exercise": bool(risk_output.get("incomplete_exercise", False)),
             "confidence": risk_output.get("confidence", DEFAULT_CONFIDENCE),
             "recommended_action": risk_output.get("recommended_action", ""),
             "frs_breakdown": risk_output.get("frs_breakdown", {}),
+            "risk_explanation": risk_output.get("risk_explanation", {}),
             "threat_scenario_table": risk_output.get("threat_scenario_table", []),
             "all_permissions": permissions,
-            "dangerous_perms": [p for p in permissions if "SMS" in p or "ACCESSIBILITY" in p or "ALERT" in p],
-            "hardcoded_urls_ips": flags.hardcoded_urls_ips,
-            "targets_indian_banks": flags.targets_indian_banks,
-            "has_accessibility_abuse": getattr(flags, "has_accessibility_abuse", False),
-            "has_sms_read_write": getattr(flags, "has_sms_read_write", False),
-            "has_system_alert_window": getattr(flags, "has_system_alert_window", False),
-            "obfuscation_score": getattr(flags, "obfuscation_score", 0.0),
-            "has_reflection": getattr(flags, "has_reflection", False),
+            "dangerous_perms": (
+                mobsf.get("dangerous_permissions")
+                if mobsf_res
+                else [p for p in permissions if "SMS" in p or "ACCESSIBILITY" in p or "ALERT" in p]
+            ),
+            "dangerous_apis_found_raw": flags_dict.get("dangerous_apis_found", []),
+            "hardcoded_urls_ips": flags_dict.get("hardcoded_urls_ips", []),
+            "targets_indian_banks": flags_dict.get("targets_indian_banks", False),
+            "indian_bank_packages_found": flags_dict.get("indian_bank_packages_found", []),
+            "has_accessibility_abuse": flags_dict.get("has_accessibility_abuse", False),
+            "has_sms_read_write": flags_dict.get("has_sms_read_write", False),
+            "has_system_alert_window": flags_dict.get("has_system_alert_window", False),
+            "obfuscation_score": flags_dict.get("obfuscation_score", 0.0),
+            "has_reflection": flags_dict.get("has_reflection", False),
             "threat_correlation": threat_corr,
             "dynamic_result": dynamic_result,
-            "dynamic_available": dynamic_result.get("available", False) if dynamic_result else False,
+            "dynamic_available": bool(
+                dynamic_result
+                and (
+                    dynamic_result.get("available")
+                    or dynamic_result.get("runtime_attempted")
+                )
+            ),
             "fraud_workflow": dynamic_result.get("fraud_workflow") if dynamic_result else None,
-            # Androguard genuinely produces this; the engine used to drop it.
-            "suspicious_strings": getattr(androguard_output, "suspicious_strings", []),
+            "suspicious_strings": suspicious_strings,
 
             # MobSF-derived. Empty/None when MobSF is not configured - never faked.
             "manifest_findings": mobsf.get("manifest_analysis", []),
@@ -601,18 +684,40 @@ async def _execute_analysis_pipeline(
             "activities": mobsf.get("activities", [])[:20],
             "services_list": mobsf.get("services", [])[:10],
             "receivers": mobsf.get("receivers", [])[:10],
+            "providers": mobsf.get("providers", [])[:20],
+            "exported_activities": mobsf.get("exported_activities", []),
+            "exported_services": mobsf.get("exported_services", []),
+            "exported_receivers": mobsf.get("exported_receivers", []),
+            "binary_analysis": mobsf.get("binary_analysis", []),
+            "network_security": mobsf.get("network_security", {}),
+            "trackers": mobsf.get("trackers", []),
+            "emails": mobsf.get("emails", [])[:50],
             "certificate": mobsf.get("certificate", {}),
             "domains": mobsf.get("domains", {}),
             "hardcoded_secrets": mobsf.get("hardcoded_secrets", []),
             "appsec_score": mobsf.get("appsec_score"),
             "mobsf_scan_hash": mobsf.get("scan_hash") or mobsf.get("hash"),
+            "investigation_manifest": manifest.model_dump() if manifest else None,
+            "apktool_enrichment": {
+                "available": apktool_res.available if apktool_res else False,
+                "suspicious_resources": apktool_res.suspicious_resources if apktool_res and apktool_res.available else [],
+                "obfuscated_resource_count": apktool_res.obfuscated_resource_count if apktool_res and apktool_res.available else 0,
+                "decoded_manifest_available": bool(apktool_res and apktool_res.decoded_manifest_xml),
+            } if apktool_res else None,
+            "jadx_enrichment": {
+                "available": jadx_res.available if jadx_res else False,
+                "fraud_class_hits": jadx_res.fraud_class_hits if jadx_res and jadx_res.available else [],
+                "dynamic_load_hits": jadx_res.dynamic_load_hits if jadx_res and jadx_res.available else [],
+                "decompiled_class_count": jadx_res.decompiled_class_count if jadx_res and jadx_res.available else 0,
+            } if jadx_res else None,
 
-            # Lets a caller distinguish "nothing found" from "never computed" - # an evidentiary distinction a forensic report has to make.
+            # Lets a caller distinguish "nothing found" from "never computed".
             "analysis_completeness": {
                 "static_androguard": True,
-                "static_apktool": apktool_res is not None,
-                "static_jadx": jadx_res is not None,
+                "static_apktool": bool(apktool_res and apktool_res.available),
+                "static_jadx": bool(jadx_res and jadx_res.available),
                 "static_mobsf": mobsf_res is not None,
+                "static_mobsf_enabled": mobsf_opted_in,
                 "dynamic_frida": bool(dynamic_result and dynamic_result.get("available")),
                 "threat_correlation": bool(threat_corr and threat_corr.get("available")),
                 "vide_ui": bool(vide_result.get("visual_impersonation_detected")),
@@ -778,13 +883,9 @@ async def analyze_path(req: AnalyzePathRequest):
             pass
         raise HTTPException(status_code=404, detail="Payload not found.")
 
-    sha256_hash = req.sha256
+    sha256_hash = (req.sha256 or "").strip()
     if not sha256_hash:
-        hasher = hashlib.sha256()
-        with open(temp_path, "rb") as f:
-            while chunk := f.read(HASH_CHUNK_BYTES):
-                hasher.update(chunk)
-        sha256_hash = hasher.hexdigest()
+        sha256_hash = await asyncio.to_thread(_compute_file_sha256, temp_path)
 
     try:
         return await _execute_analysis_pipeline(
@@ -795,7 +896,7 @@ async def analyze_path(req: AnalyzePathRequest):
         )
     finally:
         try:
-            os.remove(temp_path)
+            await asyncio.to_thread(os.remove, temp_path)
         except OSError:
             pass
 
@@ -890,14 +991,23 @@ async def analyze_async(
             
         from sudarshan_core.storage.artifact_storage import get_storage
         storage = get_storage()
-        fd, temp_path = tempfile.mkstemp(suffix=".apk", prefix="sudarshan_engine_")
+        apks_dir = UPLOADS_DIR / "apks"
+        apks_dir.mkdir(parents=True, exist_ok=True)
+        fd, temp_path = tempfile.mkstemp(
+            suffix=".apk",
+            prefix=f"sudarshan_{(req.sha256 or 'engine')[:16]}_",
+            dir=str(apks_dir),
+        )
         os.close(fd)
         
         try:
             await storage.get_file(req.object_key, temp_path)
+            sha256_hash = (req.sha256 or "").strip()
+            if not sha256_hash:
+                sha256_hash = await asyncio.to_thread(_compute_file_sha256, temp_path)
             res = await _execute_analysis_pipeline(
                 apk_path=str(temp_path),
-                sha256_hash=req.sha256 or "unknown",
+                sha256_hash=sha256_hash,
                 timeout_seconds=req.timeout_seconds or DEFAULT_TIMEOUT_SECONDS,
                 skip_dynamic=req.skip_dynamic,
             )
@@ -911,7 +1021,7 @@ async def analyze_async(
         finally:
             JOBS[job_id]["finished_at"] = time.monotonic()
             try:
-                os.remove(temp_path)
+                await asyncio.to_thread(os.remove, temp_path)
             except OSError:
                 pass
 

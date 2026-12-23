@@ -1,31 +1,4 @@
-"""
-SUDARSHAN - APKTool Static Analysis Engine
-==========================================
-Wraps the APKTool CLI to decompile an APK's resources and extract a
-decoded AndroidManifest.xml when MobSF is unavailable.
-
-APKTool integration goals:
-  - Extract a human-readable (decoded) AndroidManifest.xml for component analysis
-  - Enumerate resources for embedded URLs, encoded strings, and suspicious assets
-  - Detect obfuscated resource names (short single-character resource identifiers)
-
-APKTool is NOT required; if not found in PATH the engine degrades gracefully
-and logs a warning. All static analysis continues through Androguard.
-
-Environment variable:
-  APKTOOL_PATH   Override path to apktool binary (default: "apktool")
-
-Usage::
-
-    from sudarshan_core.engines.apktool_engine import ApktoolEngine
-
-    engine = ApktoolEngine()
-    result = engine.analyze(apk_path)
-    # result.decoded_manifest_xml - raw XML string (or empty if apktool unavailable)
-    # result.suspicious_resources - list of suspicious resource file paths
-    # result.resource_strings - list of strings extracted from resources
-"""
-
+"""Native APK resource and VIDE analysis with a Java APKTool fallback."""
 from __future__ import annotations
 
 import logging
@@ -37,6 +10,8 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from sudarshan_core.analyzers import native_static
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +54,11 @@ class ApktoolEngine:
         self._available: Optional[bool] = None
 
     def is_available(self) -> bool:
-        """Check whether apktool is installed and executable."""
+        if self.apktool_path != APKTOOL_PATH:
+            return self._java_available()
+        return bool(native_static.find_binary()) or self._java_available()
+
+    def _java_available(self) -> bool:
         if self._available is None:
             binary = shutil.which(self.apktool_path)
             if not binary and self.apktool_path in ("apktool", APKTOOL_PATH):
@@ -105,13 +84,19 @@ class ApktoolEngine:
         Returns ApktoolResult. If apktool is unavailable or fails, returns
         a result with available=False and no findings.
         """
-        if not self.is_available():
-            return ApktoolResult(available=False, error="apktool not found in PATH")
-
         with tempfile.TemporaryDirectory(prefix="sudarshan_apktool_") as tmp_dir:
             out_dir = Path(tmp_dir) / "decompiled"
             try:
-                return self._run_and_analyze(apk_path, out_dir)
+                if self.apktool_path != APKTOOL_PATH:
+                    return self._run_and_analyze(apk_path, out_dir)
+                native_static.scan(apk_path, decode_dir=out_dir)
+                return self._collect(out_dir, "sudarshan-static")
+            except (native_static.NativeError, OSError) as exc:
+                logger.warning("[APKTool] native decode failed (%s), falling back to Java", exc)
+            if not self._java_available():
+                return ApktoolResult(available=False, error="native decode failed and apktool unavailable")
+            try:
+                return self._run_and_analyze(apk_path, Path(tmp_dir) / "java")
             except Exception as e:
                 logger.error(f"[APKTool] Analysis failed for {apk_path}: {e}")
                 return ApktoolResult(available=False, error=str(e))
@@ -138,6 +123,9 @@ class ApktoolEngine:
         except FileNotFoundError:
             return ApktoolResult(available=False, error="apktool binary not found")
 
+        return self._collect(out_dir, version)
+
+    def _collect(self, out_dir: Path, version: str) -> ApktoolResult:
         result = ApktoolResult(available=True, apktool_version=version)
 
         # ── Read decoded AndroidManifest.xml

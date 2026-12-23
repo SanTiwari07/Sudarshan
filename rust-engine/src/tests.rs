@@ -1,0 +1,85 @@
+use super::*;
+
+#[test]
+fn malformed_inputs_are_errors() {
+    for len in 0..1024 {
+        let mut data = vec![0xff; len];
+        if len >= 4 {
+            data[..4].copy_from_slice(b"PK\x05\x06")
+        }
+        assert!(analyze(&data, false, None).is_err());
+        assert!(resources::chunk(&data, 0).is_err());
+        assert!(ninepatch::decode(&data).is_err());
+    }
+}
+#[test]
+fn names_cannot_escape() {
+    let dir = std::env::temp_dir().join(format!("sudarshan-test-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let root = dir.join("new");
+    for bad in [
+        "../outside",
+        "res/../../outside",
+        "assets/..\\..\\outside",
+        "res/c:outside",
+        "res/CON",
+        "res/../outside",
+    ] {
+        write(&root, bad, b"x").unwrap();
+    }
+    assert!(!dir.join("outside").exists() && !root.exists());
+    fs::remove_dir(dir).unwrap();
+}
+#[test]
+fn size_limits() {
+    let mut data = [0; 32];
+    data[0] = 1;
+    data[2] = 28;
+    data[4] = 32;
+    data[8..12].copy_from_slice(&500_001u32.to_le_bytes());
+    assert!(resources::pool(&data).is_err());
+    let mut zip = [0; 22];
+    zip[0..4].copy_from_slice(b"PK\x05\x06");
+    zip[10..12].copy_from_slice(&50_001u16.to_le_bytes());
+    assert!(entries(&zip).err().unwrap().to_string().contains("count"));
+}
+#[test]
+fn entropy_sample_matches_scoring_rules() {
+    assert_eq!(
+        dex::obfuscation(&["abcdefg".into(), "http://abc".into(), "1111111".into()]),
+        0.5
+    );
+}
+
+#[test]
+fn xml_depth_limit() {
+    let mut xml = vec![3, 0, 8, 0, 0, 0, 0, 0];
+    // UTF-8 string pool containing "view".
+    let mut pool = vec![0; 40];
+    pool[0] = 1;
+    pool[2] = 28;
+    pool[4] = 40;
+    pool[8] = 1;
+    pool[17] = 1;
+    pool[20] = 32;
+    pool[32..38].copy_from_slice(b"\x04\x04view");
+    xml.extend(pool);
+    let mut node = vec![0; 36];
+    node[0] = 2;
+    node[1] = 1;
+    node[2] = 16;
+    node[4] = 36;
+    node[24] = 20;
+    node[26] = 20;
+    for _ in 0..129 {
+        xml.extend(&node)
+    }
+    let n = xml.len() as u32;
+    xml[4..8].copy_from_slice(&n.to_le_bytes());
+    assert!(
+        xml::decode(&xml, &Resources::default(), false)
+            .unwrap_err()
+            .to_string()
+            .contains("depth")
+    );
+}

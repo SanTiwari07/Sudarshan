@@ -83,3 +83,16 @@ fn xml_depth_limit() {
             .contains("depth")
     );
 }
+
+#[test]
+fn long_dex_strings_are_bounded_by_the_total_only() {
+    let mut long = vec![b'a'; 3 * MB];
+    long.push(0);
+    let read = dex::string_pool(&[&long, b"b\0"]).unwrap();
+    assert_eq!((read[0].len(), read[1].as_str()), (3 * MB, "b"));
+    let error = |data: &[&[u8]]| dex::string_pool(data).unwrap_err().to_string();
+    assert!(error(&[b"no terminator"]).contains("unterminated"));
+    let mut huge = vec![b'a'; 25 * MB];
+    huge.push(0);
+    assert!(error(&[&huge, &huge]).contains("unterminated DEX string"));
+}

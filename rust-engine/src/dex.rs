@@ -46,7 +46,7 @@ fn strings(b: &[u8]) -> Result<Vec<String>> {
         let data = b.get(p..).context("bad string offset")?;
         let end = data
             .iter()
-            .take(MB)
+            .take(budget + 1)
             .position(|&x| x == 0)
             .context("unterminated DEX string")?;
         budget = budget.checked_sub(end).context("string limit")?;
@@ -301,6 +301,20 @@ pub fn parse(e: &Entry, bank: &Regex) -> Result<Dex> {
     }
     out.strings = strings;
     Ok(out)
+}
+
+#[cfg(test)]
+pub fn string_pool(data: &[&[u8]]) -> Result<Vec<String>> {
+    let mut b = vec![0; 64 + data.len() * 4];
+    b[56..60].copy_from_slice(&(data.len() as u32).to_le_bytes());
+    b[60..64].copy_from_slice(&64u32.to_le_bytes());
+    for (i, s) in data.iter().enumerate() {
+        let at = b.len() as u32;
+        b[64 + i * 4..68 + i * 4].copy_from_slice(&at.to_le_bytes());
+        b.push(1); // UTF-16 length, which the reader does not trust
+        b.extend(*s);
+    }
+    strings(&b)
 }
 
 pub fn obfuscation(strings: &[String]) -> f64 {

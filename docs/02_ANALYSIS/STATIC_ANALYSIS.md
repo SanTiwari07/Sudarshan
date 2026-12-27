@@ -40,6 +40,8 @@ graph LR
 - One command-line program, `sudarshan-static`, reads the manifest, DEX files and resources. Python calls it through `shared/sudarshan_core/analyzers/native_static.py`.
 - It replaces three slow steps: Androguard's whole-program analysis, and starting Java for APKTool and for JADX. Androguard and APKTool remain as fallbacks for a file it cannot read or a host without the binary; JADX runs when `SUDARSHAN_ENABLE_JADX=true`.
 - It only extracts facts. Scoring stays in the deterministic Python risk engine.
+- A second part, the library `sudarshan_native`, holds the slow calculations of the visual comparison (colour distance, layout similarity, labels in JavaScript and DEX files). Python loads it through `shared/sudarshan_core/native.py` and has its own version of each function for hosts without the library.
+- Input files are hostile. The program runs in its own process with a time limit, and all DEX files of one app share a fixed memory allowance.
 
 ### 2.1 Bytecode and manifest analysis
 - **File:** `shared/sudarshan_core/analyzers/apk_analyzer.py`
@@ -57,8 +59,8 @@ graph LR
 - `apk_repair.py` detects malformed chunk lengths, repairs header tables, reconstructs valid AXML byte streams, and re-signs the package for decompiler compatibility.
 
 ### 2.3 Resource decoding (`apktool_engine.py`)
-- Disassembles binary Android resources into cleartext XML (`res/layout/*.xml`, `res/values/strings.xml`).
-- Provides the layout AST structures directly utilized by VIDE for visual clone detection.
+- Turns binary Android resources into the profile that VIDE compares: labels, colours, layouts and images.
+- `sudarshan-static decode` writes only the files that are opened again (labels, colours, layouts, web pages, some images). It inspects every other resource in memory and returns what it found, such as suspicious strings and colours in use.
 
 ### 2.4 Class-level fraud patterns (`jadx_engine.py`)
 - Checks each class's parent, calls and strings for known fraud patterns: overlay windows, accessibility services, SMS interception.

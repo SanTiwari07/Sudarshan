@@ -22,5 +22,6 @@
 | `FRIDA_ANALYSIS_DURATION` | `130` | Seconds to run dynamic Frida instrumentation per sample. |
 | `SUDARSHAN_KEEP_SAMPLE` | `0` | `1` leaves the sample installed on the emulator after a run. By default it and anything it installed are removed, so the next case starts clean. |
 | `SUDARSHAN_STATIC_BIN` | *Auto* | Path to the Rust `sudarshan-static` binary. Found on `PATH` or in `rust-engine/target/release` when unset. |
+| `SUDARSHAN_DISABLE_NATIVE` | `false` | `true` uses the Python version of the `sudarshan_native` calculations. Same results, slower. For checking one against the other. |
 | `SUDARSHAN_ENABLE_JADX` | `false` | `true` decompiles to Java source with JADX instead of reading classes natively. Much slower. |
 | `SUDARSHAN_ENABLE_MOBSF` | `false` | `true` adds MobSF to static analysis; also needs `MOBSF_HOST`. |

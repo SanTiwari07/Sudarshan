@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sudarshan-core"
-version = "1.0.0"
+version = "1.1.0"
 description = "Shared analysis engines, models and services for the Sudarshan platform"
 requires-python = ">=3.11"
 

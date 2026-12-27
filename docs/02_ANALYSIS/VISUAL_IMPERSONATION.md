@@ -52,6 +52,17 @@ graph TD
 
 ---
 
+### When a bank is named
+
+A resemblance is reported as a clone of one bank only if all of this holds (`corpus_compare.py`, `discriminative.py`):
+- The app names the bank, or has at least two features that only this bank's baseline has. Labels any app may show ("Sign in", "Remember me", "Statement") never count as such a feature.
+- A match below 0.45 confidence always needs the bank's name.
+- Bank names that are ordinary words count only next to a banking word: "Axis Bank" and "BOB UPI" do, "Axis" and "Union" alone do not.
+
+Labels are compared in English when the app has them. A profile holds 300 labels, and those a baseline also has are kept first, so filler text cannot push them out (`relevance.py`).
+
+---
+
 ## 3. The CH27 On-Device Fraud Triad
 
 When an APK exhibits:

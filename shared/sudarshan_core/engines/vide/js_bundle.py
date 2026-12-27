@@ -21,6 +21,7 @@ which do see real structure.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Iterator, List, Optional, Set
 
 from sudarshan_core import native
@@ -59,8 +60,17 @@ _HAS_LETTERS = re.compile(r"[A-Za-z]{2,}")
 _MOSTLY_WORDS = re.compile(r"^[A-Za-z0-9 &?!.,'’()/₹%+-]{2,60}$")
 
 MAX_BUNDLE_CHARS = 4_000_000
-_MAX_STRINGS = 160
+_MAX_STRINGS = 20_000
 _MAX_TAGS = 400
+
+
+def read_asset(path: Path) -> str:
+    """Start of a bundled web file, or nothing if it cannot be read."""
+    try:
+        with path.open(encoding="utf-8", errors="replace") as file:
+            return file.read(MAX_BUNDLE_CHARS)
+    except OSError:
+        return ""
 
 
 def _is_ui_string(value: str) -> bool:

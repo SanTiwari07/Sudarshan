@@ -136,9 +136,11 @@ def claims_official_identity(
 
 def names_institution(baseline: InstitutionBaseline, strings: Sequence[str]) -> bool:
     """Does any suspect string carry the bank's own name as whole words?"""
-    keys = set(_raw_identity_keys(baseline))
-    texts = [_phrase_key(text) for text in strings if text]
-    return any(names_bank(key, text) for text in texts for key in keys)
+    names = [(key, origin) for key, (origin, _) in _raw_identity_keys(baseline).items()]
+    texts = [(value, _phrase_key(value)) for value in strings if value]
+    return any(
+        names_bank(key, origin, value, text) for value, text in texts for key, origin in names
+    )
 
 
 def compare_profiles(

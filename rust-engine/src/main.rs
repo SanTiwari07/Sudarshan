@@ -109,6 +109,7 @@ fn decode(
                 )
             } else {
                 folder == "res/layout"
+                    || folder.starts_with("res/layout-")
                     || folder.starts_with("res/values")
                         && matches!(name, "strings.xml" | "colors.xml")
             };

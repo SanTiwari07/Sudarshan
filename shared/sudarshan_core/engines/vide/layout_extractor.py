@@ -26,7 +26,8 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from sudarshan_core.engines.vide.dex_strings import mine_from_decode_dir
-from sudarshan_core.engines.vide.js_bundle import extract_ui_strings
+from sudarshan_core.engines.vide.js_bundle import extract_ui_strings, read_asset
+from sudarshan_core.engines.vide.relevance import keep_relevant
 from sudarshan_core.engines.vide.ui_profile import UIProfile
 
 _ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
@@ -65,7 +66,8 @@ _BRIDGE_SCRIPTS = frozenset(
 )
 _WEB_TEXT_SUFFIXES = (".html", ".htm", ".xhtml", ".js", ".css")
 _MAX_WEB_FILES = 24
-_MAX_WEB_BYTES = 4_000_000
+#: Libraries bring dozens of layouts that sort before most app layouts.
+_MAX_LAYOUT_FILES = 400
 
 _HTML_TAG = re.compile(r"<[^>]+>")
 # Visible text a WebView renders that is not a text node: placeholders, labels
@@ -241,11 +243,6 @@ def iter_web_asset_files(decode_dir: Path) -> Iterable[Tuple[Path, str]]:
                 continue
             if path.name.lower() in _BRIDGE_SCRIPTS:
                 continue
-            try:
-                if path.stat().st_size > _MAX_WEB_BYTES:
-                    continue
-            except OSError:
-                continue
             kind = "css" if suffix == ".css" else ("js" if suffix == ".js" else "html")
             yield path, kind
             emitted += 1
@@ -274,10 +271,7 @@ def extract_web_bundle(decode_dir: Path) -> UIProfile:
                 strings.append(value.strip())
 
     for path, kind in iter_web_asset_files(decode_dir):
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+        text = read_asset(path)
         if kind == "html":
             _add_strings(extract_html_strings(text))
             colors.extend(extract_css_colors(text))
@@ -291,7 +285,7 @@ def extract_web_bundle(decode_dir: Path) -> UIProfile:
 
     return UIProfile(
         source="web_bundle",
-        strings=strings[:150],
+        strings=keep_relevant(strings),
         view_sequence=[],
         colors=list(dict.fromkeys(colors))[:40],
     )
@@ -307,6 +301,12 @@ def resource_colors(res: Path) -> List[str]:
             continue
         colors.update(dict.fromkeys(_COLOR_HEX.findall(text)))
     return list(colors)[:1000]
+
+
+def layout_files(decode_dir: Path) -> List[Path]:
+    """Every layout, the default ones first, then those for one screen or SDK."""
+    found = (decode_dir / "res").glob("layout*/*.xml")
+    return sorted(found, key=lambda p: (len(p.parent.name), p.parts))[:_MAX_LAYOUT_FILES]
 
 
 def extract_from_decode_dir(
@@ -328,7 +328,7 @@ def extract_from_decode_dir(
     english: Set[str] = set()
     for extra in sorted(res.glob("values-*/strings.xml")):
         translated = _parse_strings_xml(extra)
-        if extra.parent.name.startswith("values-en"):
+        if extra.parent.name.startswith(("values-en", "values-b+en")):
             english.update(translated.values())
         string_table = {**translated, **string_table}
 
@@ -339,14 +339,12 @@ def extract_from_decode_dir(
 
     seq: List[str] = []
     strings: Set[str] = set(string_table.values()) | english
-    layout_dir = res / "layout"
-    if layout_dir.is_dir():
-        for layout_file in sorted(layout_dir.glob("*.xml"))[:40]:
-            try:
-                root = ET.parse(layout_file).getroot()
-                _walk_layout(root, seq, strings, string_table)
-            except ET.ParseError:
-                continue
+    for layout_file in layout_files(decode_dir):
+        try:
+            root = ET.parse(layout_file).getroot()
+            _walk_layout(root, seq, strings, string_table)
+        except (ET.ParseError, OSError):
+            continue
 
     colors.extend(filter(None, map(android_color_to_rgb_hex, colors_in_use)))
 
@@ -362,9 +360,9 @@ def extract_from_decode_dir(
             except OSError:
                 pass
 
-    filtered_strings = sorted(
+    filtered_strings = keep_relevant(sorted(
         s for s in strings if len(s) >= 3 and (_BANKING_STRING_HINTS.search(s) or len(s) <= 64)
-    )[:120]
+    ))
 
     # Ordered colour list: native `colors.xml` first (it is the app's own
     # declaration), then the web palette. `dict.fromkeys` keeps first-seen
@@ -374,8 +372,7 @@ def extract_from_decode_dir(
 
     web = extract_web_bundle(decode_dir)
     if web.strings or web.colors:
-        merged = list(dict.fromkeys(filtered_strings + web.strings))
-        filtered_strings = merged[:150]
+        filtered_strings = keep_relevant(filtered_strings + web.strings)
         native_colors = list(dict.fromkeys(native_colors + web.colors))
         source = "apktool_layout+web_bundle" if seq else "web_bundle"
 
@@ -384,7 +381,7 @@ def extract_from_decode_dir(
     if not filtered_strings:
         mined = mine_from_decode_dir(decode_dir)
         if mined:
-            filtered_strings = mined[:150]
+            filtered_strings = mined
             source = "dex_constant_pool"
 
     return UIProfile(

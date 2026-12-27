@@ -32,17 +32,19 @@ from sudarshan_core.engines.vide.corpus_compare import (
 )
 from sudarshan_core.engines.vide.corpus_compare import (
     MIN_SHAPE_EVIDENCE,
+    STANDALONE_THRESHOLD,
     CorpusVerdict,
     compare_against_corpus,
 )
 from sudarshan_core.engines.vide.forensics import confidence_tier, tier_label
 from sudarshan_core.engines.vide.html_profile import profile_from_html
 from sudarshan_core.engines.vide.js_bundle import (
-    MAX_BUNDLE_CHARS,
     build_bundle_ast,
     profile_from_js_bundle,
+    read_asset,
 )
-from sudarshan_core.engines.vide.layout_extractor import extract_from_decode_dir
+from sudarshan_core.engines.vide.layout_extractor import extract_from_decode_dir, layout_files
+from sudarshan_core.engines.vide.relevance import MAX_LABELS, keep_relevant
 from sudarshan_core.engines.vide.view_ast import ViewNode
 from sudarshan_core.engines.vide.signer_registry import (
     SignerImpersonationResult,
@@ -59,7 +61,7 @@ _COLOR_HEX_RE = re.compile(r"#[0-9A-Fa-f]{6}\b")
 def _merge_profiles(primary: UIProfile, extra: UIProfile) -> UIProfile:
     return UIProfile(
         source=primary.source,
-        strings=sorted(set(primary.strings) | set(extra.strings))[:150],
+        strings=keep_relevant(sorted(set(primary.strings) | set(extra.strings))),
         view_sequence=(primary.view_sequence + extra.view_sequence)[:220],
         colors=sorted(set(primary.colors) | set(extra.colors))[:40],
         asset_hashes=list(dict.fromkeys(primary.asset_hashes + extra.asset_hashes))[:25],
@@ -76,12 +78,9 @@ def extract_html_from_assets(decode_dir: Path) -> List[str]:
             continue
         if path.suffix.lower() not in (".html", ".htm", ".xhtml"):
             continue
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-            if len(text) > 50:
-                snippets.append(text[:50000])
-        except OSError:
-            continue
+        text = read_asset(path)
+        if len(text) > 50:
+            snippets.append(text[:50000])
     return snippets[:10]
 
 
@@ -100,11 +99,7 @@ def extract_js_bundles(decode_dir: Path) -> List[str]:
         name = path.name.lower()
         if name in ("cordova.js", "cordova_plugins.js", "native-bridge.js"):
             continue
-        try:
-            with path.open(encoding="utf-8", errors="replace") as file:
-                text = file.read(MAX_BUNDLE_CHARS)
-        except OSError:
-            continue
+        text = read_asset(path)
         if len(text) < 200:
             continue
         bundles.append(text)
@@ -130,11 +125,7 @@ def extract_styles_from_assets(decode_dir: Path) -> List[str]:
     for path in sorted(assets.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in (".css", ".js"):
             continue
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        hits = _COLOR_HEX_RE.findall(text)
+        hits = _COLOR_HEX_RE.findall(read_asset(path))
         if hits:
             blobs.append(" ".join(hits[:400]))
         if len(blobs) >= 15:
@@ -362,6 +353,12 @@ def build_findings(
         and corpus_verdict.banking_shape_score >= MIN_SHAPE_EVIDENCE
         and corpus_verdict.best
         and corpus_verdict.best.confidence >= CORPUS_DETECTION_THRESHOLD
+        # As for a named bank: a password manager has a login form and says
+        # "Password" too, so a weak match needs some bank's name behind it.
+        and (
+            corpus_verdict.best.confidence >= STANDALONE_THRESHOLD
+            or any(m.attribution.identity_matches for m in corpus_verdict.ranked)
+        )
     ):
         findings.append(
             {
@@ -531,13 +528,11 @@ def build_suspect_ast(
     trees: List[Optional[ViewNode]] = []
 
     if decode_dir and decode_dir.is_dir():
-        layout_dir = decode_dir / "res" / "layout"
-        if layout_dir.is_dir():
-            for layout_file in sorted(layout_dir.glob("*.xml"))[:40]:
-                try:
-                    trees.append(build_from_layout_xml(ET.parse(layout_file).getroot()))
-                except (ET.ParseError, OSError):
-                    continue
+        for layout_file in layout_files(decode_dir):
+            try:
+                trees.append(build_from_layout_xml(ET.parse(layout_file).getroot()))
+            except (ET.ParseError, OSError):
+                continue
         for html in extract_html_from_assets(decode_dir):
             trees.append(build_from_html(html))
         # A Capacitor shell's index.html is an empty mount point; the widgets
@@ -729,7 +724,7 @@ def run_vide_analysis(
         "similarity_score": round(similarity_score, 4),
         "extracted_profile": {
             "source": suspect.source,
-            "strings": list(suspect.strings[:150]),
+            "strings": list(suspect.strings[:MAX_LABELS]),
             "view_sequence": list(suspect.view_sequence[:200]),
             "colors": list(suspect.color_palette[:40]),
             "asset_hashes": list(suspect.asset_hashes[:25]),

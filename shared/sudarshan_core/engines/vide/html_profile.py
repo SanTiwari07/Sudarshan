@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import List, Set
 
+from sudarshan_core.engines.vide.relevance import keep_relevant
 from sudarshan_core.engines.vide.ui_profile import UIProfile
 
 _TAG_RE = re.compile(r"<(input|button|form|h1|h2|h3|label|select|textarea)\b", re.IGNORECASE)
@@ -39,7 +40,7 @@ def profile_from_html(html: str, source: str = "html") -> UIProfile:
 
     return UIProfile(
         source=source,
-        strings=sorted(strings)[:80],
+        strings=keep_relevant(sorted(strings)),
         view_sequence=tags[:100],
         colors=sorted(set(colors))[:20],
     )

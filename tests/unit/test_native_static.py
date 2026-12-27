@@ -356,7 +356,7 @@ def test_decode_reports_what_the_unwritten_files_say(tmp_path):
     assert facts == resource_facts(tmp_path / "all")
     assert "HTTP://pay.example.xyz" in facts["suspicious_strings"]
     written = {p.relative_to(tmp_path / "decoded").parts[1] for p in (tmp_path / "decoded/res").rglob("*.*")}
-    assert written == {"layout", "drawable"}
+    assert written == {"layout", "layout-v2", "drawable"}
 
 
 @native

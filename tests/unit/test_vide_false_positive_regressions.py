@@ -15,6 +15,9 @@ Remaining issue fixed in this audit cycle:
     not fire when string_score is below MIN_STRING_FOR_COLOR_DETECTION.
 """
 
+import pytest
+
+from sudarshan_core.engines.vide.baseline_store import get_baselines
 from sudarshan_core.engines.vide.compare import (
     DETECTION_THRESHOLD,
     MIN_STRING_FOR_COLOR_DETECTION,
@@ -24,11 +27,14 @@ from sudarshan_core.engines.vide.compare import (
     names_institution,
 )
 from sudarshan_core.engines.vide.fuzzy import fuzzy_containment, shares_any
+from sudarshan_core.engines.vide.js_bundle import extract_ui_strings
 from sudarshan_core.engines.vide.layout_extractor import (
     _parse_colors_xml,
     android_color_to_rgb_hex,
     extract_from_decode_dir,
 )
+from sudarshan_core.engines.vide.pipeline import run_vide_analysis
+from sudarshan_core.engines.vide.relevance import MAX_LABELS, keep_relevant
 from sudarshan_core.engines.vide.ui_profile import UIProfile
 from sudarshan_core.engines.vide.baseline_store import InstitutionBaseline, SOURCE_CORPUS
 
@@ -193,10 +199,55 @@ def test_the_apache_licence_does_not_name_union_bank():
     )
     assert not names_institution(union, ["the union of the acting entity and all others"])
     assert names_institution(union, ["Welcome to Union Bank"])
-    assert names_institution(union, ["UNION"])
+    assert names_institution(union, ["Union UPI"])
+    assert not names_institution(union, ["Union"])
+
+
+@pytest.mark.parametrize("label", [
+    "Axis", "Indie", "Union", "Indus Valley", "Report CSAM", "Donate to MSF", "FSS Guidelines",
+])
+def test_an_ordinary_word_is_not_a_bank_name(label):
+    """A graph has an axis, a music app an indie genre, a charity is called MSF."""
+    assert not any(names_institution(b, [label]) for b in get_baselines())
+
+
+@pytest.mark.parametrize("label", [
+    "Axis Bank", "BOB UPI", "INDIE Pay", "Welcome to YONO SBI", "PNB", "com.msf.kbank.mobile",
+])
+def test_bank_names_are_recognised(label):
+    assert any(names_institution(b, [label]) for b in get_baselines())
+
+
+def test_a_login_page_every_app_has_is_no_bank():
+    strings = [
+        "Sign In", "Remember Me", "Trouble Login?", "Forgot Password?", "Username", "Password",
+        "Login", "Continue", "Statement", "Cards", "Details", "View Details", "Settings",
+    ]
+    for colors in ([], ["#a20a3a", "#fbbc09"]):
+        result = run_vide_analysis(suspect_profile=UIProfile(source="t", strings=strings, colors=colors))
+        assert not result["visual_impersonation_detected"]
+        assert result["findings"] == []
 
 
 # ── Resource extraction ──────────────────────────────────────────────────────
+
+
+def test_filler_cannot_push_out_the_labels_a_bank_has():
+    filler = [f"!{i:04d}" for i in range(5000)]
+    kept = keep_relevant([*filler, "Welcome to YONO SBI", "Enter MPIN to login"])
+    assert len(kept) == MAX_LABELS
+    assert kept[:2] == ["Enter MPIN to login", "Welcome to YONO SBI"]
+    bundle = ";".join(f'a="Filler Label {i}"' for i in range(5000)) + ';b="Enter MPIN to login"'
+    assert "Enter MPIN to login" in extract_ui_strings(bundle)
+
+
+def test_labels_in_any_layout_are_read(tmp_path):
+    ns = 'xmlns:android="http://schemas.android.com/apk/res/android"'
+    for path in [*(f"layout/abc_{i:02}.xml" for i in range(45)), "layout/z.xml", "layout-port/a.xml"]:
+        file = tmp_path / "res" / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(f'<TextView {ns} android:text="{path}"/>', encoding="utf-8")
+    assert {"layout/z.xml", "layout-port/a.xml"} <= set(extract_from_decode_dir(tmp_path).strings)
 
 
 def _resources(tmp_path, **files):
@@ -222,6 +273,15 @@ def test_english_labels_count_when_the_default_language_is_another(tmp_path):
         tmp_path,
         values='<string name="a">Faka i-MPIN</string>',
         values_en_rIN='<string name="a">Enter MPIN</string>',
+    )
+    assert "Enter MPIN" in profile.strings
+
+
+def test_both_ways_to_name_an_english_folder_are_known(tmp_path):
+    profile = _resources(
+        tmp_path,
+        values='<string name="a">MPIN darj karen</string>',
+        **{"values_b+en+IN": '<string name="a">Enter MPIN</string>'},
     )
     assert "Enter MPIN" in profile.strings
 

@@ -69,7 +69,7 @@ def test_mobsf_cache_reuse(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_async_analysis_returns_immediately():
+async def test_async_analysis_returns_immediately(fresh_database):
     """Async endpoint enqueues without blocking on the full pipeline."""
     from app.workers.analysis_queue import create_job, enqueue
 

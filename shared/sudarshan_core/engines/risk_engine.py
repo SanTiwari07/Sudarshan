@@ -22,8 +22,10 @@ Final score is capped at 100.
 
 import logging
 import math
+from itertools import combinations
 from typing import Any, Dict, List, Optional, Tuple
 
+from sudarshan_core.engines.bfci_scorer import BFCI_WEIGHTS
 from sudarshan_core.engines.execution_assertions import (
     INCOMPLETE_EXERCISE_CONFIDENCE_PENALTY,
     VERDICT_INCOMPLETE_EXERCISE,
@@ -46,6 +48,110 @@ FAMILY_BANKING_WEIGHT: Dict[str, float] = {
     "FluBot":    0.9,
     "Unknown":   0.5,
 }
+
+# ─── Input shape ──────────────────────────────────────────────────────────────
+
+_BOOL_FLAGS = (
+    "has_accessibility_abuse", "has_sms_read_write", "has_system_alert_window",
+    "targets_indian_banks", "has_reflection", "has_concealed_payload",
+    "limited_static_visibility", "visual_impersonation_detected",
+    "signer_impersonation_detected",
+)
+_LIST_FLAGS = (
+    "dangerous_apis_found", "hardcoded_urls_ips", "indian_bank_packages_found",
+    "concealment_evidence",
+)
+
+
+def _text_list(value: Any) -> List[str]:
+    """The distinct non-empty strings in `value`, in order; [] for anything else."""
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple, set, frozenset)):
+        return []
+    return list(dict.fromkeys(v for v in value if isinstance(v, str) and v.strip()))
+
+
+def _as_dict(value: Any) -> Dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _tidy_flags(flags: Any) -> Dict[str, Any]:
+    """
+    The scoring flags as a plain dict in which every field has its proper type.
+
+    Stored cases and other engines hand these over with nulls, repeated entries
+    and wrong types. One bad field used to stop the whole score, so the app got
+    no verdict at all, and an entry listed twice was counted twice.
+    """
+    if isinstance(flags, dict):
+        raw = dict(flags)
+    else:
+        raw = {
+            name: getattr(flags, name, None)
+            for name in (*_BOOL_FLAGS, *_LIST_FLAGS, "obfuscation_score")
+        }
+    for name in _BOOL_FLAGS:
+        raw[name] = bool(raw.get(name))
+    for name in _LIST_FLAGS:
+        raw[name] = _text_list(raw.get(name))
+    raw["obfuscation_score"] = _coerce_score(
+        raw.get("obfuscation_score"), "obfuscation_score", hi=1.0
+    )
+    raw["visual_impersonation_confidence"] = _coerce_score(
+        raw.get("visual_impersonation_confidence"), "visual_impersonation_confidence", hi=1.0
+    )
+    return raw
+
+
+_RUN_LISTS = (
+    "api_calls", "network_logs", "activities_triggered", "files_accessed",
+    "evidence", "anti_analysis_events", "screenshots", "bfci_evidence",
+)
+_COVERAGE_COUNTS = (
+    "goals_total", "goals_successful", "goals_partial", "goals_failed",
+    "goals_skipped", "goals_not_reached",
+)
+
+
+def _entries(value: Any) -> List[Any]:
+    """The entries of a real list. Text or a number is not a list of findings."""
+    if not isinstance(value, (list, tuple, set, frozenset)):
+        return []
+    return [entry for entry in value if entry is not None]
+
+
+def _tidy_run(dynamic: Any) -> Optional[Dict[str, Any]]:
+    """
+    A sandbox run in which every field read here has its proper type.
+
+    A field that is absent stays absent: an older record without coverage is
+    read differently from one that covered nothing.
+    """
+    if not isinstance(dynamic, dict):
+        return None
+    run = dict(dynamic)
+    for name in _RUN_LISTS:
+        if name in run:
+            run[name] = _entries(run[name])
+    if "frida_events" in run:
+        run["frida_events"] = {
+            name: _entries(events) for name, events in _as_dict(run["frida_events"]).items()
+        }
+    if "launch_timeline" in run:
+        run["launch_timeline"] = _as_dict(run["launch_timeline"])
+    if "dynamic_coverage" in run:
+        coverage = dict(_as_dict(run["dynamic_coverage"]))
+        if coverage:
+            coverage["coverage_ratio"] = _coerce_score(
+                coverage.get("coverage_ratio"), "coverage_ratio", hi=1.0
+            )
+            coverage["limitations"] = _entries(coverage.get("limitations"))
+            for name in _COVERAGE_COUNTS:
+                coverage[name] = int(_coerce_score(coverage.get(name), name, hi=1e6))
+        run["dynamic_coverage"] = coverage
+    return run
+
 
 # ─── STEI - 5-Axis Formula (PDF Spec) ────────────────────────────────────────
 
@@ -131,17 +237,18 @@ def _axis_pr(flags: Dict[str, Any], all_permissions: Optional[List[str]] = None)
     }
     evidence: List[str] = []
     score = 0.0
-    perms = all_permissions or []
+    # One permission is one risk, however often the manifest repeats it and
+    # whether or not it is written with its prefix.
+    perms = list(dict.fromkeys(p.strip().split(".")[-1] for p in _text_list(all_permissions)))
 
-    for perm in perms:
-        short = perm.split(".")[-1]
+    for short in perms:
         w = DANGEROUS_PERMS.get(short, 0)
         if w:
             score += w
             evidence.append(f"{short}: +{w} PR")
 
     if score > 0:
-        evidence = [f"{len([p for p in perms if p.split('.')[-1] in DANGEROUS_PERMS])} "
+        evidence = [f"{len([p for p in perms if p in DANGEROUS_PERMS])} "
                     f"dangerous permission(s) (+{min(score, 100):.0f} PR)"]
     return min(score, 100.0), evidence
 
@@ -258,34 +365,36 @@ def _calculate_stei(
     # evidence. It invents nothing - PR, OB and IR are still measured - it only
     # stops counting an unknown as an acquittal.
     #
-    # Deliberately narrow: only axes that are BOTH visibility-dependent AND
-    # actually zero are dropped. A concealed sample that still declares
-    # accessibility has told us something real, and that evidence is kept.
-    excluded: List[str] = []
-    if flags.get("has_concealed_payload"):
-        for name, value in (("ct", ct), ("bt", bt)):
-            if value <= 0.0:
-                excluded.append(name)
+    # Deliberately narrow: a blind axis is dropped only when counting it would
+    # lower the score. On a concealed sample what CT and BT show is the least
+    # there can be, so it may add to the score and may not take away from it.
+    #
+    # The test used to be "exactly zero", which made the score fall as evidence
+    # was added: a concealed app scoring 46 with nothing declared dropped to
+    # about 30 the moment it also asked for the overlay permission, because the
+    # axis came back at 25/100 with 60% of the weight.
+    values = {"ct": ct, "bt": bt, "pr": pr, "ob": ob, "ir": ir}
+    blind = ("ct", "bt") if flags.get("has_concealed_payload") else ()
+
+    def average_without(dropped: Tuple[str, ...]) -> float:
+        kept = {k: w for k, w in weights.items() if k not in dropped}
+        return sum(values[k] * w for k, w in kept.items()) / sum(kept.values())
+
+    choices = [c for n in range(len(blind), -1, -1) for c in combinations(blind, n)]
+    # A blind axis at zero is always dropped; it says nothing either way.
+    choices = [c for c in choices if all(values[k] > 0 or k in c for k in blind)]
+    excluded: List[str] = list(max(choices, key=average_without))
 
     scored = {k: v for k, v in weights.items() if k not in excluded}
     total_weight = sum(scored.values())
-    if not scored or total_weight <= 0:
-        # Every axis blind. Refuse to emit a number rather than emit 0.0, which
-        # would read as "measured, and clean".
-        excluded = []
-        scored = weights
-        total_weight = sum(weights.values())
-
-    values = {"ct": ct, "bt": bt, "pr": pr, "ob": ob, "ir": ir}
-    stei = sum(values[k] * (w / total_weight) for k, w in scored.items())
-    stei = round(min(stei, 100.0), 2)
+    stei = round(min(average_without(tuple(excluded)), 100.0), 2)
 
     if excluded:
         all_evidence.append(
             "STEI axes " + "/".join(a.upper() for a in excluded) +
-            " could not be measured: the payload is concealed, so the manifest "
-            "and string pool describe a stub rather than the code that runs. "
-            "They are excluded rather than scored as zero."
+            " could not be measured in full: the payload is concealed, so the "
+            "manifest and string pool describe a stub rather than the code that "
+            "runs. They are excluded so that what is hidden does not lower the score."
         )
     axes["excluded"] = excluded
     # The renormalised weight each axis actually carried. The frontend ledger
@@ -444,18 +553,6 @@ def build_threat_scenario_table(flags: Dict[str, Any]) -> List[Dict[str, Any]]:
     return rows
 
 
-# ─── BFCI Weights (matches Sudarshan proposal) ────────────────────────────────
-
-_BFCI_WEIGHTS = {
-    "accessibility": 0.35,   # wa - present in 87% of banking trojans (ThreatFabric 2024)
-    "sms":           0.25,   # ws - OTP interception
-    "overlay":       0.20,   # wo - phishing overlay attacks
-    "banking":       0.10,   # wb - confirms banking app targeting
-    "network":       0.05,   # wn - C2 communication
-    "persistence":   0.05,   # wp - device admin / lockdown
-}
-
-
 # ─── Dynamic Score ────────────────────────────────────────────────────────────
 
 def _coerce_score(value: Any, field: str, lo: float = 0.0, hi: float = 100.0) -> float:
@@ -514,11 +611,12 @@ def _calculate_bfci_from_frida(dynamic: Dict) -> Tuple[float, List[str]]:
 
     reported_bfci = _coerce_score(dynamic.get("bfci", 0), "bfci")
 
-    # If frida_sandbox.py already computed bfci, trust the validated value
-    if reported_bfci > 0 and components:
+    # If frida_sandbox.py already computed bfci, trust the validated value. A
+    # stored case can carry the total without its parts; that is still a score.
+    if reported_bfci > 0:
         bfci = reported_bfci
         if not evidence:
-            for key, weight in _BFCI_WEIGHTS.items():
+            for key, weight in BFCI_WEIGHTS.items():
                 comp_score = components.get(key, 0.0)
                 if comp_score > 0:
                     evidence.append(
@@ -527,7 +625,7 @@ def _calculate_bfci_from_frida(dynamic: Dict) -> Tuple[float, List[str]]:
         return round(min(bfci, 100.0), 2), evidence
 
     # Recompute from components if bfci field is missing
-    bfci = sum(_BFCI_WEIGHTS.get(k, 0) * v for k, v in components.items())
+    bfci = sum(BFCI_WEIGHTS.get(k, 0) * v for k, v in components.items())
     return round(min(bfci, 100.0), 2), evidence
 
 
@@ -808,7 +906,8 @@ def reconcile_frs_breakdown(
     """
     if not frs_breakdown or not isinstance(frs_breakdown, dict):
         return frs_breakdown
-    if not dynamic_result or not isinstance(dynamic_result, dict):
+    dynamic_result = _tidy_run(dynamic_result)
+    if not dynamic_result:
         return frs_breakdown
 
     dynamic_available = bool(
@@ -816,7 +915,18 @@ def reconcile_frs_breakdown(
         or dynamic_result.get("runtime_attempted", False)
     )
     dynamic_conclusive = dynamic_available and _dynamic_run_was_conclusive(dynamic_result)
-    correlation_available = "correlation" not in (frs_breakdown.get("axes_excluded") or [])
+    used, excluded = frs_breakdown.get("axes_used"), frs_breakdown.get("axes_excluded")
+    if isinstance(used, dict) and used:
+        correlation_available = "correlation" in used
+    elif isinstance(excluded, list):
+        correlation_available = "correlation" not in excluded
+    else:
+        # A case stored before either list existed. Only a correlation score
+        # shows that a source answered; claiming a weight for it otherwise
+        # would describe a calculation that never happened.
+        correlation_available = (
+            _coerce_score(frs_breakdown.get("correlation"), "correlation") > 0
+        )
 
     axes = [
         ("stei", 0.25, True),
@@ -986,22 +1096,11 @@ def dynamic_exclusion_reason(dynamic: Optional[Dict]) -> Optional[str]:
         if status == "NO_BEHAVIOR_OBSERVED":
             return "NO_BEHAVIOR_OBSERVED"
 
-        # Observed SOMETHING, but nothing the fraud axis is made of.
-        #
-        # BFCI is computed only from the categories in BFCI_WEIGHTS. When none
-        # of them fired, a BFCI of 0.0 is not a measurement of "no fraud" - it
-        # is the absence of a measurement, and scoring it at the axis's 0.35
-        # weight reads as "we looked and it was clean".
-        #
-        # Measured on Anubis: the axis excluded gives FRS 34.44 Suspicious; the
-        # same run scored at 0.0 gives 19.38, inside the Safe band. Fifteen
-        # points were lost for successfully analysing the sample, so a dropper
-        # scored better by behaving during the window than by defeating the
-        # sandbox. risk_engine's own note names this: "observing nothing scored
-        # worse than failing to observe".
-        #
-        # This is the treatment the other inconclusive reasons already get. It
-        # does not invent a score; it declines to award one from no data.
+        # The run saw behaviour that not every app has, so it counts, and a BFCI
+        # of 0.0 lowers the score on purpose: the sandbox exercised the app and
+        # saw no fraud. Ordinary start-up events do not reach this point; see
+        # _BASELINE_EVIDENCE_CATEGORIES. A run that covered little is held up by
+        # the static floor in calculate_risk_score.
         return None
 
     # ── Why there was no UI matters more than that there was none ────────────
@@ -1145,6 +1244,21 @@ def _dynamic_run_was_conclusive(dynamic: Optional[Dict]) -> bool:
 
 
 
+def _resistance_is_all_we_saw(dynamic: Optional[Dict]) -> bool:
+    """
+    True when the run is scored only because the app fought the sandbox.
+
+    That is evidence against the app. It is not a look at what the app does, so
+    it must not lower a score or stand in for having seen the hidden code run.
+    """
+    if not isinstance(dynamic, dict) or not dynamic.get("available"):
+        return False
+    return (
+        not _dynamic_behavior_is_conclusive(dynamic)
+        and dynamic_exclusion_reason(dynamic) is None
+    )
+
+
 def _calculate_dynamic_score(dynamic: Optional[Dict]) -> Tuple[float, List[str]]:
     """
     Dynamic behavioral score dispatcher.
@@ -1171,7 +1285,11 @@ def _calculate_dynamic_score(dynamic: Optional[Dict]) -> Tuple[float, List[str]]
         # Without this the axis is included (see dynamic_exclusion_reason) at
         # 0.0, and a sample that fought the sandbox would score exactly like
         # one that sat still - the outcome the exclusion existed to prevent.
-        if score <= 0.0:
+        #
+        # It is a minimum, not a replacement for a zero: an app that fights the
+        # sandbox AND shows a little fraud must not score below one that only
+        # fights it.
+        if score < _EVASION_RESISTANCE_SCORE:
             evasion_events = sample_attributable_evasion(
                 dynamic.get("anti_analysis_events")
             )
@@ -1182,8 +1300,8 @@ def _calculate_dynamic_score(dynamic: Optional[Dict]) -> Tuple[float, List[str]]
                     f"to the app, including attempts to terminate its own "
                     f"process when instrumentation was detected. Scored "
                     f"{_EVASION_RESISTANCE_SCORE:.0f}/100 on the dynamic axis - "
-                    f"BFCI remains 0.0 because no fraud capability fired, which "
-                    f"is what the sample prevented."
+                    f"BFCI remains {score:.1f}, because the sample cut short "
+                    f"what could be observed."
                 ]
         return score, evidence
 
@@ -1209,8 +1327,8 @@ def _calculate_dynamic_score(dynamic: Optional[Dict]) -> Tuple[float, List[str]]
         evidence.append("Runtime overlay window confirmed - MobSF (BFCI component O, wo=0.20, +20)")
 
     # Network C2 (wn = 0.05 → up to +5)
-    network_logs = dynamic.get("network_logs", [])
-    if network_logs:
+    network_logs = dynamic.get("network_logs")
+    if isinstance(network_logs, list) and network_logs:
         net_contribution = min(len(network_logs) * 0.5, 5.0)
         score += net_contribution
         evidence.append(
@@ -1219,7 +1337,7 @@ def _calculate_dynamic_score(dynamic: Optional[Dict]) -> Tuple[float, List[str]]
         )
 
     # Persistence (wp = 0.05 → +5)
-    files_accessed = dynamic.get("files_accessed", [])
+    files_accessed = _text_list(dynamic.get("files_accessed"))
     suspicious_paths = [f for f in files_accessed if any(p in f for p in ["/data/data", "/sdcard/", "/system/"])]
     if suspicious_paths:
         score += min(len(suspicious_paths) * 1.0, 5.0)
@@ -1229,8 +1347,8 @@ def _calculate_dynamic_score(dynamic: Optional[Dict]) -> Tuple[float, List[str]]
         )
 
     # Screenshots - not in BFCI formula, added as bonus
-    screenshots = dynamic.get("screenshots", [])
-    if screenshots:
+    screenshots = dynamic.get("screenshots")
+    if isinstance(screenshots, list) and screenshots:
         score += 10.0
         evidence.append(f"Screen capture observed - {len(screenshots)} screenshot(s) (+10 bonus)")
 
@@ -1244,8 +1362,10 @@ def _calculate_correlation_score(correlation: Optional[Dict]) -> Tuple[float, Li
     if not correlation or not correlation.get("available"):
         return 0.0, ["No threat intelligence correlation available (no API keys configured)"]
 
-    score = correlation.get("threat_score", 0.0)
-    evidence: List[str] = correlation.get("threat_score_sources", [])
+    score = _coerce_score(correlation.get("threat_score"), "threat_score")
+    # A new list: this is the caller's own record, and adding the family line to
+    # it repeated that line in the stored case every time it was scored again.
+    evidence: List[str] = _text_list(correlation.get("threat_score_sources"))
 
     family = correlation.get("known_family")
     if family:
@@ -1330,27 +1450,20 @@ def calculate_risk_score(
     Returns:
         Full risk result dict with component scores, axes breakdown, and evidence
     """
-    # Normalize flags to dict
-    if hasattr(flags, "__dict__"):
-        flags_dict = {
-            "has_accessibility_abuse": flags.has_accessibility_abuse,
-            "has_sms_read_write": flags.has_sms_read_write,
-            "has_system_alert_window": flags.has_system_alert_window,
-            "dangerous_apis_found": flags.dangerous_apis_found,
-            "hardcoded_urls_ips": flags.hardcoded_urls_ips,
-            "targets_indian_banks": flags.targets_indian_banks,
-            "indian_bank_packages_found": getattr(flags, "indian_bank_packages_found", []),
-            "obfuscation_score": getattr(flags, "obfuscation_score", 0.0),
-            "has_reflection": getattr(flags, "has_reflection", False),
-            "has_concealed_payload": getattr(flags, "has_concealed_payload", False),
-            "concealment_evidence": getattr(flags, "concealment_evidence", []),
-            "limited_static_visibility": getattr(flags, "limited_static_visibility", False),
-        }
-    else:
-        flags_dict = flags
+    flags_dict = _tidy_flags(flags)
+    dynamic_result = _tidy_run(dynamic_result)
+    correlation_result = correlation_result if isinstance(correlation_result, dict) else None
+    family = family if isinstance(family, str) and family.strip() else "Unknown"
 
+    original_vide_result = vide_result
+    vide_result = dict(vide_result) if isinstance(vide_result, dict) else None
     if vide_result:
-        flags_dict = dict(flags_dict)
+        vide_result["signer_impersonation"] = _as_dict(vide_result.get("signer_impersonation"))
+        vide_result["vide_compare"] = _as_dict(vide_result.get("vide_compare"))
+        vide_result["visual_impersonation_confidence"] = _coerce_score(
+            vide_result.get("visual_impersonation_confidence"),
+            "visual_impersonation_confidence", hi=1.0,
+        )
         flags_dict["visual_impersonation_detected"] = bool(
             vide_result.get("visual_impersonation_detected")
         )
@@ -1444,7 +1557,14 @@ def calculate_risk_score(
     axes_excluded = [n for (n, _, _, ok) in axes if not ok]
 
     # Apply AI confidence multiplier (1.0 or 1.2)
-    ai_multiplier = max(0.5, min(ai_confidence, 1.5))
+    # An unreadable multiplier means "no adjustment", not "halve the score".
+    try:
+        ai_multiplier = float(ai_confidence)
+    except (TypeError, ValueError):
+        ai_multiplier = 1.0
+    if not math.isfinite(ai_multiplier):
+        ai_multiplier = 1.0
+    ai_multiplier = max(0.5, min(ai_multiplier, 1.5))
     final_score = min(frs * ai_multiplier, 100.0)
 
     # Compute static baseline score (excluding dynamic axis)
@@ -1458,10 +1578,11 @@ def calculate_risk_score(
     static_frs = (sum(w * v for _, w, v in static_live) / static_total_weight) if static_total_weight else 0.0
     static_score = min(static_frs * ai_multiplier, 100.0)
 
-    try:
-        _reported_bfci = float((dynamic_result or {}).get("bfci") or 0.0)
-    except (TypeError, ValueError):
-        _reported_bfci = 0.0
+    _reported_bfci = _coerce_score((dynamic_result or {}).get("bfci"), "bfci")
+    resistance_only = _resistance_is_all_we_saw(dynamic_result)
+    # What the app was seen doing, as distinct from the points it gets for
+    # fighting the sandbox.
+    behaviour_score = _reported_bfci if resistance_only else max(dynamic_score, _reported_bfci)
 
     # ── Static Floor for Incomplete Dynamic Analysis ───────────────────────────
     # A failed or incomplete dynamic run must NEVER reduce the overall risk score below
@@ -1480,6 +1601,8 @@ def calculate_risk_score(
         is_incomplete_dynamic = (
             dyn_status in _INCOMPLETE_DYNAMIC_STATUSES
             or (has_cov and (not dyn_complete or dyn_coverage_ratio < 0.5))
+            # An app that stopped the run was not looked at, whatever the status.
+            or resistance_only
         )
 
         if is_incomplete_dynamic and final_score < static_score:
@@ -1499,10 +1622,10 @@ def calculate_risk_score(
     vide_evidence: List[str] = []
     ch27_triad = False
     if vide_result:
-        for line in (vide_result.get("vide_compare") or {}).get("evidence_lines") or []:
-            vide_evidence.append(line)
-        for line in (vide_result.get("signer_impersonation") or {}).get("evidence_lines") or []:
-            vide_evidence.append(line)
+        vide_evidence.extend(_text_list(vide_result["vide_compare"].get("evidence_lines")))
+        vide_evidence.extend(
+            _text_list(vide_result["signer_impersonation"].get("evidence_lines"))
+        )
 
         # ── CH27: the On-Device Fraud triad ───────────────────────────────
         # A high-confidence visual clone, signed by someone other than the
@@ -1586,15 +1709,9 @@ def calculate_risk_score(
     #     certify a heavily obfuscated sample with a concealed payload, static
     #     accessibility and SMS flags, and 31 permissions as "Safe" at 29.49.
     # Both the computed axis score and the sandbox's reported BFCI are consulted,
-    # because the axis recomputes from bfci_components and reads 0 when a payload
-    # reports bfci without them.
-    try:
-        _reported_bfci = float((dynamic_result or {}).get("bfci") or 0.0)
-    except (TypeError, ValueError):
-        _reported_bfci = 0.0
-    payload_was_observed = dynamic_conclusive and (
-        dynamic_score >= _BFCI_SUBSTANTIVE or _reported_bfci >= _BFCI_SUBSTANTIVE
-    )
+    # because a payload can report one without the other. Points for fighting the
+    # sandbox do not count here: an app that quits has shown us nothing.
+    payload_was_observed = dynamic_conclusive and behaviour_score >= _BFCI_SUBSTANTIVE
 
     visibility_floored = False
     if band == "Safe" and flags_dict.get("has_concealed_payload") and not payload_was_observed:
@@ -1631,8 +1748,7 @@ def calculate_risk_score(
     if (
         band == "Safe"
         and stei >= _STEI_STRONG
-        and dynamic_score <= 0.0
-        and _reported_bfci <= 0.0
+        and behaviour_score <= 0.0
     ):
         band = "Suspicious"
         static_evidence_floored = True
@@ -1653,15 +1769,18 @@ def calculate_risk_score(
     # to certify as safe a sample that resisted being observed, and says so.
     evasion_floored = False
     evasion_reason = dynamic_exclusion_reason(dynamic_result) if dynamic_available else None
-    try:
-        evasion_event_count = len((dynamic_result or {}).get("anti_analysis_events") or [])
-    except TypeError:
-        evasion_event_count = 0
+    # The sandbox's own disguise is recorded in the same list, on every run and
+    # for every app. Only what the app did is evidence of evasion.
+    evasion_event_count = len(
+        sample_attributable_evasion((dynamic_result or {}).get("anti_analysis_events"))
+    )
     if (
         band == "Safe"
-        and not dynamic_conclusive
         and evasion_event_count > 0
-        and evasion_reason in {"EVASION_ONLY", "NO_UI_RENDERED", "INSTRUMENTATION_FAILED"}
+        and (
+            resistance_only
+            or evasion_reason in {"EVASION_ONLY", "NO_UI_RENDERED", "INSTRUMENTATION_FAILED"}
+        )
     ):
         band = "Suspicious"
         evasion_floored = True
@@ -1840,7 +1959,7 @@ def calculate_risk_score(
             "stei_evidence_by_axis": stei_by_axis,
         },
         "recommended_action": _get_recommended_action(band, family, flags_dict),
-        "vide_result": vide_result or {},
+        "vide_result": original_vide_result or {},
     }
 
 

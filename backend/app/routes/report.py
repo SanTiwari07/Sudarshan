@@ -12,6 +12,7 @@ Provides:
 """
 
 import asyncio
+import csv
 import json
 import logging
 import os
@@ -30,6 +31,9 @@ from pydantic import BaseModel
 from app.auth.auth import require_analyst
 from app.case_access import assert_case_visible, authorized_case_hash
 from app.db.database import find_case_ref
+from sudarshan_core.engines.report_shape import (
+    one_line, technique_id, technique_url, tidy_report,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -274,6 +278,8 @@ async def export_pdf_report(sha256: str, user: dict = Depends(require_analyst)):
 
 # ─── STIX identifiers ─────────────────────────────────────────────────────────
 
+# A sample can carry thousands of strings that look like addresses.
+_STIX_MAX_URLS = 200
 _STIX_NAMESPACE = uuid.UUID("d1a4f1b2-0000-4000-8000-5544332211aa")
 
 
@@ -295,11 +301,29 @@ def _stix_id(obj_type: str, *parts: Any) -> str:
     return f"{obj_type}--{uuid.uuid5(_STIX_NAMESPACE, name)}"
 
 
+def _stix_string(value: Any) -> str:
+    """
+    A value as a STIX pattern string literal.
+
+    The addresses come out of the app. A quote in one used to end the string
+    early, so an app could write the rest of the pattern itself.
+    """
+    text = str(value).replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{text}'"
+
+
+def _technique(label: str) -> Tuple[str, str]:
+    """The technique id a label names, and its page ("" when it names none)."""
+    found = technique_id(label)
+    return (found, technique_url(found)) if found else (label, "")
+
+
 # ─── STIX 2.1 Export ─────────────────────────────────────────────────────────
 
 def _build_stix_bundle(report: Dict[str, Any]) -> Dict:
     """Convert AnalysisResponse dict to STIX 2.1 bundle."""
-    now = datetime.now(timezone.utc).isoformat()
+    report = tidy_report(report)
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")  # STIX wants the Z
     sha256 = report.get("sha256", "")
     package = report.get("package_name", "unknown")
     family = report.get("family_classification", "Unknown")
@@ -336,16 +360,16 @@ def _build_stix_bundle(report: Dict[str, Any]) -> Dict:
         "created": now,
         "modified": now,
         "name": f"SHA256: {sha256}",
-        "pattern": f"[file:hashes.'SHA-256' = '{sha256}']",
+        "pattern": f"[file:hashes.'SHA-256' = {_stix_string(sha256)}]",
         "pattern_type": "stix",
         "valid_from": now,
         "labels": ["malicious-activity"],
-        "confidence": int(report.get("confidence", 70)),
+        "confidence": min(100, max(0, int(report.get("confidence", 70)))),
     }
     objects.append(file_indicator)
 
     # ── URL indicators ────────────────────────────────────────────────────────
-    for url in report.get("hardcoded_urls_ips", [])[:5]:
+    for url in report.get("hardcoded_urls_ips", [])[:_STIX_MAX_URLS]:
         if url.startswith("http"):
             url_ind = {
                 "type": "indicator",
@@ -354,7 +378,7 @@ def _build_stix_bundle(report: Dict[str, Any]) -> Dict:
                 "created": now,
                 "modified": now,
                 "name": f"URL: {url[:80]}",
-                "pattern": f"[url:value = '{url}']",
+                "pattern": f"[url:value = {_stix_string(url)}]",
                 "pattern_type": "stix",
                 "valid_from": now,
                 "labels": ["malicious-activity"],
@@ -364,8 +388,10 @@ def _build_stix_bundle(report: Dict[str, Any]) -> Dict:
     # ── Attack pattern (MITRE) ────────────────────────────────────────────────
     intel = report.get("intelligence_report", {}) or {}
     mitre_techniques = intel.get("mitre_techniques_used", []) if isinstance(intel, dict) else []
-    for tech in mitre_techniques[:3]:
-        tech_id = tech.split("-")[0].strip() if "-" in tech else tech
+    for tech in mitre_techniques:
+        tech_id, tech_url = _technique(tech)
+        if not tech_url:
+            continue
         ap = {
             "type": "attack-pattern",
             "spec_version": "2.1",
@@ -377,7 +403,7 @@ def _build_stix_bundle(report: Dict[str, Any]) -> Dict:
                 {
                     "source_name": "mitre-attack-mobile",
                     "external_id": tech_id,
-                    "url": f"https://attack.mitre.org/techniques/{tech_id.replace('.', '/')}/",
+                    "url": tech_url,
                 }
             ],
         }
@@ -415,6 +441,17 @@ async def export_stix(sha256: str, user: dict = Depends(require_analyst)):
     return JSONResponse(content=bundle, media_type="application/json")
 
 
+def _csv_cell(value: Any) -> str:
+    """
+    One line of text that a spreadsheet will not run.
+
+    Excel and LibreOffice treat a cell starting with = + - @ as a formula, and
+    these cells hold text the analysed app chose.
+    """
+    text = one_line(value)
+    return f"'{text}" if text[:1] in ("=", "+", "-", "@") else text
+
+
 # ─── IOC CSV Export ───────────────────────────────────────────────────────────
 
 @router.get("/report/iocs/{sha256}", response_class=PlainTextResponse)
@@ -422,34 +459,34 @@ async def export_iocs_csv(sha256: str, user: dict = Depends(require_analyst)):
     """Export IOCs as CSV for SIEM ingestion."""
     sha256, report = await authorized_report(sha256, user)
 
+    report = tidy_report(report)
     buf = StringIO()
-    buf.write("type,indicator,reputation,source,context\n")
+    rows = csv.writer(buf, lineterminator="\n")
+
+    def row(*cells: Any) -> None:
+        rows.writerow([_csv_cell(cell) for cell in cells])
+
+    row("type", "indicator", "reputation", "source", "context")
 
     # SHA256
-    buf.write(f"sha256,{sha256},malicious,Sudarshan,APK Hash\n")
+    row("sha256", sha256, "malicious", "Sudarshan", "APK Hash")
 
     # Package name
     pkg = report.get("package_name", "")
     if pkg:
-        buf.write(f"package_name,{pkg},suspicious,Sudarshan,Android Package Name\n")
+        row("package_name", pkg, "suspicious", "Sudarshan", "Android Package Name")
 
     # URLs/IPs
     for url in report.get("hardcoded_urls_ips", []):
-        buf.write(f"url,{url},suspicious,Sudarshan,Hardcoded in APK strings\n")
+        row("url", url, "suspicious", "Sudarshan", "Hardcoded in APK strings")
 
     # IOC reputation from correlator
     correlation = report.get("threat_correlation") or {}
-    ioc_rep = []
-    if hasattr(correlation, "ioc_reputation"):
-        ioc_rep = correlation.ioc_reputation or []
-    elif isinstance(correlation, dict):
-        ioc_rep = correlation.get("ioc_reputation", [])
-
-    for ioc in ioc_rep:
-        if hasattr(ioc, "indicator"):
-            buf.write(f"{ioc.type},{ioc.indicator},{ioc.reputation},{ioc.source},Threat Intelligence\n")
-        elif isinstance(ioc, dict):
-            buf.write(f"{ioc.get('type','unknown')},{ioc.get('indicator','')},{ioc.get('reputation','unknown')},{ioc.get('source','')},Threat Intelligence\n")
+    for ioc in correlation.get("ioc_reputation", []):
+        row(
+            ioc.get("type", "unknown"), ioc.get("indicator", ""),
+            ioc.get("reputation", "unknown"), ioc.get("source", ""), "Threat Intelligence",
+        )
 
     return PlainTextResponse(
         buf.getvalue(),
@@ -465,9 +502,10 @@ async def export_iocs_txt(sha256: str, user: dict = Depends(require_analyst)):
     """Export raw text list of IOC indicators (one per line)."""
     sha256, report = await authorized_report(sha256, user)
 
-    urls = report.get("hardcoded_urls_ips", []) or []
-    lines = [f"# Sudarshan IOC Export for SHA256: {sha256}", f"# Package: {report.get('package_name', '')}", ""]
-    lines.extend(urls)
+    report = tidy_report(report)
+    package = one_line(report.get("package_name", ""))
+    lines = [f"# Sudarshan IOC Export for SHA256: {sha256}", f"# Package: {package}", ""]
+    lines.extend(one_line(url) for url in report.get("hardcoded_urls_ips", []))
 
     return PlainTextResponse(
         "\n".join(lines),
@@ -480,6 +518,8 @@ async def export_iocs_txt(sha256: str, user: dict = Depends(require_analyst)):
 async def export_yara_rule(sha256: str, user: dict = Depends(require_analyst)):
     """Export dynamically generated YARA rule for this sample."""
     sha256, report = await authorized_report(sha256, user)
+
+    report = tidy_report(report)
 
     # Both the rule NAME and the string VALUES come from the APK, so both must
     # be sanitised. Previously the package name only had '.' replaced (a hyphen
@@ -589,8 +629,8 @@ async def export_mitre_mapping(sha256: str, user: dict = Depends(require_analyst
     """Export MITRE ATT&CK Mobile mapping for this sample as JSON."""
     sha256, report = await authorized_report(sha256, user)
 
-    intel = report.get("intelligence_report", {}) or {}
-    mitre_techs = intel.get("mitre_techniques_used", []) if isinstance(intel, dict) else []
+    report = tidy_report(report)
+    mitre_techs = report.get("intelligence_report", {}).get("mitre_techniques_used", [])
 
     data = {
         "sha256": sha256,
@@ -598,9 +638,9 @@ async def export_mitre_mapping(sha256: str, user: dict = Depends(require_analyst
         "matrix": "MITRE ATT&CK Mobile",
         "techniques": [
             {
-                "technique_id": t.split("-")[0].strip() if "-" in t else t,
+                "technique_id": _technique(t)[0],
                 "name": t,
-                "url": f"https://attack.mitre.org/techniques/{t.split('-')[0].strip().replace('.', '/')}/"
+                "url": _technique(t)[1],
             }
             for t in mitre_techs
         ]

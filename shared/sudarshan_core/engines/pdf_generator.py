@@ -19,6 +19,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, TypeVar, Generic
 
 from sudarshan_core.engines import report_theme as THEME
+from sudarshan_core.engines.report_shape import (
+    EVIDENCE_RECORD, SCREENSHOT, tidy_list, tidy_report,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +230,8 @@ def build_report_data(case_data: Dict[str, Any], apk_dir: Optional[Path] = None)
     Builds the authoritative ReportData internal model from the case object and disk artifacts.
     Handles missing fields honestly with status = NOT_OBSERVED / NOT_AVAILABLE.
     """
+    case_data = tidy_report(case_data)
+
     def get_val(data: Dict[str, Any], key: str, default: Any = None) -> Any:
         if not isinstance(data, dict):
             return default
@@ -255,7 +260,7 @@ def build_report_data(case_data: Dict[str, Any], apk_dir: Optional[Path] = None)
         return str(val)
 
     sha256_val = safe_str(get_val(case_data, "sha256"), "UNKNOWN_SHA256")
-    package_val = safe_str(get_val(case_data, "package_name") or get_val(case_data, "package"), "UNKNOWN_PACKAGE")
+    package_val = safe_str(get_val(case_data, "package_name") or get_val(case_data, "package"), "") or "Not recorded"
     app_val = safe_str(get_val(case_data, "app_name") or get_val(case_data, "label"), "Android Application")
     
     created_at_val = _readable_time(get_val(case_data, "created_at"))
@@ -576,8 +581,7 @@ def build_report_data(case_data: Dict[str, Any], apk_dir: Optional[Path] = None)
                 if isinstance(ev_data, dict):
                     evidence_summary = ev_data.get("summary") or {}
                     ev_data = ev_data.get("records") or []
-                if isinstance(ev_data, list):
-                    evidence_records_list = ev_data
+                evidence_records_list = tidy_list(ev_data, EVIDENCE_RECORD)
             except Exception as e:
                 logger.warning(f"Failed to parse evidence.json in {apk_dir}: {e}")
 
@@ -590,8 +594,7 @@ def build_report_data(case_data: Dict[str, Any], apk_dir: Optional[Path] = None)
                 if isinstance(scr_data, dict):
                     # flush_manifest() writes {"generated_at":..., "screenshots":[...]}
                     scr_data = scr_data.get("screenshots", [])
-                if isinstance(scr_data, list):
-                    screenshots_list = scr_data
+                screenshots_list = tidy_list(scr_data, SCREENSHOT)
             except Exception as e:
                 logger.warning(f"Failed to parse screenshots manifest in {apk_dir}: {e}")
 
@@ -936,8 +939,8 @@ def validate_report_data(report_data: ReportData) -> None:
     if not report_data.sha256.value or report_data.sha256.value == "UNKNOWN_SHA256":
         raise ReportConsistencyError("Invalid or missing SHA-256 hash in ReportData")
 
-    if not report_data.package_name.value or report_data.package_name.value == "UNKNOWN_PACKAGE":
-        raise ReportConsistencyError("Invalid or missing package name in ReportData")
+    # A damaged manifest has no package name to read. Such a file is still
+    # reported on: the hash identifies it.
 
     if report_data.final_risk_score.value < 0.0 or report_data.final_risk_score.value > 100.0:
         raise ReportConsistencyError(f"Invalid Fraud Risk Score (FRS): {report_data.final_risk_score.value}. Must be in range 0..100.")

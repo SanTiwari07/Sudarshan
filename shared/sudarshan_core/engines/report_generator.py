@@ -28,6 +28,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from sudarshan_core import brand as BRAND
+from sudarshan_core.engines.report_shape import (
+    EVIDENCE_RECORD,
+    SCREENSHOT,
+    colour,
+    technique_id,
+    technique_url,
+    tidy_list,
+    tidy_report,
+)
 from sudarshan_core.visual_evidence.report_sections import (
     build_appendix_visual_html,
     build_executive_visual_html,
@@ -983,8 +992,8 @@ def _build_stei(r: Dict) -> str:
         )
 
     formula = _get(frs_bd, "formula_used", default="static_only_frs")
-    formula_label = ("Dynamic-weighted formula" if "dynamic" in str(formula)
-                     else "Static-only formula")
+    formula_label = ("Static-only formula" if "static" in str(formula)
+                     else "Dynamic-weighted formula")
 
     return (
         f'<div class="section">'
@@ -1316,7 +1325,8 @@ def _build_static(r: Dict, idx: _FindingIndex) -> str:
     cert = _get(r, "certificate") or {}
     manifest_findings = _get(r, "manifest_findings") or []
     activities = _get(r, "activities") or []
-    services = _get(r, "services") or []
+    # The engine's result calls them `services_list`, the API `services`.
+    services = _get(r, "services_list") or _get(r, "services") or []
     receivers = _get(r, "receivers") or []
     obf = float(_get(r, "obfuscation_score", default=0))
     has_ref = bool(_get(r, "has_reflection"))
@@ -1564,11 +1574,11 @@ def _build_threat_intel(r: Dict, idx: _FindingIndex) -> str:
     if mitre_techs:
         html += '<div class="mt12"><h3>MITRE ATT&amp;CK Mobile Techniques</h3><div class="mitre-grid">'
         for tech in mitre_techs[:12]:
-            parts = str(tech).split("\u2014", 1)
-            tid = parts[0].strip()
-            tname = parts[1].strip() if len(parts) > 1 else ""
+            found = technique_id(tech)
+            tid = found or str(tech).strip()
+            tname = str(tech).strip()[len(tid):].strip(" \u2014\u2013:-")
             fid = idx.next("INTEL", f"MITRE: {str(tech)[:60]}")
-            url = f"https://attack.mitre.org/techniques/{tid.replace('.', '/')}/" if re.match(r"T\d{4}", tid) else ""
+            url = technique_url(found) if found else ""
             link = f'<a href="{url}" target="_blank">{_esc(tid)}</a>' if url else _esc(tid)
             tname_html = f'<div class="mitre-name">{_esc(tname)}</div>' if tname else ""
             html += (
@@ -1599,7 +1609,7 @@ def _build_dynamic(r: Dict, evidence_json: Optional[Dict], idx: _FindingIndex) -
 
     ev_records: List[Dict] = []
     if isinstance(evidence_json, dict):
-        ev_records = evidence_json.get("records") or []
+        ev_records = tidy_list(evidence_json.get("records"), EVIDENCE_RECORD)
 
     fraud_wf = _get(r, "fraud_workflow") or {}
     wf_stages = _get(fraud_wf, "stages") or []
@@ -1667,7 +1677,7 @@ def _build_dynamic(r: Dict, evidence_json: Optional[Dict], idx: _FindingIndex) -
                 desc_html = f'<div class="tl-desc">{desc}</div>' if desc else ""
                 html += (
                     f'<div class="tl-event">'
-                    f'<div class="tl-ts">[{fid_in}] {ts_str}{mitre_str} '
+                    f'<div class="tl-ts">[{_esc(fid_in)}] {ts_str}{mitre_str} '
                     f'<span class="sev {_sev_class(sev)}">{_esc(sev)}</span></div>'
                     f'<div class="tl-api">{api}</div>'
                     f'{desc_html}'
@@ -1780,7 +1790,9 @@ def _build_vide(r: Dict, idx: _FindingIndex) -> str:
         )
         return html
 
-    if not detected and conf < 0.2:
+    # A score without a detection is not a finding: every ordinary app resembles
+    # some bank a little, and this section used to call that impersonation.
+    if not detected:
         html += (
             '<div class="callout callout-info mt8">'
             '<strong>[VIDE-STATUS: CLEAN / NO IMPERSONATION DETECTED]</strong> '
@@ -1810,7 +1822,7 @@ def _build_vide(r: Dict, idx: _FindingIndex) -> str:
         f'<div class="finding-id">[{fid}]</div>'
         f'<div class="finding-body">'
         f'<div class="finding-title">Impersonation of {_esc(inst or "Banking Institution")}'
-        f'<span class="sev {sev_class}">{tier.upper()}</span></div>'
+        f'<span class="sev {sev_class}">{_esc(tier.upper())}</span></div>'
         f'<div class="finding-desc">'
         f'The application UI fingerprint exhibits severe structural and stylistic congruence with '
         f'<strong>{_esc(inst)}</strong> (Confidence: <strong>{conf:.1%}</strong>). '
@@ -1824,7 +1836,7 @@ def _build_vide(r: Dict, idx: _FindingIndex) -> str:
         f'<div class="info-card"><div class="info-key">Target Institution</div>'
         f'<div class="info-val">{_esc(inst or "Unknown")}</div></div>'
         f'<div class="info-card"><div class="info-key">Confidence Score</div>'
-        f'<div class="info-val">{conf:.2f} ({tier})</div></div>'
+        f'<div class="info-val">{conf:.2f} ({_esc(tier)})</div></div>'
         f'<div class="info-card"><div class="info-key">Rule Verification</div>'
         f'<div class="info-val"><span class="sev {sev_class}">VIDE-F001 MATCH</span></div></div>'
         f'</div>'
@@ -1851,8 +1863,8 @@ def _build_vide(r: Dict, idx: _FindingIndex) -> str:
         html += '<div class="mt12"><h4>Brand Palette Forensic Matches</h4>'
         html += '<table class="table-compact mt4"><thead><tr><th>Baseline Color</th><th>Suspect Color</th><th>Delta E</th><th>Verdict</th></tr></thead><tbody>'
         for m in color_matches:
-            b_hex = m.get("baseline_hex", "")
-            s_hex = m.get("suspect_hex", "")
+            b_hex = colour(m.get("baseline_hex"))
+            s_hex = colour(m.get("suspect_hex"))
             de = m.get("delta_e", 0.0)
             verdict = m.get("verdict", "")
             html += (
@@ -1895,7 +1907,7 @@ def _load_screenshot_entries(
             continue
         try:
             data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            shots = data.get("screenshots", [])
+            shots = tidy_list(data.get("screenshots"), SCREENSHOT)
             if shots:
                 entries = shots
                 break
@@ -1927,6 +1939,26 @@ def _load_screenshot_entries(
             "source": "result_fallback",
         })
     return entries
+
+
+def artifact_file(apk_dir: Optional[Path], name: Any) -> Optional[Path]:
+    """
+    The file a manifest names, only when it is inside this sample's folder.
+
+    A manifest is data: "../../.env" or an absolute path in it used to be read
+    and placed in the report as if it were a screenshot.
+    """
+    if not apk_dir or not name:
+        return None
+    try:
+        root = Path(apk_dir).resolve()
+        for candidate in (root / str(name), root / "screenshots" / Path(str(name)).name):
+            found = candidate.resolve()
+            if found.is_file() and found.is_relative_to(root):
+                return found
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def _build_visual_gallery(
@@ -1968,17 +2000,10 @@ def _build_visual_gallery(
         label = _esc(scr.get("label") or scr.get("title") or "UI capture")
         rel_fn = scr.get("filename", "")
 
-        img_path = Path(rel_fn) if rel_fn else Path()
-        if apk_dir:
-            if rel_fn:
-                img_path = apk_dir / rel_fn
-                if not img_path.exists():
-                    img_path = apk_dir / "screenshots" / Path(rel_fn).name
-            else:
-                img_path = apk_dir / "screenshots" / "missing.png"
+        img_path = artifact_file(apk_dir, rel_fn)
 
         b64_uri = ""
-        if apk_dir and img_path.exists():
+        if img_path is not None:
             try:
                 img_bytes = img_path.read_bytes()
                 b64_str = base64.b64encode(img_bytes).decode("utf-8")
@@ -2186,7 +2211,7 @@ def _build_execution_assertions(r: Dict, idx: _FindingIndex) -> str:
         body.append(
             f'<tr><td><b>{_esc(_get(row, "label", default=""))}</b></td>'
             f"<td>{mark}</td>"
-            f'<td>{_esc(str(detail or "&mdash;")[:300])}</td></tr>'
+            f'<td>{_esc(str(detail or "\u2014")[:300])}</td></tr>'
         )
     body.append("</tbody></table>")
     body.append(
@@ -2415,7 +2440,8 @@ class ReportGenerator:
     """
 
     def __init__(self, report: Dict[str, Any], apk_dir: Optional[Path] = None):
-        self.r = report
+        # Older and third-party results can hold nulls and wrong types.
+        self.r = tidy_report(report)
         self.apk_dir = Path(apk_dir) if apk_dir else None
 
     def _load_artifact(self, filename: str) -> Optional[Any]:

@@ -644,6 +644,9 @@ dependencies = [
 [[package]]
 name = "sudarshan-vide"
 version = "0.1.0"
+dependencies = [
+ "regex",
+]
 
 [[package]]
 name = "syn"

@@ -10,7 +10,7 @@ const ACHROMATIC_SATURATION: f64 = 0.12;
 
 /// `#1B4AA0`, `1b4aa0`, `#abc` or `#RRGGBBAA` (alpha is dropped).
 pub fn parse_hex(value: &str) -> Option<[u8; 3]> {
-    let value = value.trim_matches(python_space);
+    let value = crate::text::strip(value);
     let digits = value.strip_prefix('#').unwrap_or(value).as_bytes();
     if !digits.iter().all(u8::is_ascii_hexdigit) {
         return None;
@@ -21,11 +21,6 @@ pub fn parse_hex(value: &str) -> Option<[u8; 3]> {
         6 | 8 => Some([0, 2, 4].map(|i| nibble(i) * 16 + nibble(i + 1))),
         _ => None,
     }
-}
-
-/// Characters `str.strip()` removes: Unicode whitespace plus four separators.
-fn python_space(c: char) -> bool {
-    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
 }
 
 fn linearise(channel: u8) -> f64 {

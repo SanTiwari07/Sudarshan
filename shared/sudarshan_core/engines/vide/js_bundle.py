@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 from typing import Iterator, List, Optional, Set
 
+from sudarshan_core import native
 from sudarshan_core.engines.vide.view_ast import (
     ROLE_CONTAINER,
     ViewNode,
@@ -30,12 +31,16 @@ from sudarshan_core.engines.vide.view_ast import (
 )
 from sudarshan_core.engines.vide.ui_profile import UIProfile
 
+# rust-engine/vide/src/js.rs; the Python below is the fallback.
+_rust_ui_strings = native.function("js_ui_strings")
+_rust_tags = native.function("js_tags")
+
 _QUOTES = ("`", '"', "'")
 # jsx(`div`, ...) / jsxs(`h1`, ...) / createElement("div", ...) and the minified
 # sequence-expression form a bundler emits: (0,j.jsx)(`div`, ...) - note the
 # `)` between the callee and its argument list.
 _JSX_TAG_RE = re.compile(
-    r"(?:jsxs?|createElement)\s*\)?\s*\(\s*[`\"']([a-z][a-z0-9]{0,9})[`\"']"
+    r"(?:jsxs?|createElement)\s*(?:\)\s*)?\(\s*[`\"']([a-z][a-z0-9]{0,9})[`\"']"
 )
 
 # UI text is human-readable prose, not code. These reject the bundle's own
@@ -83,12 +88,18 @@ def iter_string_literals(text: str) -> Iterator[str]:
     literal after it is mispaired. In a minified bundle that silently drops the
     entire application's UI text, because framework code (which contains the
     long literals) is bundled ahead of app code.
+
+    A quote without a partner is scanned for once. Every later quote of that
+    kind before the point where the scan stopped was escaped, so scanning from
+    it would stop there too. Repeating the scan let a crafted bundle of escaped
+    quotes hold the analysis for hours.
     """
+    dead = dict.fromkeys(_QUOTES, 0)
     index = 0
     length = len(text)
     while index < length:
         quote = text[index]
-        if quote not in _QUOTES:
+        if quote not in _QUOTES or index < dead[quote]:
             index += 1
             continue
         cursor = index + 1
@@ -107,11 +118,14 @@ def iter_string_literals(text: str) -> Iterator[str]:
             yield text[index + 1 : cursor]
             index = cursor + 1
         else:
+            dead[quote] = cursor
             index += 1
 
 
 def extract_ui_strings(bundle: str) -> List[str]:
     """Human-readable UI labels from a minified JS bundle."""
+    if _rust_ui_strings:
+        return _rust_ui_strings(bundle)
     found: List[str] = []
     seen: Set[str] = set()
     for raw in iter_string_literals(bundle):
@@ -132,6 +146,8 @@ def extract_ui_strings(bundle: str) -> List[str]:
 
 def extract_jsx_tags(bundle: str) -> List[str]:
     """HTML tag names from compiled JSX / createElement calls."""
+    if _rust_tags:
+        return _rust_tags(bundle)
     return [m.group(1).lower() for m in _JSX_TAG_RE.finditer(bundle)][:_MAX_TAGS]
 
 

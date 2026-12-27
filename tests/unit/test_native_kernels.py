@@ -1,11 +1,13 @@
 """The Rust kernels must give the answers of the Python code they replace."""
 import random
+import time
+from difflib import SequenceMatcher
 from importlib import reload
 
 import pytest
 
 from sudarshan_core import native
-from sudarshan_core.engines.vide import color_match
+from sudarshan_core.engines.vide import color_match, fuzzy, js_bundle
 
 pytestmark = pytest.mark.skipif(not native.available(), reason="build rust-engine --release first")
 
@@ -50,6 +52,44 @@ def test_palette_similarity_matches_python(python_colors):
         want = color_match.palette_similarity(*case)
         assert got.pop("score") == pytest.approx(want.pop("score"), abs=1e-12)
         assert got == want
+
+
+def test_sequence_ratio_matches_difflib():
+    roles = "container text input button image list webview nav other".split()
+
+    def text():
+        kind = RNG.randrange(3)
+        if kind == 0:
+            return " ".join(RNG.choices(roles, k=RNG.randrange(90)))
+        # From 200 characters difflib starts ignoring the popular ones.
+        return "".join(RNG.choices("ab é₹\n" if kind == 1 else "abcdefgh ", k=RNG.randrange(300)))
+
+    for _ in range(1500):
+        a, b = text(), text()
+        if RNG.random() < 0.3:
+            b = a[:RNG.randrange(len(a) + 1)] + b[:20] + a[RNG.randrange(len(a) + 1):]
+        assert fuzzy.sequence_ratio(a, b) == SequenceMatcher(None, a, b).ratio()
+
+
+def test_js_scanner_matches_python(monkeypatch):
+    parts = ["`", '"', "'", "\\", "\n", "Login", "Sign In", "jsx(", "jsxs)(", "createElement (", "div", "h1",
+             " ", "\x1c", "\u2003", "é", "₹", "’", "(", ")", "flex", "12px", "A_B", "https:", "x" * 30, "Pay 5%"]
+    bundles = ["".join(RNG.choices(parts, k=RNG.randrange(25))) for _ in range(20000)]
+    rust = [(js_bundle.extract_ui_strings(b), js_bundle.extract_jsx_tags(b)) for b in bundles]
+    monkeypatch.setattr(js_bundle, "_rust_ui_strings", None)
+    monkeypatch.setattr(js_bundle, "_rust_tags", None)
+    assert rust == [(js_bundle.extract_ui_strings(b), js_bundle.extract_jsx_tags(b)) for b in bundles]
+
+
+@pytest.mark.parametrize("rust", [True, False])
+def test_a_crafted_bundle_cannot_stall_the_scan(monkeypatch, rust):
+    if not rust:
+        monkeypatch.setattr(js_bundle, "_rust_ui_strings", None)
+        monkeypatch.setattr(js_bundle, "_rust_tags", None)
+    started = time.perf_counter()
+    assert js_bundle.extract_ui_strings("a=`Login`;`" + "\\`" * 200_000) == ["Login"]
+    assert js_bundle.extract_jsx_tags("jsx" + " " * 200_000 + ";jsx(`div`") == ["div"]
+    assert time.perf_counter() - started < 5
 
 
 def test_python_path_can_be_forced(monkeypatch):

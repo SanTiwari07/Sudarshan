@@ -28,6 +28,8 @@ import re
 from difflib import SequenceMatcher
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from sudarshan_core import native
+
 try:  # pragma: no cover - exercised by whichever path is installed
     from rapidfuzz import fuzz as _rf_fuzz
     from rapidfuzz import process as _rf_process
@@ -53,6 +55,15 @@ _PROCESSOR = _rf_utils.default_process if HAVE_RAPIDFUZZ else None
 MATCH_THRESHOLD = 82.0
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+_rust_ratio = native.function("sequence_ratio")
+
+
+def sequence_ratio(a: str, b: str) -> float:
+    """``SequenceMatcher(None, a, b).ratio()``, from Rust when it is built."""
+    if _rust_ratio:
+        return _rust_ratio(a, b)
+    return SequenceMatcher(None, a, b).ratio()
 
 
 def normalize(value: str) -> str:

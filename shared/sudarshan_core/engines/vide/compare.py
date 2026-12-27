@@ -20,14 +20,13 @@ certificate that are not the bank's.
 
 from __future__ import annotations
 
-from difflib import SequenceMatcher
 from typing import Dict, List, Optional, Sequence
 
 from sudarshan_core.engines.vide.baseline_store import InstitutionBaseline, shortlist_baselines
 from sudarshan_core.engines.vide.color_match import describe_color_match, palette_similarity
 from sudarshan_core.engines.vide.discriminative import _phrase_key, _raw_identity_keys
 from sudarshan_core.engines.vide.forensics import build_forensic_breakdown
-from sudarshan_core.engines.vide.fuzzy import fuzzy_containment, label_weights
+from sudarshan_core.engines.vide.fuzzy import fuzzy_containment, label_weights, sequence_ratio
 from sudarshan_core.engines.vide.ui_profile import UIProfile, VIDECompareResult
 from sudarshan_core.engines.vide.view_ast import normalize_view_sequence
 
@@ -110,7 +109,7 @@ def _tree_similarity(a: Sequence[str], b: Sequence[str]) -> float:
         return 0.0
     sa = " ".join(normalize_view_sequence(a)[:80])
     sb = " ".join(normalize_view_sequence(b)[:80])
-    return SequenceMatcher(None, sa, sb).ratio()
+    return sequence_ratio(sa, sb)
 
 
 def claims_official_identity(

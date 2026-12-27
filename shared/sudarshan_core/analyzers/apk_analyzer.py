@@ -452,9 +452,11 @@ def _androguard_analysis(apk_path: str) -> AndroguardOutput:
                 if method_name == want_method and want_class in class_name:
                     found.add(reported)
 
-            # Name-only matchers (unambiguous identifiers).
+            # Unambiguous identifiers, in the method or its class name. The Rust
+            # scanner reports both, and the verdict must not depend on which
+            # of the two analyzers ran.
             for reported in ("addJavascriptInterface", "DexClassLoader", "PathClassLoader"):
-                if reported not in found and reported in method_name:
+                if reported not in found and (reported in method_name or reported in class_name):
                     found.add(reported)
 
             # Reflection detection

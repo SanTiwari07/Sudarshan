@@ -49,6 +49,25 @@ def test_injected_analyzer(tmp_path, monkeypatch):
     assert apk_analyzer.analyze_apk(str(apk)).engine == "androguard"
 
 
+def test_fallback_reports_a_class_loader_the_app_defines(tmp_path, monkeypatch):
+    apk = tmp_path / "fake.apk"
+    apk.touch()
+    app = Mock()
+    app.get_package.return_value = "example.test"
+    app.get_permissions.return_value = []
+    app.get_services.return_value = []
+    app.get_app_name.return_value = "Test"
+    app.get_androidversion_name.return_value = "4"
+    method = Mock()
+    method.get_method.return_value.get_name.return_value = "load"
+    method.get_method.return_value.get_class_name.return_value = "Lcom/evil/MyDexClassLoader;"
+    analysis = Mock()
+    analysis.get_methods.return_value = [method]
+    analysis.get_external_classes.return_value = []
+    monkeypatch.setattr(apk_analyzer, "AnalyzeAPK", lambda p: (app, [], analysis))
+    assert apk_analyzer.analyze_apk(str(apk)).flags.dangerous_apis_found == ["DexClassLoader"]
+
+
 def test_timeout(monkeypatch):
     monkeypatch.setenv("SUDARSHAN_STATIC_BIN", "override")
     def timeout(args, **kwargs):

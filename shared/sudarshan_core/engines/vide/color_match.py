@@ -32,6 +32,14 @@ import math
 import re
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+from sudarshan_core import native
+
+# rust-engine/vide/src/color.rs. The Python versions below are the fallback and
+# the reference its tests compare against.
+_rust_distance = native.function("color_distance")
+_rust_is_brand = native.function("is_brand_color")
+_rust_nearest = native.function("nearest_colors")
+
 _HEX_RE = re.compile(r"^#?([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$")
 
 # ΔE₂₀₀₀ below which two colours read as "the same brand colour", and the ΔE at
@@ -186,6 +194,8 @@ def delta_e_2000(
 
 def color_distance(a: str, b: str) -> float:
     """Perceptual distance between two hex colours as CIE ΔE₂₀₀₀."""
+    if _rust_distance:
+        return _rust_distance(a or "", b or "")
     rgb_a = parse_hex(a)
     rgb_b = parse_hex(b)
     if rgb_a is None or rgb_b is None:
@@ -197,6 +207,8 @@ def color_distance(a: str, b: str) -> float:
 
 def is_brand_color(value: str) -> bool:
     """Reject achromatic colours, which cannot attribute an app to a bank."""
+    if _rust_is_brand:
+        return _rust_is_brand(value or "")
     rgb = parse_hex(value)
     if rgb is None:
         return False
@@ -252,18 +264,30 @@ def describe_color_match(match: Dict[str, object]) -> str:
     )
 
 
+def nearest_colors(
+    colors: Sequence[str], palette: Sequence[str]
+) -> List[Tuple[Optional[str], float]]:
+    """Closest palette entry to each colour, with its raw ΔE₂₀₀₀."""
+    if _rust_nearest:
+        found = _rust_nearest([c or "" for c in colors], [c or "" for c in palette])
+        return [(palette[hit[0]], hit[1]) if hit else (None, float("inf")) for hit in found]
+    out: List[Tuple[Optional[str], float]] = []
+    for color in colors:
+        best: Optional[str] = None
+        best_distance = float("inf")
+        for candidate in palette:
+            distance = color_distance(color, candidate)
+            if distance < best_distance:
+                best_distance = distance
+                best = candidate
+        out.append((best, best_distance))
+    return out
+
+
 def best_match(color: str, palette: Sequence[str]) -> Tuple[Optional[str], float]:
     """Closest palette entry to ``color`` and its match score."""
-    best: Optional[str] = None
-    best_distance = float("inf")
-    for candidate in palette:
-        distance = color_distance(color, candidate)
-        if distance < best_distance:
-            best_distance = distance
-            best = candidate
-    if best is None or best_distance == float("inf"):
-        return None, 0.0
-    return best, match_score(best_distance)
+    [(best, distance)] = nearest_colors([color], palette)
+    return best, match_score(distance)
 
 
 def palette_similarity(
@@ -292,11 +316,13 @@ def palette_similarity(
 
     matches: List[Dict[str, object]] = []
     total = 0.0
-    for target in brand_targets:
-        found, score = best_match(target, suspect_brand)
+    for target, (found, raw_distance) in zip(
+        brand_targets, nearest_colors(brand_targets, suspect_brand)
+    ):
+        score = match_score(raw_distance)
         total += score
         if score > 0:
-            distance = round(color_distance(target, found or ""), 2)
+            distance = round(raw_distance, 2)
             matches.append(
                 {
                     "baseline": target,

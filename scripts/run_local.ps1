@@ -171,13 +171,14 @@ function Wait-ForHealth {
 
 function Build-StaticEngine {
     # Without the Rust reader scans still work, through the slower Python one.
+    # Cargo returns at once when the build is current. An old one is not harmless:
+    # the services reject its output and quietly fall back to Python.
     $crate = Join-Path $Root "rust-engine"
-    if (Test-Path (Join-Path $crate "target\release\sudarshan-static.exe")) { return }
     if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
         Write-Host "      INFO Rust is not installed -- static scans will be slower (https://rustup.rs)." -ForegroundColor DarkGray
         return
     }
-    Write-Host "[+]   Building the static engine (first run only) ..." -ForegroundColor Yellow
+    Write-Host "[+]   Building the Rust engine (slow on the first run only) ..." -ForegroundColor Yellow
     $build = Start-Process -FilePath "cargo" -WorkingDirectory $crate -NoNewWindow -Wait -PassThru `
         -ArgumentList @("build", "--release", "--locked")
     if ($build.ExitCode -ne 0) {

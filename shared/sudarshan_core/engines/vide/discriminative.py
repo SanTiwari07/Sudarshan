@@ -67,6 +67,7 @@ from sudarshan_core.engines.vide.color_match import (
     IDENTICAL_DELTA_E,
     color_distance,
     is_brand_color,
+    nearest_colors,
 )
 
 #: ΔE₂₀₀₀ bounds for the *attribution* colour curve, deliberately tighter than
@@ -570,20 +571,6 @@ def weighted_label_containment(
     return earned / available, sorted(matched)
 
 
-def _closest(color: str, palette: Sequence[str]) -> Tuple[Optional[str], float]:
-    """Nearest palette entry to ``color`` and its raw ΔE₂₀₀₀."""
-    best: Optional[str] = None
-    best_distance = float("inf")
-    for candidate in palette:
-        distance = color_distance(color, candidate)
-        if distance < best_distance:
-            best_distance = distance
-            best = candidate
-    if best is None or best_distance == float("inf"):
-        return None, float("inf")
-    return best, best_distance
-
-
 def weighted_palette_match(
     suspect_colors: Sequence[str],
     weights: Dict[str, float],
@@ -613,8 +600,8 @@ def weighted_palette_match(
 
     earned = 0.0
     matches: List[Dict[str, object]] = []
-    for target, weight in weights.items():
-        found, raw_distance = _closest(target, suspect_brand)
+    nearest = nearest_colors(list(weights), suspect_brand)
+    for (target, weight), (found, raw_distance) in zip(weights.items(), nearest):
         if found is None:
             continue
         score = attribution_color_score(raw_distance)

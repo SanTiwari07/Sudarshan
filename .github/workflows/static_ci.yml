@@ -36,8 +36,8 @@ jobs:
       - name: Build and test the Rust static engine
         working-directory: rust-engine
         run: |
-          cargo test --release --locked
-          cargo build --release --locked
+          cargo test --release --locked --workspace
+          cargo build --release --locked --workspace
 
       # Exclude dynamic analysis tests which require Android emulator/Frida
       - name: Run Unit Tests

@@ -214,3 +214,14 @@ def test_a_sample_cannot_hide_behind_a_library_name():
 
     thief = _fact("androidx.core.Thief", "android.telephony.SmsMessage.getMessageBody")
     assert _class_findings([thief]).fraud_class_hits == ["OTP_HARVEST:androidx.core.Thief"]
+
+
+@native
+def test_androguard_fallback_reports_the_same_class_loaders():
+    sample = BASE.parents[1] / "fixtures" / "Vulnerable" / "InsecureBankv2.apk"
+    if not sample.is_file() or apk_analyzer.AnalyzeAPK is None:
+        pytest.skip("reference APK or androguard unavailable")
+    rust = apk_analyzer._native_analysis(str(sample))
+    fallback = apk_analyzer._androguard_analysis(str(sample))
+    assert "DexClassLoader" in fallback.flags.dangerous_apis_found
+    assert rust.flags == fallback.flags

@@ -476,10 +476,9 @@ def _androguard_analysis(apk_path: str) -> AndroguardOutput:
             for ext in dx.get_external_classes():
                 cls = ext.get_vm_class().get_name() if hasattr(ext, "get_vm_class") else str(ext)
                 for meth in ext.get_methods():
-                    try:
-                        name = meth.get_name()
-                    except Exception:
-                        continue
+                    # MethodAnalysis has `name`; calling get_name() raised for
+                    # every method, so class loaders were never reported.
+                    name = meth.name
                     for reported, (want_class, want_method) in _CLASS_QUALIFIED.items():
                         if name == want_method and want_class in str(cls):
                             found.add(reported)

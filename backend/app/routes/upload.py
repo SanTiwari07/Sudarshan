@@ -1656,7 +1656,12 @@ async def cancel_analysis_job(job_id: str, user: dict = Depends(require_analyst)
         raise HTTPException(status_code=404, detail="Job not found.")
     assert_job_visible(user, job)
 
-    await cancel_job(job_id)
+    if not await cancel_job(job_id):
+        return {
+            "job_id": job_id,
+            "status": job["status"],
+            "message": "The analysis had already ended.",
+        }
     return {
         "job_id": job_id,
         "status": "cancelled",

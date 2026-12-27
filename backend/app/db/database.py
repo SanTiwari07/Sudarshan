@@ -1027,11 +1027,21 @@ async def load_analysis_job(job_id: str) -> Optional[Dict[str, Any]]:
 
 # ─── Durable Canonical Analysis (Phase 5) ────────────────────────────────────
 
-async def get_canonical_analysis(fingerprint: str) -> Optional[Dict[str, Any]]:
+_CANONICAL_STATE = (
+    "fingerprint, sha256, status, progress_pct, current_stage, error, claimed_by, claimed_at, "
+    "lease_expires_at, last_heartbeat_at, attempt_count, max_attempts"
+)
+
+
+async def get_canonical_analysis(
+    fingerprint: str, with_result: bool = True
+) -> Optional[Dict[str, Any]]:
+    """A run and its state. The result can be megabytes, so polls leave it out."""
+    columns = "*" if with_result else _CANONICAL_STATE
     async with _connect() as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
-            "SELECT * FROM canonical_analyses WHERE fingerprint = ?", (fingerprint,)
+            f"SELECT {columns} FROM canonical_analyses WHERE fingerprint = ?", (fingerprint,)
         ) as cur:
             row = await cur.fetchone()
     if not row:
@@ -1106,11 +1116,206 @@ async def update_canonical_analysis(fingerprint: str, updates: Dict[str, Any]) -
         )
         await db.commit()
 
+# A ticket (one row of analysis_jobs) is one analyst's request. It waits on a
+# canonical analysis, the run itself, which other tickets may share. A ticket
+# that has reached one of these is settled and never changes again.
+SETTLED_JOB = ("done", "failed", "cancelled", "COMPLETED", "FAILED", "CANCELLED")
+_SETTLED_SQL = ", ".join(f"'{s}'" for s in SETTLED_JOB)
+_TICKET_FOR = {"COMPLETED": "done", "FAILED": "failed", "CANCELLED": "cancelled"}
+
+
+async def queue_analysis(job: Dict[str, Any], force: bool = True) -> bool:
+    """
+    Store a ticket and start its canonical analysis unless one is under way.
+
+    True when the analysis was queued, False when the ticket joined one. Both
+    writes are one transaction and the decision is made by the database. It used
+    to be read first and written after, so two uploads of the same app could
+    both see "finished" and the second put a running analysis back in the queue,
+    where another worker ran it a second time.
+    """
+    async with _connect() as db:
+        await db.execute(
+            """
+            INSERT INTO analysis_jobs
+                (job_id, status, sha256, analyst_id, queued_at, canonical_fingerprint)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(job_id) DO UPDATE SET
+                status=excluded.status,
+                sha256=excluded.sha256,
+                analyst_id=excluded.analyst_id,
+                canonical_fingerprint=excluded.canonical_fingerprint
+            """,
+            (
+                job["job_id"], job["status"], job["sha256"], job.get("analyst_id"),
+                job["queued_at"], job["canonical_fingerprint"],
+            ),
+        )
+        # The last result stays until the new run replaces it: earlier tickets
+        # for the same app still show it.
+        busy = "'QUEUED', 'PROCESSING', 'RETRYING'" + ("" if force else ", 'COMPLETED'")
+        cur = await db.execute(
+            f"""
+            INSERT INTO canonical_analyses
+                (fingerprint, sha256, status, progress_pct, current_stage, attempt_count, max_attempts)
+            VALUES (?, ?, 'QUEUED', 5, 'QUEUED', 0, 3)
+            ON CONFLICT(fingerprint) DO UPDATE SET
+                status='QUEUED', progress_pct=5, current_stage='QUEUED', error=NULL,
+                attempt_count=0, claimed_by=NULL, claimed_at=NULL,
+                lease_expires_at=NULL, last_heartbeat_at=NULL
+            WHERE canonical_analyses.status NOT IN ({busy})
+            """,
+            (job["canonical_fingerprint"], job["sha256"]),
+        )
+        queued = cur.rowcount > 0
+        if not queued and not force:
+            # Joined a finished analysis: its result is already there.
+            await db.execute(
+                "UPDATE analysis_jobs SET status='done', completed_at=? WHERE job_id=? AND EXISTS "
+                "(SELECT 1 FROM canonical_analyses WHERE fingerprint=? AND status='COMPLETED')",
+                (job["queued_at"], job["job_id"], job["canonical_fingerprint"]),
+            )
+        await db.commit()
+    return queued
+
+
+async def finish_canonical_analysis(
+    fingerprint: str,
+    status: str,
+    *,
+    claimed_by: Optional[str] = None,
+    result: Optional[Dict[str, Any]] = None,
+    error: Optional[str] = None,
+) -> bool:
+    """
+    End a run and settle every ticket waiting on it, in one transaction.
+
+    The tickets used to stay "queued" for good. They count towards
+    MAX_QUEUE_DEPTH, so after that many uploads the service refused all others.
+
+    With `claimed_by`, only the worker that still holds the run may end it. A
+    worker that lost its lease, or whose run was cancelled and queued again,
+    must not end the run that took its place.
+    """
+    now = datetime.now(timezone.utc).isoformat()
+    owner_sql, owner = ("AND claimed_by = ? AND status = 'PROCESSING'", (claimed_by,)) if claimed_by else ("", ())
+    async with _connect() as db:
+        if status == "COMPLETED":
+            cur = await db.execute(
+                "UPDATE canonical_analyses SET status='COMPLETED', progress_pct=100, "
+                "current_stage='COMPLETED', error=NULL, result_json=? "
+                f"WHERE fingerprint=? {owner_sql}",
+                (json.dumps(result, default=str), fingerprint, *owner),
+            )
+        else:
+            cur = await db.execute(
+                f"UPDATE canonical_analyses SET status=?, error=? WHERE fingerprint=? {owner_sql}",
+                (status, error, fingerprint, *owner),
+            )
+        ended = cur.rowcount > 0
+        if ended:
+            await db.execute(
+                "UPDATE analysis_jobs SET status=?, completed_at=?, error=? "
+                f"WHERE canonical_fingerprint=? AND status NOT IN ({_SETTLED_SQL})",
+                (_TICKET_FOR[status], now, error, fingerprint),
+            )
+        await db.commit()
+    return ended
+
+
+async def requeue_canonical_analysis(fingerprint: str, claimed_by: str) -> None:
+    """Put back a run this worker cannot finish because the service is stopping."""
+    async with _connect() as db:
+        await db.execute(
+            "UPDATE canonical_analyses SET status='QUEUED', claimed_by=NULL, claimed_at=NULL, "
+            "lease_expires_at=NULL, attempt_count=CASE WHEN attempt_count > 0 THEN attempt_count - 1 ELSE 0 END "
+            "WHERE fingerprint=? AND claimed_by=? AND status='PROCESSING'",
+            (fingerprint, claimed_by),
+        )
+        await db.commit()
+
+
+async def cancel_analysis_ticket(job_id: str) -> Tuple[bool, Optional[str]]:
+    """
+    Cancel one ticket. Returns (cancelled, fingerprint of a run to stop).
+
+    The run is stopped only when nobody else is waiting on it. Cancelling used
+    to stop the shared run, so one analyst could end another's analysis.
+    """
+    now = datetime.now(timezone.utc).isoformat()
+    async with _connect() as db:
+        cur = await db.execute(
+            "UPDATE analysis_jobs SET status='cancelled', completed_at=? "
+            f"WHERE job_id=? AND status NOT IN ({_SETTLED_SQL})",
+            (now, job_id),
+        )
+        if cur.rowcount == 0:
+            await db.rollback()
+            return False, None
+        async with db.execute(
+            "SELECT canonical_fingerprint FROM analysis_jobs WHERE job_id=?", (job_id,)
+        ) as found:
+            row = await found.fetchone()
+        fingerprint = row[0] if row else None
+        stopped = 0
+        if fingerprint:
+            cur = await db.execute(
+                "UPDATE canonical_analyses SET status='CANCELLED' WHERE fingerprint=? "
+                "AND status IN ('QUEUED', 'PROCESSING', 'RETRYING') AND NOT EXISTS "
+                "(SELECT 1 FROM analysis_jobs WHERE canonical_fingerprint=? "
+                f"AND status NOT IN ({_SETTLED_SQL}))",
+                (fingerprint, fingerprint),
+            )
+            stopped = cur.rowcount
+        await db.commit()
+    return True, fingerprint if stopped else None
+
+
+async def settle_abandoned_jobs(upload_hours: int = 6) -> int:
+    """
+    Free the queue slots nothing is going to free any more.
+
+    Runs that used up their attempts (each one ended with the process dying),
+    tickets left behind by versions that never settled them, and uploads that
+    were cut off by a restart.
+    """
+    from datetime import timedelta
+
+    now = datetime.now(timezone.utc)
+    stale = (now - timedelta(hours=upload_hours)).isoformat()
+    settled = 0
+    async with _connect() as db:
+        await db.execute(
+            "UPDATE canonical_analyses SET status='FAILED', "
+            "error='The analysis stopped without finishing on every attempt.' "
+            "WHERE status='PROCESSING' AND lease_expires_at < ? AND attempt_count >= max_attempts",
+            (now.isoformat(),),
+        )
+        for run, ticket in _TICKET_FOR.items():
+            cur = await db.execute(
+                "UPDATE analysis_jobs SET status=?, completed_at=?, error=(SELECT error FROM "
+                "canonical_analyses WHERE fingerprint=analysis_jobs.canonical_fingerprint) "
+                f"WHERE status NOT IN ({_SETTLED_SQL}) AND canonical_fingerprint IN "
+                "(SELECT fingerprint FROM canonical_analyses WHERE status=?)",
+                (ticket, now.isoformat(), run),
+            )
+            settled += max(0, cur.rowcount)
+        cur = await db.execute(
+            "UPDATE analysis_jobs SET status='failed', completed_at=?, error='upload interrupted' "
+            "WHERE status='UPLOADING' AND queued_at < ?",
+            (now.isoformat(), stale),
+        )
+        settled += max(0, cur.rowcount)
+        await db.commit()
+    return settled
+
+
 async def get_analysis_jobs_by_canonical(fingerprint: str) -> List[Dict[str, Any]]:
     async with _connect() as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
-            "SELECT * FROM analysis_jobs WHERE canonical_fingerprint = ?", (fingerprint,)
+            "SELECT * FROM analysis_jobs WHERE canonical_fingerprint = ? ORDER BY queued_at",
+            (fingerprint,),
         ) as cur:
             rows = await cur.fetchall()
     return [dict(r) for r in rows]
@@ -1136,7 +1341,7 @@ async def claim_next_canonical_job(worker_id: str, lease_seconds: int = 900) -> 
                     SELECT fingerprint
                     FROM canonical_analyses
                     WHERE status = 'QUEUED' 
-                       OR (status = 'PROCESSING' AND lease_expires_at < ?)
+                       OR (status = 'PROCESSING' AND lease_expires_at < ? AND attempt_count < max_attempts)
                        OR (status = 'RETRYING' AND attempt_count < max_attempts)
                     ORDER BY attempt_count ASC
                     LIMIT 1
@@ -1147,7 +1352,7 @@ async def claim_next_canonical_job(worker_id: str, lease_seconds: int = 900) -> 
             row = await cur.fetchone()
             if row:
                 await db.commit()
-                return await get_canonical_analysis(row[0])
+                return await get_canonical_analysis(row[0], with_result=False)
             return None
         else:
             await db.execute("BEGIN IMMEDIATE")
@@ -1155,7 +1360,7 @@ async def claim_next_canonical_job(worker_id: str, lease_seconds: int = 900) -> 
                 cur = await db.execute("""
                     SELECT fingerprint FROM canonical_analyses
                     WHERE status = 'QUEUED'
-                       OR (status = 'PROCESSING' AND lease_expires_at < ?)
+                       OR (status = 'PROCESSING' AND lease_expires_at < ? AND attempt_count < max_attempts)
                        OR (status = 'RETRYING' AND attempt_count < max_attempts)
                     ORDER BY attempt_count ASC
                     LIMIT 1
@@ -1170,7 +1375,7 @@ async def claim_next_canonical_job(worker_id: str, lease_seconds: int = 900) -> 
                         WHERE fingerprint = ?
                     """, (worker_id, now_iso, now_iso, lease_expires, fp))
                     await db.commit()
-                    return await get_canonical_analysis(fp)
+                    return await get_canonical_analysis(fp, with_result=False)
                 else:
                     await db.rollback()
                     return None

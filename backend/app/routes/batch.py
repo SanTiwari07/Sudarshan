@@ -203,14 +203,9 @@ async def create_batch_endpoint(
             object_key, sha256 = await _receive_apk(f)
             received.append((object_key, sha256, f.filename or "unknown.apk"))
         except HTTPException:
-            # Clean up already-received files and re-raise
-            from sudarshan_core.storage.artifact_storage import get_storage
-            storage = get_storage()
-            for obj_k, _, _ in received:
-                try:
-                    await storage.delete(obj_k)
-                except Exception:
-                    pass
+            # The files already received stay. They are stored under their hash,
+            # so one of them may belong to a finished case or to an analysis that
+            # is running now; deleting it took the app away from both.
             raise
 
     total_jobs = len(received)

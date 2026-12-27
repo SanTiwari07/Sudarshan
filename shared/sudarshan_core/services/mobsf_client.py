@@ -168,10 +168,21 @@ def _tidy(raw: Any) -> Dict[str, Any]:
     return raw
 
 
-def _names(items: List[Any]) -> List[str]:
-    """Component and address lists hold either names or records with a name."""
-    names = (i.get("name") or i.get("email") if isinstance(i, dict) else i for i in items)
-    return [n for n in names if isinstance(n, str) and n]
+def _names(items: List[Any], keys: tuple[str, ...] = ("name",)) -> List[str]:
+    """Component and address lists hold either strings or records with a string key."""
+    out: List[str] = []
+    for item in items:
+        if isinstance(item, str):
+            value: Any = item
+        elif isinstance(item, dict):
+            # Take the first populated key; a non-string value is ignored rather
+            # than falling through or being unwrapped again.
+            value = next((item[k] for k in keys if item.get(k) not in (None, "")), None)
+        else:
+            continue
+        if isinstance(value, str) and value:
+            out.append(value)
+    return out
 
 
 def _empty_report() -> Dict[str, Any]:
@@ -585,34 +596,34 @@ class MobSFClient:
         # Also pick up components with explicit exported=true in the raw manifest
         for act in raw.get("activities", []):
             if isinstance(act, dict) and act.get("exported") in (True, "true", "True"):
-                name = act.get("name", "")
-                if name and name not in exported_acts:
+                name = act.get("name")
+                if isinstance(name, str) and name and name not in exported_acts:
                     exported_acts.append(name)
-        report["exported_activities"] = _names(exported_acts)
+        report["exported_activities"] = exported_acts
 
         exported_svcs: List[str] = []
         for svc in raw.get("services", []):
             if isinstance(svc, dict):
                 if svc.get("exported") in (True, "true", "True"):
-                    name = svc.get("name", "")
-                    if name:
+                    name = svc.get("name")
+                    if isinstance(name, str) and name:
                         exported_svcs.append(name)
             elif isinstance(svc, str) and "exported" in svc.lower():
                 exported_svcs.append(svc)
-        report["exported_services"] = _names(exported_svcs)
+        report["exported_services"] = exported_svcs
 
         exported_rcvs: List[str] = []
         for rcv in raw.get("receivers", []):
             if isinstance(rcv, dict):
                 if rcv.get("exported") in (True, "true", "True"):
-                    name = rcv.get("name", "")
-                    if name:
+                    name = rcv.get("name")
+                    if isinstance(name, str) and name:
                         exported_rcvs.append(name)
-        report["exported_receivers"] = _names(exported_rcvs)
+        report["exported_receivers"] = exported_rcvs
 
         report["urls"] = raw.get("urls", [])
         report["domains"] = raw.get("domains", {})
-        report["emails"] = _names(raw.get("emails", []))
+        report["emails"] = _names(raw.get("emails", []), ("email", "name"))
         report["firebase_urls"] = [
             url for url in raw.get("firebase_urls", []) if isinstance(url, str)
         ]

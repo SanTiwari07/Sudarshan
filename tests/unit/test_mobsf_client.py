@@ -105,3 +105,40 @@ def test_findings_defaults_invalid_optional_list_field():
     assert len(parsed) == 1
     assert parsed[0]["title"] == "Bad files list"
     assert parsed[0]["files"] == []
+
+
+def test_parse_report_ignores_non_string_component_names_while_keeping_valid_records():
+    raw = {
+        "activities": [
+            {"name": {"name": "X"}, "exported": True},
+            {"name": False, "email": "fake@example.com", "exported": True},
+            {"name": "com.ok.Act", "exported": True},
+        ],
+        "services": [
+            {"name": {"name": "Y"}, "exported": "true"},
+            {"name": "com.ok.Svc", "exported": "true"},
+        ],
+        "receivers": [
+            {"name": {"email": "Z"}, "exported": True},
+            {"name": "com.ok.Rcv", "exported": True},
+        ],
+        "providers": [
+            {"name": {"name": "P"}},
+            {"name": "com.ok.Prov"},
+        ],
+        "emails": [
+            {"email": "sec@example.com"},
+            {"name": "alt@example.com"},
+            "direct@example.com",
+            {"email": {"email": "nested@example.com"}},
+        ],
+    }
+    report = MobSFClient()._parse_report(raw, {}, "0" * 32)
+    assert report["activities"] == ["com.ok.Act"]
+    assert report["exported_activities"] == ["com.ok.Act"]
+    assert report["services"] == ["com.ok.Svc"]
+    assert report["exported_services"] == ["com.ok.Svc"]
+    assert report["receivers"] == ["com.ok.Rcv"]
+    assert report["exported_receivers"] == ["com.ok.Rcv"]
+    assert report["providers"] == ["com.ok.Prov"]
+    assert report["emails"] == ["sec@example.com", "alt@example.com", "direct@example.com"]

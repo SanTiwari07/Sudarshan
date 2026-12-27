@@ -448,3 +448,68 @@ def test_small_files_cannot_expand_past_the_decode_limit(tmp_path):
     assert apk.stat().st_size < 200_000
     with pytest.raises(native_static.NativeError, match="decode limit"):
         native_static.decode(apk, tmp_path / "b")
+
+
+def _pool(strings):
+    data, offsets = b"", []
+    for s in strings:
+        offsets.append(len(data))
+        data += bytes([len(s), len(s)]) + s.encode() + b"\0"
+    data += b"\0" * (-len(data) % 4)
+    start = 28 + 4 * len(strings)
+    head = struct.pack("<HHIIIIII", 1, 28, start + len(data), len(strings), 0, 256, start, 0)
+    return head + struct.pack(f"<{len(offsets)}I", *offsets) + data
+
+
+def _resource_table(entries):
+    """``entries``: (kind, name, value), all in the default configuration."""
+    values = [value for _, _, value in entries]
+    kinds = list(dict.fromkeys(kind for kind, _, _ in entries))
+    types = b""
+    for number, kind in enumerate(kinds, 1):
+        rows = [(i, n) for i, (k, n, _) in enumerate(entries) if k == kind]
+        body = b"".join(struct.pack("<HHIHBBI", 8, 0, i, 8, 0, 3, i) for i, _ in rows)
+        head = 20 + 56 + 4 * len(rows)
+        types += struct.pack("<HHIBBHII", 0x201, 76, head + len(body), number, 0, 0, len(rows), head)
+        types += struct.pack("<I", 56) + b"\0" * 52
+        types += struct.pack(f"<{len(rows)}I", *range(0, 16 * len(rows), 16)) + body
+    kind_pool, key_pool = _pool(kinds), _pool([name for _, name, _ in entries])
+    size = 288 + len(kind_pool) + len(key_pool) + len(types)
+    package = struct.pack("<HHII", 0x200, 288, size, 0x7F) + b"\0" * 256
+    package += struct.pack("<IIIII", 288, 0, 288 + len(kind_pool), 0, 0) + kind_pool + key_pool + types
+    pool = _pool(values)
+    return struct.pack("<HHII", 2, 12, 12 + len(pool) + len(package), 1) + pool + package
+
+
+@native
+def test_the_resource_table_decides_what_is_a_layout(tmp_path):
+    def layout(text):
+        return _binary_xml(1, text)
+
+    table = _resource_table([
+        ("string", "app_name", "YONO SBI"), ("layout", "root", "a.xml"), ("layout", "bare", "r/b"),
+        ("layout", "shared", "r/c.xml"), ("drawable", "shared", "r/c.xml"), ("layout", "login", "r/d.xml"),
+    ])
+    decoy = "<resources><string name='x'>Harmless</string></resources>"
+    apk = _apk_with(tmp_path / "a.apk", {
+        "resources.arsc": table, "res/values/strings.xml": decoy, "res/values-v1/strings.xml": decoy,
+        "a.xml": layout(b"at the root"), "r/b": layout(b"no extension"), "r/c.xml": layout(b"two kinds"),
+        "res/layout/login.xml": layout(b"decoy"), "r/d.xml": layout(b"Enter MPIN"),
+    })
+    native_static.decode(apk, tmp_path / "a")
+    strings = (tmp_path / "a/res/values/strings.xml").read_text()
+    assert "YONO SBI" in strings and "Harmless" not in strings
+    shown = " ".join(p.read_text() for p in (tmp_path / "a/res/layout").glob("*.xml"))
+    assert all(t in shown for t in ("at the root", "no extension", "two kinds", "decoy", "Enter MPIN"))
+
+
+@native
+def test_strings_sharing_their_bytes_still_use_memory(tmp_path):
+    count = 400_000
+    data = struct.pack("<H", 41) + b"\0\xd8" * 41 + b"\0\0"
+    start = 28 + 4 * count
+    pool = struct.pack("<HHIIIIII", 1, 28, start + len(data), count, 0, 0, start, 0) + b"\0" * 4 * count + data
+    bomb = struct.pack("<HHI", 3, 8, 8 + len(pool)) + pool
+    apk = _apk_with(tmp_path / "a.apk", {"res/xml/a.xml": bomb})
+    with pytest.raises(native_static.NativeError, match="string pool too large"):
+        native_static.decode(apk, tmp_path / "a")

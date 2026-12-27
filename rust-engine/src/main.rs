@@ -66,9 +66,7 @@ fn decode(
 ) -> Result<facts::Facts> {
     // Never follow existing symlinks in a previous decode.
     fs::create_dir(dir).context("decode directory must be new")?;
-    write(dir, "AndroidManifest.xml", manifest.as_bytes())?;
-    let mut found = res.write(dir)?;
-    let total = AtomicUsize::new(0);
+    let total = AtomicUsize::new(manifest.len() + res.size());
     let charge = |n: usize| -> Result<()> {
         ensure!(
             total.fetch_add(n, Ordering::Relaxed) + n <= 256 * MB,
@@ -76,6 +74,9 @@ fn decode(
         );
         Ok(())
     };
+    charge(0)?;
+    write(dir, "AndroidManifest.xml", manifest.as_bytes())?;
+    let mut found = res.write(dir)?;
     let read = |e: &Entry| -> Result<Vec<u8>> {
         charge(e.size)?;
         e.read()
@@ -83,19 +84,16 @@ fn decode(
     // APKTool folds layouts that apply at the minimum SDK into the base
     // directory. Pick the highest applicable version before parallel writes.
     let mut selected = std::collections::HashMap::new();
-    for e in files {
+    for (i, e) in files.iter().enumerate() {
         // Android goes by the resource table, so a layout may be stored under
         // any path. Keep the stored name only when it is in the right folder.
         let kind = |path: &str| path.split(['/', '-']).nth(1).map(str::to_owned);
         let ordinary = e.name.starts_with("res/") && e.name.matches('/').count() == 2;
         let path = match res.files.get(e.name) {
+            _ if e.name.ends_with(".dex") => e.name,
             Some(real) if !ordinary || kind(real) != kind(e.name) => real,
             _ => e.name,
         };
-        // Already written from the resource table.
-        if res.defines(path) {
-            continue;
-        }
         let mut name = path.to_owned();
         let mut version = 0;
         if path.starts_with("res/")
@@ -107,15 +105,31 @@ fn decode(
             name = format!("{base}/{file}");
             version = sdk;
         }
-        let slot = selected.entry(name).or_insert((version, e));
+        // Already written from the resource table.
+        if res.defines(path) || res.defines(&name) {
+            continue;
+        }
+        let relocated = path != e.name;
+        let Some(slot) = selected.get_mut(&name) else {
+            selected.insert(name, (version, e, relocated));
+            continue;
+        };
+        let (mut loser, mut moved) = (e, slot.2);
         if slot.0 < version {
-            *slot = (version, e)
+            loser = slot.1;
+            *slot = (version, e, relocated);
+        }
+        moved |= relocated;
+        // One name for two stored files. A decoy may have the name of the layout
+        // that the app shows, so keep both.
+        if moved && name.starts_with("res/layout") {
+            selected.insert(format!("{name}.{i}.xml"), (0, loser, moved));
         }
     }
     let scripts = page_scripts(files)?;
     let files = selected
         .par_iter()
-        .map(|(path, (_, e))| -> Result<Option<facts::File>> {
+        .map(|(path, (_, e, _))| -> Result<Option<facts::File>> {
             let Some((folder, name)) = path.rsplit_once('/') else {
                 // The constant pool is the last source of labels.
                 if path.starts_with("classes") && path.ends_with(".dex") && !res.has_label {

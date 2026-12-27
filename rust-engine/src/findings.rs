@@ -96,7 +96,6 @@ pub fn collect(classes: &[Class]) -> Findings {
         class_count: classes.len(),
         ..Findings::default()
     };
-    let mut seen = HashSet::new();
     let mut common = vec![];
     for c in classes {
         let library = LIBRARIES.iter().any(|p| c.name.starts_with(p));
@@ -105,18 +104,21 @@ pub fn collect(classes: &[Class]) -> Findings {
             if is_common && library {
                 continue;
             }
+            let (list, limit) = if label == "DYNAMIC_CLASS_LOAD" {
+                (&mut out.dynamic_load, 20)
+            } else if is_common {
+                (&mut common, 50)
+            } else {
+                (&mut out.fraud, 50)
+            };
+            if list.len() == limit {
+                continue;
+            }
             // The DEX format allows names of many megabytes.
             let name = &c.name[..c.name.floor_char_boundary(512)];
             let hit = format!("{label}:{name}");
-            if !seen.insert(hit.clone()) {
-                continue;
-            }
-            if label == "DYNAMIC_CLASS_LOAD" {
-                out.dynamic_load.push(hit)
-            } else if is_common {
-                common.push(hit)
-            } else {
-                out.fraud.push(hit)
+            if !list.contains(&hit) {
+                list.push(hit)
             }
         }
         for s in &c.strings {
@@ -127,7 +129,6 @@ pub fn collect(classes: &[Class]) -> Findings {
     }
     out.fraud.append(&mut common);
     out.fraud.truncate(50);
-    out.dynamic_load.truncate(20);
     out
 }
 
@@ -190,6 +191,16 @@ mod tests {
                 .fraud
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn repeated_classes_do_not_use_up_the_list() {
+        let class = |name: &str| class(name, &["dalvik.system.DexClassLoader.<init>"]);
+        let mut classes: Vec<_> = (0..90).map(|_| class("a.Same")).collect();
+        classes.extend((0..30).map(|i| class(&format!("a.C{i}"))));
+        let hits = collect(&classes).dynamic_load;
+        assert_eq!(hits.len(), 20);
+        assert_eq!(hits[19], "DYNAMIC_CLASS_LOAD:a.C18");
     }
 
     #[test]

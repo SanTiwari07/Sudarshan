@@ -42,7 +42,8 @@ pub fn pool(b: &[u8]) -> Result<Vec<String>> {
     ensure!(n <= 500_000, "string count exceeded");
     let wide = int(b, 16)? & 256 == 0;
     let start = int(b, 20)?;
-    let mut budget = 32 * MB;
+    // Offsets may all point at one string, and each copy needs memory of its own.
+    let mut budget = 48 * MB;
     let mut out = Vec::new();
     for j in 0..n {
         let mut i = start + int(b, h + j * 4)?;
@@ -52,9 +53,9 @@ pub fn pool(b: &[u8]) -> Result<Vec<String>> {
         } else {
             length(b, &mut i, false)?
         };
-        budget = budget.checked_sub(bytes).context("string pool too large")?;
+        ensure!(bytes <= budget, "string pool too large");
         let data = part(b, i, bytes)?;
-        out.push(if wide {
+        let text = if wide {
             String::from_utf16_lossy(
                 &data
                     .as_chunks::<2>()
@@ -65,7 +66,11 @@ pub fn pool(b: &[u8]) -> Result<Vec<String>> {
             )
         } else {
             String::from_utf8_lossy(data).into_owned()
-        });
+        };
+        budget = budget
+            .checked_sub(text.len() + 48)
+            .context("string pool too large")?;
+        out.push(text);
     }
     Ok(out)
 }
@@ -90,6 +95,8 @@ fn allowed(c: char) -> bool {
 pub struct Resources {
     names: HashMap<usize, String>,
     values: HashMap<usize, String>,
+    /// Values that point at another resource.
+    links: HashMap<usize, usize>,
     pub files: HashMap<String, String>,
     xml: BTreeMap<String, String>,
     /// The app has at least one string that VIDE accepts as a label.
@@ -199,17 +206,25 @@ impl Resources {
             self.charge(val.len())?;
             if default || !self.values.contains_key(&(id | key)) {
                 self.values.insert(id | key, val.clone());
+                if ty == 1 {
+                    self.links.insert(id | key, data);
+                } else {
+                    self.links.remove(&(id | key));
+                }
             }
             if !decode {
                 continue;
             }
-            if kind != "string" && ty == 3 && val.contains('/') {
+            if kind == "layout" && ty == 3 {
+                // Stored anywhere, under any name, and perhaps under other kinds too.
+                self.files
+                    .insert(val.clone(), format!("res/layout{suffix}/{name}.xml"));
+            } else if kind != "string" && ty == 3 && val.contains('/') {
                 if let Some((_, ext)) = val.rsplit_once('.') {
                     let nine = if val.ends_with(".9.png") { ".9" } else { "" };
-                    self.files.insert(
-                        val.clone(),
-                        format!("res/{kind}{suffix}/{name}{nine}.{ext}"),
-                    );
+                    self.files
+                        .entry(val.clone())
+                        .or_insert_with(|| format!("res/{kind}{suffix}/{name}{nine}.{ext}"));
                 }
             } else if matches!(kind, "string" | "color") {
                 let file = format!("res/values{suffix}/{kind}s.xml");
@@ -237,6 +252,10 @@ impl Resources {
     pub fn defines(&self, path: &str) -> bool {
         self.xml.contains_key(path)
     }
+    /// What `write` puts on the disk, at least.
+    pub fn size(&self) -> usize {
+        self.xml.values().map(String::len).sum()
+    }
     pub fn write(&self, dir: &Path) -> Result<Vec<File>> {
         ensure!(self.xml.len() < 4096, "too many resource configs");
         self.xml
@@ -248,25 +267,15 @@ impl Resources {
             })
             .collect()
     }
-    pub fn resolve(&self, s: &str) -> String {
-        let mut current = s;
+    /// The value of a resource, through any others it points at.
+    pub fn resolve(&self, mut id: usize) -> Option<&str> {
         for _ in 0..12 {
-            let Some(id) = current.strip_prefix('@').and_then(|v| {
-                usize::from_str_radix(v, 16).ok().or_else(|| {
-                    self.names
-                        .iter()
-                        .find(|(_, name)| name.as_str() == v)
-                        .map(|(&k, _)| k)
-                })
-            }) else {
-                break;
-            };
-            let Some(value) = self.values.get(&id) else {
-                break;
-            };
-            current = value;
+            match self.links.get(&id) {
+                Some(next) if self.values.contains_key(next) => id = *next,
+                _ => break,
+            }
         }
-        current.into()
+        self.values.get(&id).map(String::as_str)
     }
     pub fn value(&self, ty: usize, data: usize, strings: &[String]) -> Result<String> {
         Ok(match ty {

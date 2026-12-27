@@ -35,17 +35,22 @@ struct Manifest {
 }
 
 impl Manifest {
-    fn start(&mut self, tag: &str, parent: &str, a: BTreeMap<String, String>, res: &Resources) {
+    fn start(
+        &mut self,
+        tag: &str,
+        parent: &str,
+        a: BTreeMap<String, String>,
+        texts: [Option<String>; 2],
+    ) {
         let name = a.get("name").cloned().unwrap_or_default();
+        let [version, label] = texts;
         match tag {
             "manifest" => {
                 self.package_name = a.get("package").cloned().unwrap_or_default();
-                self.version_name = a.get("versionName").map(|x| res.resolve(x));
+                self.version_name = version;
                 self.version_code = a.get("versionCode").cloned();
             }
-            "application" => {
-                self.app_label = a.get("label").map(|x| res.resolve(x)).unwrap_or_default()
-            }
+            "application" => self.app_label = label.unwrap_or_default(),
             "uses-sdk" => {
                 self.min_sdk = a.get("minSdkVersion").cloned();
                 self.target_sdk = a.get("targetSdkVersion").cloned();
@@ -193,7 +198,11 @@ pub fn decode(bytes: &[u8], res: &Resources, manifest: bool) -> Result<(String, 
         count += 1;
         ensure!(count < 150_000, "XML node limit");
         match kind {
-            1 => pool_data = pool(node)?,
+            1 => {
+                pool_data.clear();
+                pool_data.shrink_to_fit();
+                pool_data = pool(node)?
+            }
             0x102 => {
                 ensure!(stack.len() < 128, "XML depth limit");
                 let tag = get(&pool_data, int(node, h + 4)?)?;
@@ -208,6 +217,7 @@ pub fn decode(bytes: &[u8], res: &Resources, manifest: bool) -> Result<(String, 
                 let n = word(node, h + 12)?;
                 ensure!(n <= 1024 && stride >= 20, "bad XML attributes");
                 let mut attrs = BTreeMap::new();
+                let mut texts = [None, None];
                 for j in 0..n {
                     let a = part(node, base + j * stride, 20)?;
                     let ns = get(&pool_data, int(a, 0)?).unwrap_or_default();
@@ -224,6 +234,11 @@ pub fn decode(bytes: &[u8], res: &Resources, manifest: bool) -> Result<(String, 
                     ensure!(value.len() <= 256 * 1024, "XML value limit");
                     xml.push_str(&format!(" {prefix}{key}=\"{}\"", escape(&value)));
                     ensure!(xml.len() <= 16 * MB, "XML expansion limit");
+                    let text = ["versionName", "label"].iter().position(|&k| k == key);
+                    if let Some(i) = text.filter(|_| manifest) {
+                        let linked = res.resolve(int(a, 16)?).filter(|_| a[15] == 1);
+                        texts[i] = Some(linked.unwrap_or(&value).to_owned());
+                    }
                     attrs.insert(key.to_string(), value);
                 }
                 if manifest {
@@ -233,7 +248,7 @@ pub fn decode(bytes: &[u8], res: &Resources, manifest: bool) -> Result<(String, 
                             "missing package"
                         )
                     }
-                    info.start(tag, stack.last().map_or("", String::as_str), attrs, res);
+                    info.start(tag, stack.last().map_or("", String::as_str), attrs, texts);
                     ensure!(info.components.len() <= 10_000, "component limit");
                 }
                 stack.push(tag.to_string());

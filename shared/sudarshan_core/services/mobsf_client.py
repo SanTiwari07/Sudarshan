@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import httpx
+from pydantic import ValidationError
 
 from sudarshan_core.models.schemas import CodeFinding, ManifestFinding
 
@@ -122,11 +123,34 @@ def _list(value: Any) -> List[Any]:
 def _findings(items: List[Any], model: type) -> List[Dict[str, Any]]:
     """The findings that fit the response model. One bad entry costs only itself."""
     kept = []
+    optional = {
+        name for name, info in model.model_fields.items() if not info.is_required()
+    }
     for item in items:
+        if not isinstance(item, dict):
+            logger.warning("MobSF finding did not match the schema and was dropped")
+            continue
         try:
             kept.append(model(**item).model_dump())
+            continue
+        except ValidationError as exc:
+            # Drop only invalid optional fields so their defaults take over
+            # instead of losing the whole finding and its bank/API signals.
+            bad = {
+                err["loc"][0]
+                for err in exc.errors()
+                if err.get("loc") and err["loc"][0] in optional and err["loc"][0] in item
+            }
+            if bad:
+                cleaned = {k: v for k, v in item.items() if k not in bad}
+                try:
+                    kept.append(model(**cleaned).model_dump())
+                    continue
+                except (TypeError, ValueError):
+                    pass
         except (TypeError, ValueError):
-            logger.warning("MobSF finding did not match the schema and was dropped")
+            pass
+        logger.warning("MobSF finding did not match the schema and was dropped")
     return kept
 
 

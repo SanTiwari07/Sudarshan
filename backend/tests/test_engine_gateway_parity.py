@@ -75,6 +75,46 @@ async def test_engine_and_gateway_agree_on_benign_apk_and_app_name(monkeypatch, 
     assert gw_res["analysis_completeness"]["static_mobsf_enabled"] is False
 
 
+@pytest.mark.skipif(not APK.is_file(), reason="baseline APK not present")
+@pytest.mark.anyio
+async def test_a_debug_signed_bank_package_is_caught_without_mobsf(monkeypatch, tmp_path):
+    """The signer check read the certificate from MobSF, which is off by default."""
+    from sudarshan_core.analyzers import apk_analyzer
+
+    apk = tmp_path / "clone.apk"
+    shutil.copy2(APK, apk)
+    sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+    monkeypatch.setenv("SUDARSHAN_DB_PATH", str(tmp_path / "signer.db"))
+    monkeypatch.setenv("UPLOADS_DIR", str(tmp_path / "uploads"))
+    monkeypatch.setenv("SUDARSHAN_ENABLE_MOBSF", "false")
+
+    real = apk_analyzer.analyze_apk(str(apk))
+    if real.engine != "rust":
+        pytest.skip("rust-engine is not built")
+    claimed = real.model_copy(update={"package_name": "com.boi.mobile"})
+
+    engine_main = _load_engine_main("engine_main_signer")
+    monkeypatch.setattr(engine_main, "UPLOADS_DIR", tmp_path / "uploads")
+    from app.db.database import init_db
+    from app.routes import upload
+
+    await init_db()
+    monkeypatch.setattr(apk_analyzer, "analyze_apk", lambda _p: claimed)
+    monkeypatch.setattr(upload, "analyze_apk", lambda _p: claimed)
+    monkeypatch.setattr(upload, "_call_analysis_engine", AsyncMock(return_value=None))
+
+    results = [
+        await engine_main._execute_analysis_pipeline(str(apk), sha, skip_dynamic=True),
+        await upload._run_analysis_pipeline(str(apk), sha, analyst_id=None, skip_dynamic=True),
+    ]
+    for result in results:
+        signer = result["vide"]["signer_impersonation"]
+        assert signer["detected"] and signer["debug_signed"]
+        assert signer["signer_sha256"] == real.certificate["sha256"]
+        assert result["certificate"] == real.certificate
+        assert result["risk_band"] == "Critical"
+
+
 @pytest.mark.anyio
 async def test_engine_and_gateway_agree_when_jadx_sets_fraud_flags(monkeypatch, tmp_path):
     """Bug 2 regression: JADX fraud_class_hits must update scoring flags in BOTH engine and gateway."""

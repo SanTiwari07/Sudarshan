@@ -306,7 +306,7 @@ def _native_analysis(apk_path: str) -> AndroguardOutput:
     return AndroguardOutput(
         package_name=data["package_name"], permissions=permissions, flags=flags,
         suspicious_strings=indicators["fired"], app_label=data["app_label"],
-        version_name=data["version_name"],
+        version_name=data["version_name"], certificate=data["certificate"] or {},
         apk_size=f"{os.path.getsize(apk_path) / (1024 * 1024):.1f} MB",
     )
 

@@ -741,6 +741,7 @@ async def _run_local_analysis_pipeline(
     all_permissions = list(androguard_output.permissions or [])
     flags_dict = _flags_to_dict(androguard_output.flags)
     suspicious_strings = list(androguard_output.suspicious_strings or [])
+    certificate = androguard_output.certificate
 
     if mobsf_report:
         analysis_mode = "androguard+mobsf"
@@ -753,7 +754,7 @@ async def _run_local_analysis_pipeline(
         activities = mobsf_report.get("activities", [])[:20]
         services_list = mobsf_report.get("services", [])[:10]
         receivers = mobsf_report.get("receivers", [])[:10]
-        certificate = mobsf_report.get("certificate", {})
+        certificate = mobsf_report.get("certificate") or certificate
         domains = mobsf_report.get("domains", {})
         hardcoded_secrets = mobsf_report.get("hardcoded_secrets", [])
         appsec_score = mobsf_report.get("appsec_score")

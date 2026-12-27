@@ -493,6 +493,7 @@ async def _execute_analysis_pipeline(
         # 3. Investigation Manifest Generation (blocking disk I/O)
         analysis_mode_str = "androguard+mobsf" if mobsf_res else "androguard"
         app_label = getattr(androguard_output, "app_label", "") or ""
+        certificate = (mobsf_res or {}).get("certificate") or androguard_output.certificate
         timer.stage_started("MANIFEST")
         manifest = await asyncio.to_thread(
             build_manifest,
@@ -606,7 +607,7 @@ async def _execute_analysis_pipeline(
             suspect_profile=suspect_ui,
             dynamic_result=dynamic_result,
             package_name=package_name or "",
-            certificate=(mobsf_res or {}).get("certificate", {}),
+            certificate=certificate,
             apktool_available=bool(apktool_res and apktool_res.available),
         )
         timer.stage_completed("VIDE_DYNAMIC")
@@ -624,9 +625,9 @@ async def _execute_analysis_pipeline(
         )
         timer.stage_completed("RISK")
 
-        # MobSF is the only source for component inventory, certificate and
-        # AppSec score. When it is not configured these stay empty/None - they
-        # are NOT invented.
+        # MobSF is the only source for component inventory and AppSec score.
+        # When it is not configured these stay empty/None - they are NOT
+        # invented.
         mobsf = mobsf_res or {}
         analysis_mode = "androguard+mobsf" if mobsf_res else "androguard"
         resolved_app_name = mobsf.get("app_name") or app_label or package_name
@@ -693,7 +694,7 @@ async def _execute_analysis_pipeline(
             "network_security": mobsf.get("network_security", {}),
             "trackers": mobsf.get("trackers", []),
             "emails": mobsf.get("emails", [])[:50],
-            "certificate": mobsf.get("certificate", {}),
+            "certificate": certificate,
             "domains": mobsf.get("domains", {}),
             "hardcoded_secrets": mobsf.get("hardcoded_secrets", []),
             "appsec_score": mobsf.get("appsec_score"),

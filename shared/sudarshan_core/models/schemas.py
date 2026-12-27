@@ -50,6 +50,9 @@ class AndroguardOutput(BaseModel):
     app_label: str = ""
     version_name: Optional[str] = None
     apk_size: Optional[str] = None
+    # Signer of the APK, in the shape VIDE's signer registry reads. Empty when
+    # the certificate could not be extracted.
+    certificate: Dict[str, Any] = Field(default_factory=dict)
 
 
 # ─── Fraud Card Views ─────────────────────────────────────────────────────────

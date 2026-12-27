@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 PathLike = str | os.PathLike[str]
 
@@ -53,13 +53,11 @@ def find_binary() -> str | None:
     return str(local) if local.is_file() else None
 
 
-def _run(command: str, apk_path: PathLike, decode_dir: PathLike | None = None) -> dict[str, Any]:
+def _run(command: str, apk_path: PathLike, *options: str) -> dict[str, Any]:
     binary = find_binary()
     if not binary:
         raise NativeError("sudarshan-static not found")
-    args = [binary, command, os.fspath(apk_path)]
-    if decode_dir is not None:
-        args.extend(["--decode-dir", os.fspath(decode_dir)])
+    args = [binary, command, os.fspath(apk_path), *options]
     try:
         proc = subprocess.run(args, capture_output=True, timeout=30)
         if proc.returncode:
@@ -73,9 +71,16 @@ def _run(command: str, apk_path: PathLike, decode_dir: PathLike | None = None) -
         raise NativeError(str(exc)) from exc
 
 
-def scan(apk_path: PathLike, *, decode_dir: PathLike | None = None) -> dict[str, Any]:
-    """Return scan JSON. Optional decode_dir must be a new directory."""
-    return _run("scan", apk_path, decode_dir)
+def scan(apk_path: PathLike, *, decode_dir: PathLike | None = None,
+         packages: Iterable[str] = ()) -> dict[str, Any]:
+    """Return scan JSON. Optional decode_dir must be a new directory.
+
+    ``packages`` are the bank package prefixes to look for in the DEX strings.
+    """
+    options = [arg for package in packages for arg in ("--package", package)]
+    if decode_dir is not None:
+        options += ["--decode-dir", os.fspath(decode_dir)]
+    return _run("scan", apk_path, *options)
 
 
 def read_manifest(apk_path: PathLike) -> Manifest:

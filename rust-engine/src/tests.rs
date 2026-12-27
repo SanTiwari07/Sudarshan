@@ -7,7 +7,7 @@ fn malformed_inputs_are_errors() {
         if len >= 4 {
             data[..4].copy_from_slice(b"PK\x05\x06")
         }
-        assert!(analyze(&data, false, None).is_err());
+        assert!(analyze(&data, false, None, &[]).is_err());
         assert!(resources::chunk(&data, 0).is_err());
         assert!(ninepatch::decode(&data).is_err());
     }

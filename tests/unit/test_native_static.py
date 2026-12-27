@@ -43,7 +43,7 @@ def test_injected_analyzer(tmp_path, monkeypatch):
     fake.get_app_name.return_value = "Test"
     fake.get_androidversion_name.return_value = "4"
     monkeypatch.setattr(apk_analyzer, "AnalyzeAPK", lambda p: (fake, [], None))
-    monkeypatch.setattr(native_static, "scan", lambda p: pytest.fail("unexpected native scan"))
+    monkeypatch.setattr(native_static, "scan", lambda p, **_: pytest.fail("unexpected native scan"))
     assert apk_analyzer.analyze_apk(str(apk)).engine == "androguard"
 
 
@@ -86,7 +86,7 @@ def test_manifest_and_scan():
     assert data["certificate"] == m.certificate
     assert data["obfuscation_score"] == 0.7011
     assert data["dangerous_apis_found"] == ["addJavascriptInterface"]
-    assert data["classes"] and data["strings"]
+    assert data["classes"] and data["string_count"] > 1000
 
 
 @native
@@ -217,11 +217,14 @@ def test_a_sample_cannot_hide_behind_a_library_name():
 
 
 @native
-def test_androguard_fallback_reports_the_same_class_loaders():
-    sample = BASE.parents[1] / "fixtures" / "Vulnerable" / "InsecureBankv2.apk"
+@pytest.mark.parametrize("name", ["InsecureBankv2", "DamnVulnerableBank"])
+def test_androguard_fallback_agrees_with_the_rust_scan(name):
+    sample = BASE.parents[1] / "fixtures" / "Vulnerable" / f"{name}.apk"
     if not sample.is_file() or apk_analyzer.AnalyzeAPK is None:
         pytest.skip("reference APK or androguard unavailable")
     rust = apk_analyzer._native_analysis(str(sample))
     fallback = apk_analyzer._androguard_analysis(str(sample))
-    assert "DexClassLoader" in fallback.flags.dangerous_apis_found
+    assert {"DexClassLoader", "PathClassLoader"} & set(fallback.flags.dangerous_apis_found)
+    assert rust.flags.hardcoded_urls_ips
     assert rust.flags == fallback.flags
+    assert rust.suspicious_strings == fallback.suspicious_strings

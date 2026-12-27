@@ -1,5 +1,6 @@
 mod archive;
 mod dex;
+mod indicators;
 mod ninepatch;
 mod resources;
 mod signing;
@@ -139,10 +140,11 @@ struct Scan {
     has_reflection: bool,
     obfuscation_score: f64,
     concealment_evidence: Vec<String>,
-    strings: Vec<String>,
+    string_count: usize,
+    indicators: indicators::Indicators,
     classes: Vec<dex::Class>,
 }
-fn analyze(bytes: &[u8], full: bool, dir: Option<&Path>) -> Result<Vec<u8>> {
+fn analyze(bytes: &[u8], full: bool, dir: Option<&Path>, packages: &[String]) -> Result<Vec<u8>> {
     let (cd, files) = entries(bytes)?;
     let lookup = |name: &str| files.iter().find(|e| e.name == name);
     let res = if let Some(e) = lookup("resources.arsc") {
@@ -165,7 +167,7 @@ fn analyze(bytes: &[u8], full: bool, dir: Option<&Path>) -> Result<Vec<u8>> {
         .and_then(|s| s.parse().ok())
         .unwrap_or(1);
     let (scan, decoded) = rayon::join(
-        || scan(bytes, &files, manifest),
+        || scan(bytes, &files, manifest, packages),
         || match dir {
             Some(path) => decode(path, &files, &res, &xml, min_sdk),
             None => Ok(()),
@@ -175,7 +177,7 @@ fn analyze(bytes: &[u8], full: bool, dir: Option<&Path>) -> Result<Vec<u8>> {
     scan
 }
 
-fn scan(bytes: &[u8], files: &[Entry], manifest: Value) -> Result<Vec<u8>> {
+fn scan(bytes: &[u8], files: &[Entry], manifest: Value, packages: &[String]) -> Result<Vec<u8>> {
     let bank = Regex::new(r"(?i)\b(?:sbi|hdfc|icici|axis|kotak|phonepe|paytm|bhim|googlepay)\b")?;
     let dex_files: Vec<_> = files
         .iter()
@@ -218,14 +220,17 @@ fn scan(bytes: &[u8], files: &[Entry], manifest: Value) -> Result<Vec<u8>> {
         concealment_evidence: evidence?,
         ..Scan::default()
     };
+    let mut strings = vec![];
     for d in dexes? {
-        out.strings.extend(d.strings);
+        strings.extend(d.strings);
         out.classes.extend(d.classes);
         out.dangerous_apis_found.extend(d.apis);
         out.has_reflection |= d.reflection;
     }
-    ensure!(out.strings.len() <= 1_000_000, "string count limit");
-    out.obfuscation_score = dex::obfuscation(&out.strings);
+    ensure!(strings.len() <= 1_000_000, "string count limit");
+    out.obfuscation_score = dex::obfuscation(&strings);
+    out.string_count = strings.len();
+    out.indicators = indicators::scan(strings.iter(), packages)?;
     let output = serde_json::to_vec(&out)?;
     ensure!(output.len() <= 64 * MB, "output limit");
     Ok(output)
@@ -239,10 +244,20 @@ fn run() -> Result<Vec<u8>> {
     };
     let path = args.next().context("expected APK")?;
     let mut dir = None;
-    if let Some(flag) = args.next() {
-        ensure!(full && flag == "--decode-dir", "unexpected argument");
-        dir = Some(PathBuf::from(args.next().context("expected directory")?));
-        ensure!(args.next().is_none(), "unexpected argument")
+    let mut packages = vec![];
+    while let Some(flag) = args.next() {
+        let value = args.next().context("expected a value")?;
+        match flag.to_str() {
+            Some("--decode-dir") if full && dir.is_none() => dir = Some(PathBuf::from(value)),
+            Some("--package") if full => packages.push(
+                value
+                    .into_string()
+                    .ok()
+                    .filter(|p| !p.is_empty())
+                    .context("invalid package")?,
+            ),
+            _ => bail!("unexpected argument"),
+        }
     }
     let mut bytes = vec![];
     fs::File::open(path)?
@@ -254,7 +269,7 @@ fn run() -> Result<Vec<u8>> {
             .num_threads(6)
             .build_global()?
     }
-    analyze(&bytes, full, dir.as_deref())
+    analyze(&bytes, full, dir.as_deref(), &packages)
 }
 fn main() -> ExitCode {
     let (code, data) = match run() {

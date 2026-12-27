@@ -282,7 +282,8 @@ _ORIGINAL_ANALYZE_APK = AnalyzeAPK
 
 
 def _native_analysis(apk_path: str) -> AndroguardOutput:
-    data = native_static.scan(apk_path)
+    data = native_static.scan(apk_path, packages=INDIAN_BANK_PACKAGES)
+    indicators = data["indicators"]
     permissions = data["permissions"]
     evidence = data["concealment_evidence"]
     flags = StaticAnalysisFlags(
@@ -298,11 +299,13 @@ def _native_analysis(apk_path: str) -> AndroguardOutput:
         dangerous_apis_found=data["dangerous_apis_found"],
         has_reflection=data["has_reflection"],
         obfuscation_score=data["obfuscation_score"],
+        hardcoded_urls_ips=indicators["urls_ips"],
+        targets_indian_banks=bool(indicators["bank_packages"]),
+        indian_bank_packages_found=indicators["bank_packages"],
     )
-    fired = _scan_strings(data["strings"], flags)
     return AndroguardOutput(
         package_name=data["package_name"], permissions=permissions, flags=flags,
-        suspicious_strings=fired[:50], app_label=data["app_label"],
+        suspicious_strings=indicators["fired"], app_label=data["app_label"],
         version_name=data["version_name"],
         apk_size=f"{os.path.getsize(apk_path) / (1024 * 1024):.1f} MB",
     )

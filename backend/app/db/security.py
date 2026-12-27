@@ -340,9 +340,14 @@ async def count_recent_failures(
     """
     Consecutive-window failure count for an account or an address.
 
-    Counts failures since the most recent *success* inside the window, so a
-    user who mistypes twice and then logs in successfully starts from zero
-    again rather than carrying the failures until the window slides.
+    A success clears the earlier failures of the account that logged in, so a
+    user who mistypes twice and then gets in starts from zero again. It clears
+    nothing else: when an address was counted since its last success of any kind,
+    someone guessing passwords for many accounts could log in to one of their
+    own now and then and never be stopped.
+
+    Order comes from the row id. Two attempts can carry the same clock time, and
+    a failure in the same tick as a success used to go uncounted.
     """
     if not username and not ip:
         return 0
@@ -351,17 +356,12 @@ async def count_recent_failures(
 
     async with connect() as db:
         async with db.execute(
-            f"SELECT MAX(attempted_at) FROM login_attempts "
-            f"WHERE {column} = ? AND success = 1 AND attempted_at >= ?",
+            f"SELECT COUNT(*) FROM login_attempts AS failed "
+            f"WHERE failed.{column} = ? AND failed.success = 0 AND failed.attempted_at >= ? "
+            f"AND NOT EXISTS (SELECT 1 FROM login_attempts AS later "
+            f"WHERE later.username = failed.username AND later.success = 1 "
+            f"AND later.id > failed.id)",
             (value, since),
-        ) as cur:
-            row = await cur.fetchone()
-        floor_ts = (row[0] if row else None) or since
-
-        async with db.execute(
-            f"SELECT COUNT(*) FROM login_attempts "
-            f"WHERE {column} = ? AND success = 0 AND attempted_at > ?",
-            (value, floor_ts),
         ) as cur:
             row = await cur.fetchone()
     return row[0] if row else 0

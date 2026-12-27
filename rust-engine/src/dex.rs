@@ -255,8 +255,10 @@ pub fn parse_bytes(b: &[u8], bank: &Regex, memory: &Memory) -> Result<Dex> {
     };
     let mut out = Dex::default();
     for m in table(b, 88, 8, 65536)?.as_chunks::<8>().0 {
-        let owner = typ(word(m, 0)?)?;
-        let name = get(&strings, int(m, 4)?)?;
+        let owner_index = int(types, word(m, 0)? * 4)?;
+        let owner = get(&strings, owner_index)?;
+        let name_index = int(m, 4)?;
+        let name = get(&strings, name_index)?;
         ensure!(owner.len() + name.len() <= 8192, "method name limit");
         let interesting = matches!(
             name,
@@ -278,12 +280,13 @@ pub fn parse_bytes(b: &[u8], bank: &Regex, memory: &Memory) -> Result<Dex> {
             owner,
             name,
             interesting,
-            bank: bank.is_match(owner) || bank.is_match(name),
+            bank: r.bank[owner_index] || r.bank[name_index],
             used: false,
         });
     }
     for def in table(b, 96, 32, 65536)?.as_chunks::<32>().0 {
-        let name = typ(int(def, 0)?)?;
+        let name_index = int(types, int(def, 0)? * 4)?;
+        let name = get(&strings, name_index)?;
         let parent = int(def, 8)?;
         let sup = if parent == 0xffffffff {
             ""
@@ -296,7 +299,7 @@ pub fn parse_bytes(b: &[u8], bank: &Regex, memory: &Memory) -> Result<Dex> {
         let mut c = Class {
             name: class_name(name),
             superclass: class_name(sup),
-            banking_keyword: bank.is_match(name),
+            banking_keyword: r.bank[name_index],
             ..Class::default()
         };
         r.data(int(def, 24)?, &mut c)?;

@@ -47,23 +47,33 @@ fn decode(
     write(dir, "AndroidManifest.xml", manifest.as_bytes())?;
     let mut found = res.write(dir)?;
     let total = AtomicUsize::new(0);
-    let read = |e: &Entry| -> Result<Vec<u8>> {
-        let data = e.read()?;
+    let charge = |n: usize| -> Result<()> {
         ensure!(
-            total.fetch_add(data.len(), Ordering::Relaxed) + data.len() <= 256 * MB,
+            total.fetch_add(n, Ordering::Relaxed) + n <= 256 * MB,
             "decode limit"
         );
-        Ok(data)
+        Ok(())
+    };
+    let read = |e: &Entry| -> Result<Vec<u8>> {
+        charge(e.size)?;
+        e.read()
     };
     // APKTool folds layouts that apply at the minimum SDK into the base
     // directory. Pick the highest applicable version before parallel writes.
     let mut selected = std::collections::HashMap::new();
     for e in files {
-        let path = if e.name.starts_with("res/") && e.name.matches('/').count() == 2 {
-            e.name
-        } else {
-            res.files.get(e.name).map_or(e.name, String::as_str)
+        // Android goes by the resource table, so a layout may be stored under
+        // any path. Keep the stored name only when it is in the right folder.
+        let kind = |path: &str| path.split(['/', '-']).nth(1).map(str::to_owned);
+        let ordinary = e.name.starts_with("res/") && e.name.matches('/').count() == 2;
+        let path = match res.files.get(e.name) {
+            Some(real) if !ordinary || kind(real) != kind(e.name) => real,
+            _ => e.name,
         };
+        // Already written from the resource table.
+        if res.defines(path) {
+            continue;
+        }
         let mut name = path.to_owned();
         let mut version = 0;
         if path.starts_with("res/")
@@ -118,16 +128,21 @@ fn decode(
                 data = read(e)?;
                 if ext == "xml" && data.starts_with(&[3, 0]) {
                     data = xml::decode(&data, res, false)?.0.into_bytes();
+                    // A small binary file can expand into a very large one.
+                    charge(data.len())?;
                 } else if path.ends_with(".9.png")
                     && let Ok(png) = ninepatch::decode(&data)
                 {
-                    data = png
+                    data = png;
+                    charge(data.len())?;
                 }
             }
             if keep {
                 write(dir, path, &data)?;
             }
-            Ok(Some(facts::inspect(path.clone(), &data)))
+            let file = facts::inspect(path.clone(), &data);
+            charge(file.size())?;
+            Ok(Some(file))
         })
         .collect::<Result<Vec<_>>>()?;
     found.extend(files.into_iter().flatten());
@@ -186,6 +201,8 @@ fn scan(bytes: &[u8], files: &[Entry], manifest: Value, packages: &[String]) -> 
         })
         .collect();
     ensure!(dex_files.len() <= 64, "DEX file count limit");
+    let size: usize = dex_files.iter().map(|e| e.size).sum();
+    ensure!(size <= 256 * MB, "DEX size limit");
     let ((hashes, evidence), dexes) = rayon::join(
         || {
             rayon::join(

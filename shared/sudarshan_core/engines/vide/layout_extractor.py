@@ -294,7 +294,8 @@ def extract_web_bundle(decode_dir: Path) -> UIProfile:
 def resource_colors(res: Path) -> List[str]:
     """Colours written in any resource file, in path order."""
     colors: Dict[str, None] = {}
-    for path in sorted(res.rglob("*.xml"), key=lambda p: p.parts):
+    files = (p for p in res.rglob("*") if p.suffix.lower() == ".xml")
+    for path in sorted(files, key=lambda p: p.parts):
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:

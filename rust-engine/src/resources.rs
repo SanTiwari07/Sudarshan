@@ -203,7 +203,7 @@ impl Resources {
             if !decode {
                 continue;
             }
-            if kind != "string" && val.starts_with("res/") {
+            if kind != "string" && ty == 3 && val.contains('/') {
                 if let Some((_, ext)) = val.rsplit_once('.') {
                     let nine = if val.ends_with(".9.png") { ".9" } else { "" };
                     self.files.insert(
@@ -233,6 +233,9 @@ impl Resources {
     fn charge(&mut self, n: usize) -> Result<()> {
         self.budget = self.budget.checked_sub(n).context("resource size limit")?;
         Ok(())
+    }
+    pub fn defines(&self, path: &str) -> bool {
+        self.xml.contains_key(path)
     }
     pub fn write(&self, dir: &Path) -> Result<Vec<File>> {
         ensure!(self.xml.len() < 4096, "too many resource configs");

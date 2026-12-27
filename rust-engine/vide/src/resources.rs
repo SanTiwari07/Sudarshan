@@ -50,9 +50,18 @@ pub fn has_text(extension: &str) -> bool {
     matches!(extension, "xml" | "txt" | "json" | "properties")
 }
 
+impl File {
+    /// Roughly the memory this takes.
+    pub fn size(&self) -> usize {
+        let strings = self.colors.iter().chain(&self.suspicious);
+        self.path.len() + strings.map(|s| s.len() + 48).sum::<usize>()
+    }
+}
+
 pub fn inspect(path: String, data: &[u8]) -> File {
     let name = Path::new(&path);
     let extension = name.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let extension = &*extension.to_ascii_lowercase();
     let stem = name.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     let one_letter_name = stem.chars().count() == 1 && matches!(extension, "xml" | "png" | "jpg");
     let mut suspicious = vec![];

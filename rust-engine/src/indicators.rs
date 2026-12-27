@@ -1,6 +1,7 @@
 //! Network and bank indicators from the DEX string pool. The Androguard
 //! fallback applies the same rules in `apk_analyzer._scan_strings`.
-use anyhow::Result;
+use crate::archive::MB;
+use anyhow::{Result, ensure};
 use regex::Regex;
 use serde::Serialize;
 use std::collections::HashSet;
@@ -92,12 +93,14 @@ pub fn scan<'a>(
     let mut out = Indicators::default();
     let mut seen = HashSet::new();
     let mut fired = HashSet::new();
+    let mut size = 0;
     let mut fire = |s: &str, list: &mut Vec<String>| {
         if list.len() < 50 && fired.insert(s.to_owned()) {
             list.push(s.to_owned());
         }
     };
     for s in strings {
+        let count = out.urls_ips.len();
         // A string has at most as many characters as bytes.
         if s.len() < 256 || s.chars().take(256).count() < 256 {
             let mut found = url.find_iter(s).peekable();
@@ -118,6 +121,8 @@ pub fn scan<'a>(
                 fire(s, &mut out.fired);
             }
         }
+        size += out.urls_ips[count..].iter().map(String::len).sum::<usize>();
+        ensure!(size <= 16 * MB, "indicator limit");
         if !s.contains("com.") && !s.contains("in.org.") {
             continue;
         }

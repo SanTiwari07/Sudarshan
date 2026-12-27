@@ -39,8 +39,9 @@ def resource_facts(decode_dir: Path) -> Dict[str, Any]:
         if not path.is_file():
             continue
         # Names of one letter are a sign of an obfuscator.
-        obfuscated += len(path.stem) == 1 and path.suffix in (".xml", ".png", ".jpg")
-        if path.suffix not in (".xml", ".txt", ".json", ".properties"):
+        suffix = path.suffix.lower()
+        obfuscated += len(path.stem) == 1 and suffix in (".xml", ".png", ".jpg")
+        if suffix not in (".xml", ".txt", ".json", ".properties"):
             continue
         try:
             content = path.read_text(encoding="utf-8", errors="replace")

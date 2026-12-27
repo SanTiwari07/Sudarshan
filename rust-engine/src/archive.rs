@@ -27,7 +27,9 @@ impl Entry<'_> {
         if self.method != 8 && raw.len() == self.size {
             return Ok(raw.to_vec());
         }
-        let mut v = Vec::new();
+        // Reserving the full size avoids doubling past it. DEFLATE expands at
+        // most 1032 times, so a false size cannot reserve much.
+        let mut v = Vec::with_capacity((self.size + 1).min(raw.len() * 1032 + 64));
         let result = DeflateDecoder::new(raw)
             .take((self.size + 1) as u64)
             .read_to_end(&mut v);

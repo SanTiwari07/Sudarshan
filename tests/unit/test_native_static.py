@@ -402,3 +402,35 @@ def test_one_corrupt_signature_block_does_not_hide_the_signer(monkeypatch):
         "sha256": "ab" * 32, "certificate_sha256": "ab" * 32,
         "subject": "CN=Android Debug", "issuer": "CN=Android Debug", "not_after": "2050",
     }
+
+
+def _binary_xml(attributes, value):
+    """One element whose attributes all repeat ``value``, which is stored once."""
+    strings = [value] + [b"a%d" % i for i in range(attributes)]
+    data, offsets = b"", []
+    for s in strings:
+        offsets.append(len(data))
+        data += struct.pack("BB", 0x80 | len(s) >> 8, len(s) & 255) * 2 + s + b"\0"
+    data += b"\0" * (-len(data) % 4)
+    start = 28 + 4 * len(strings)
+    pool = struct.pack("<HHIIIIII", 1, 28, start + len(data), len(strings), 0, 256, start, 0)
+    pool += struct.pack(f"<{len(offsets)}I", *offsets) + data
+    attrs = b"".join(
+        struct.pack("<iiiHBBI", -1, i + 1, 0, 8, 0, 3, 0) for i in range(attributes)
+    )
+    body = pool + struct.pack(
+        "<HHIIiiiHHHHHH", 0x102, 16, 36 + len(attrs), 1, -1, -1, 1, 20, 20, attributes, 0, 0, 0
+    ) + attrs + struct.pack("<HHIIiii", 0x103, 16, 24, 1, -1, -1, 1)
+    return struct.pack("<HHI", 3, 8, 8 + len(body)) + body
+
+
+@native
+def test_small_files_cannot_expand_past_the_decode_limit(tmp_path):
+    layout = _binary_xml(3, b"Enter MPIN")
+    native_static.decode(_apk_with(tmp_path / "a.apk", {"res/layout/a.xml": layout}), tmp_path / "a")
+    assert "Enter MPIN" in (tmp_path / "a/res/layout/a.xml").read_text()
+    bomb = _binary_xml(500, b"x" * 30_000)
+    apk = _apk_with(tmp_path / "b.apk", {f"res/xml/{i}.xml": bomb for i in range(20)})
+    assert apk.stat().st_size < 200_000
+    with pytest.raises(native_static.NativeError, match="decode limit"):
+        native_static.decode(apk, tmp_path / "b")

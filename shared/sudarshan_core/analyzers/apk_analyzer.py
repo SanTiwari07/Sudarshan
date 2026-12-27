@@ -347,34 +347,44 @@ def _signer(apk_path: str, app) -> Dict[str, str]:
     """Signer fields for the fallback. {} when no certificate can be read."""
     try:
         # Usually only the DEX defeated the Rust scan, and this does not read it.
-        return native_static.read_manifest(apk_path).certificate or {}
+        certificate = native_static.read_manifest(apk_path).certificate
+        if certificate:
+            return certificate
     except native_static.NativeError:
         pass
-    try:
-        # Newest scheme first, which is the one Android trusts.
-        cert = next(
-            certs[0]
-            for certs in (
-                app.get_certificates_v31(), app.get_certificates_v3(),
-                app.get_certificates_v2(), app.get_certificates_v1(),
-            )
-            if certs and certs[0]
-        )
-        labels = {"common_name": "CN", "organizational_unit_name": "OU", "organization_name": "O"}
+    # Newest scheme first, which is the one Android trusts. Each is tried on its
+    # own: one corrupt block must not hide a signer another scheme names.
+    for scheme in ("v31", "v3", "v2", "v1"):
+        try:
+            certs = getattr(app, f"get_certificates_{scheme}")()
+            if certs and certs[0]:
+                return _signer_fields(certs[0])
+        except Exception as exc:
+            logger.warning("[APKAnalyzer] %s signer certificate unreadable: %s", scheme, exc)
+    return {}
 
-        def name(value) -> str:
-            return ", ".join(f"{labels[k]}={v}" for k, v in value.native.items() if k in labels)
 
-        validity = cert["tbs_certificate"]["validity"]
-        return {
-            "subject": name(cert.subject), "issuer": name(cert.issuer),
-            "sha256": cert.sha256.hex(), "certificate_sha256": cert.sha256.hex(),
-            "not_before": str(validity["not_before"].native),
-            "not_after": str(validity["not_after"].native),
-        }
-    except Exception as exc:
-        logger.warning("[APKAnalyzer] signer certificate unreadable: %s", exc)
-        return {}
+def _signer_fields(cert) -> Dict[str, str]:
+    labels = {"common_name": "CN", "organizational_unit_name": "OU", "organization_name": "O"}
+
+    def name(value) -> str:
+        return ", ".join(f"{labels[k]}={v}" for k, v in value.native.items() if k in labels)
+
+    fingerprint = cert.sha256.hex()
+    fields = {"sha256": fingerprint, "certificate_sha256": fingerprint}
+    validity = cert["tbs_certificate"]["validity"]
+    for field, read in (
+        ("subject", lambda: name(cert.subject)),
+        ("issuer", lambda: name(cert.issuer)),
+        ("not_before", lambda: str(validity["not_before"].native)),
+        ("not_after", lambda: str(validity["not_after"].native)),
+    ):
+        try:
+            fields[field] = read()
+        except Exception as exc:
+            # The fingerprint is what the signer check compares.
+            logger.warning("[APKAnalyzer] signer %s unreadable: %s", field, exc)
+    return fields
 
 
 def _androguard_analysis(apk_path: str) -> AndroguardOutput:

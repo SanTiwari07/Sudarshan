@@ -46,12 +46,18 @@ def _flags_from_case(case: Dict[str, Any]) -> StaticAnalysisFlags:
         has_sms_read_write=bool(case.get("has_sms_read_write")),
         has_system_alert_window=bool(case.get("has_system_alert_window")),
         targets_indian_banks=bool(case.get("targets_indian_banks")),
-        dangerous_apis_found=case.get("dangerous_apis_found") or [],
+        dangerous_apis_found=case.get("dangerous_apis_found")
+        or case.get("dangerous_apis_found_raw")
+        or [],
         hardcoded_urls_ips=case.get("hardcoded_urls_ips") or [],
         indian_bank_packages_found=case.get("indian_bank_packages_found") or [],
         obfuscation_score=float(case.get("obfuscation_score") or 0.0),
         has_reflection=bool(case.get("has_reflection")),
-        has_concealed_payload=bool(case.get("has_concealed_payload")),
+        # Cases saved before the flag was stored still have it in the breakdown.
+        has_concealed_payload=bool(
+            case.get("has_concealed_payload")
+            or (case.get("frs_breakdown") or {}).get("concealed_payload")
+        ),
         concealment_evidence=case.get("concealment_evidence") or [],
         limited_static_visibility=bool(case.get("limited_static_visibility")),
     )

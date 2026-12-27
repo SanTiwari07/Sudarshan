@@ -124,6 +124,75 @@ async def test_a_debug_signed_bank_package_is_caught(monkeypatch, tmp_path, mobs
         assert result["risk_band"] == "Critical"
 
 
+BROKEN_MOBSF = {
+    "package_name": "Unknown",
+    "permissions": {"android.permission.INTERNET": {"status": None}},
+    "certificate_analysis": "Error parsing certificate",
+    "activities": None, "services": "error", "receivers": [{"name": "a.B"}, 7],
+    "providers": None, "emails": None, "urls": None, "domains": None,
+    "code_analysis": {"findings": [{"severity": "high"}, {"severity": "high", "title": "t", "description": "d"}]},
+    "binary_analysis": [{"name": "lib.so", "symbols": None}],
+}
+
+
+@pytest.mark.anyio
+async def test_a_broken_mobsf_report_cannot_weaken_the_analysis(monkeypatch, tmp_path):
+    """MobSF adds evidence. A partial or malformed report must not remove any."""
+    from sudarshan_core.models.schemas import AndroguardOutput, StaticAnalysisFlags
+    from sudarshan_core.services.mobsf_client import MobSFClient
+
+    monkeypatch.setenv("SUDARSHAN_DB_PATH", str(tmp_path / "mobsf.db"))
+    monkeypatch.setenv("UPLOADS_DIR", str(tmp_path / "uploads"))
+    monkeypatch.setenv("SUDARSHAN_ENABLE_MOBSF", "true")
+    monkeypatch.setenv("MOBSF_HOST", "http://mobsf.invalid")
+    for k in ("VIRUSTOTAL_API_KEY", "OTX_API_KEY", "ABUSEIPDB_API_KEY",
+              "GEMINI_API_KEY", "GEMINI_PRIMARY_API_KEY", "GEMINI_FALLBACK_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.setenv(k, "")
+    report = MobSFClient()._parse_report(BROKEN_MOBSF, {}, "0" * 32)
+    monkeypatch.setattr(MobSFClient, "is_available", AsyncMock(return_value=True))
+    monkeypatch.setattr(MobSFClient, "analyze", AsyncMock(return_value=report))
+
+    apk = tmp_path / "dummy.apk"
+    apk.write_bytes(b"PK\x03\x04dummy")
+    sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+    sms = ["android.permission.READ_SMS", "android.permission.SEND_SMS"]
+    ours = AndroguardOutput(
+        package_name="com.example.loader", app_label="Loader", permissions=sms,
+        flags=StaticAnalysisFlags(
+            has_sms_read_write=True, has_concealed_payload=True,
+            concealment_evidence=["assets/a.bin: hidden DEX"], limited_static_visibility=True,
+        ),
+        suspicious_strings=[], certificate={"sha256": "ab" * 32},
+    )
+
+    engine_main = _load_engine_main("engine_main_broken_mobsf")
+    monkeypatch.setattr(engine_main, "UPLOADS_DIR", tmp_path / "uploads")
+    from app.db.database import init_db
+    from app.routes import upload
+
+    await init_db()
+    from sudarshan_core.analyzers import apk_analyzer
+    monkeypatch.setattr(apk_analyzer, "analyze_apk", lambda _p: ours)
+    monkeypatch.setattr(upload, "analyze_apk", lambda _p: ours)
+
+    engine = await engine_main._execute_analysis_pipeline(str(apk), sha, skip_dynamic=True)
+    monkeypatch.setattr(upload, "_call_analysis_engine", AsyncMock(return_value=dict(engine)))
+    delegated = await upload._run_analysis_pipeline(str(apk), sha, analyst_id=None, skip_dynamic=True)
+    monkeypatch.setattr(upload, "_call_analysis_engine", AsyncMock(return_value=None))
+    local = await upload._run_analysis_pipeline(str(apk), sha, analyst_id=None, skip_dynamic=True)
+
+    for result in (delegated, local):
+        assert result["package_name"] == "com.example.loader"
+        assert result["all_permissions"] == [*sms, "android.permission.INTERNET"]
+        assert [p["permission"] for p in result["dangerous_perms"]] == sms
+        assert result["certificate"] == {"sha256": "ab" * 32}
+        assert result["receivers"] == ["a.B"]
+        assert result["concealment_evidence"] and result["limited_static_visibility"]
+        assert [f.title for f in result["code_findings"]] == ["t"]
+        assert result["final_risk_score"] == engine["final_risk_score"]
+        upload._build_response(result)
+
+
 @pytest.mark.anyio
 async def test_engine_and_gateway_agree_when_jadx_sets_fraud_flags(monkeypatch, tmp_path):
     """Bug 2 regression: JADX fraud_class_hits must update scoring flags in BOTH engine and gateway."""

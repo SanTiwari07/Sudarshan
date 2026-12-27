@@ -446,11 +446,10 @@ async def _execute_analysis_pipeline(
 
         if mobsf_res:
             mobsf_client = MobSFClient()
-            package_name = mobsf_res.get("package_name") or package_name
-            mobsf_perms = mobsf_client.get_all_permissions(mobsf_res)
-            if mobsf_perms:
-                permissions = mobsf_perms
+            package_name = mobsf_client.merge_package(package_name, mobsf_res)
+            permissions = mobsf_client.merge_permissions(permissions, mobsf_res)
             flags_dict = mobsf_client.merge_flags(flags_dict, mobsf_res)
+        dangerous_perms = MobSFClient.dangerous_permissions(permissions, mobsf_res)
 
         if apktool_res and apktool_res.available:
             suspicious_strings = list(dict.fromkeys(
@@ -506,7 +505,7 @@ async def _execute_analysis_pipeline(
             analysis_mode=analysis_mode_str,
             app_name=(mobsf_res or {}).get("app_name") or app_label or None,
             all_permissions=permissions,
-            dangerous_permissions=(mobsf_res or {}).get("dangerous_permissions", []),
+            dangerous_permissions=dangerous_perms,
             activities=(mobsf_res or {}).get("activities", []),
             services=(mobsf_res or {}).get("services", []),
             receivers=(mobsf_res or {}).get("receivers", []),
@@ -657,11 +656,7 @@ async def _execute_analysis_pipeline(
             "risk_explanation": risk_output.get("risk_explanation", {}),
             "threat_scenario_table": risk_output.get("threat_scenario_table", []),
             "all_permissions": permissions,
-            "dangerous_perms": (
-                mobsf.get("dangerous_permissions")
-                if mobsf_res
-                else [p for p in permissions if "SMS" in p or "ACCESSIBILITY" in p or "ALERT" in p]
-            ),
+            "dangerous_perms": dangerous_perms,
             "dangerous_apis_found_raw": flags_dict.get("dangerous_apis_found", []),
             "hardcoded_urls_ips": flags_dict.get("hardcoded_urls_ips", []),
             "targets_indian_banks": flags_dict.get("targets_indian_banks", False),
@@ -671,6 +666,11 @@ async def _execute_analysis_pipeline(
             "has_system_alert_window": flags_dict.get("has_system_alert_window", False),
             "obfuscation_score": flags_dict.get("obfuscation_score", 0.0),
             "has_reflection": flags_dict.get("has_reflection", False),
+            "has_concealed_payload": flags_dict.get("has_concealed_payload", False),
+            "concealment_evidence": flags_dict.get("concealment_evidence", []),
+            "limited_static_visibility": flags_dict.get("limited_static_visibility", False),
+            "has_device_admin": flags_dict.get("has_device_admin", False),
+            "has_dynamic_code_loading": flags_dict.get("has_dynamic_code_loading", False),
             "threat_correlation": threat_corr,
             "dynamic_result": dynamic_result,
             "dynamic_available": bool(

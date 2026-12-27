@@ -366,3 +366,39 @@ def test_the_constant_pool_is_kept_only_when_it_is_needed(tmp_path):
     if BASE.is_file():
         native_static.decode(BASE, tmp_path / "labels")
         assert not list((tmp_path / "labels").glob("*.dex"))
+
+
+def test_one_corrupt_signature_block_does_not_hide_the_signer(monkeypatch):
+    from types import SimpleNamespace
+
+    from sudarshan_core.analyzers import apk_analyzer
+
+    class Name:
+        native = {"common_name": "Android Debug"}
+
+    class BadDate:
+        @property
+        def native(self):
+            raise ValueError("month must be in 1..12")
+
+    class Cert:
+        subject = issuer = Name()
+        sha256 = b"\xab" * 32
+
+        def __getitem__(self, _key):
+            return {"validity": {"not_before": BadDate(), "not_after": SimpleNamespace(native="2050")}}
+
+    def corrupt():
+        raise ValueError("truncated signing block")
+
+    app = SimpleNamespace(
+        get_certificates_v31=corrupt, get_certificates_v3=list,
+        get_certificates_v2=lambda: [Cert()], get_certificates_v1=corrupt,
+    )
+    unsigned = SimpleNamespace(certificate=None)
+    monkeypatch.setattr(native_static, "read_manifest", lambda _p: unsigned)
+    signer = apk_analyzer._signer("x.apk", app)
+    assert signer == {
+        "sha256": "ab" * 32, "certificate_sha256": "ab" * 32,
+        "subject": "CN=Android Debug", "issuer": "CN=Android Debug", "not_after": "2050",
+    }

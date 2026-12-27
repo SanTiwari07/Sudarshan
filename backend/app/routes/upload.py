@@ -410,19 +410,19 @@ async def _persist_and_index(
         logger.warning(f"[RAG] Investigation indexing failed (non-critical): {e}")
 
 
-def _coerce_manifest_findings(raw: Any) -> list:
+def _coerce_findings(raw: Any, model: type) -> list:
     """
-    `_build_response` reads `.title` off each manifest finding, so plain dicts
-    from the engine must become ManifestFinding models. Malformed entries are
-    dropped rather than allowed to abort the whole analysis.
+    `_build_response` reads `.title` off each finding, so plain dicts from the
+    engine must become models. Malformed entries are dropped rather than
+    allowed to abort the whole analysis.
     """
     out = []
     for item in raw or []:
-        if isinstance(item, ManifestFinding):
+        if isinstance(item, model):
             out.append(item)
         elif isinstance(item, dict):
             try:
-                out.append(ManifestFinding(**item))
+                out.append(model(**item))
             except Exception:
                 continue
     return out
@@ -467,10 +467,18 @@ async def _enrich_engine_result(
         "indian_bank_packages_found": result.get("indian_bank_packages_found", []),
         "obfuscation_score": result.get("obfuscation_score", 0.0),
         "has_reflection": result.get("has_reflection", False),
-        "has_concealed_payload": (result.get("frs_breakdown") or {}).get("concealed_payload", False),
+        "has_concealed_payload": bool(
+            result.get("has_concealed_payload")
+            or (result.get("frs_breakdown") or {}).get("concealed_payload", False)
+        ),
+        "concealment_evidence": result.get("concealment_evidence") or [],
+        "limited_static_visibility": result.get("limited_static_visibility", False),
+        "has_device_admin": result.get("has_device_admin", False),
+        "has_dynamic_code_loading": result.get("has_dynamic_code_loading", False),
     }
     result["dangerous_apis_found_raw"] = flags_dict["dangerous_apis_found"]
-    result["manifest_findings"] = _coerce_manifest_findings(result.get("manifest_findings"))
+    result["manifest_findings"] = _coerce_findings(result.get("manifest_findings"), ManifestFinding)
+    result["code_findings"] = _coerce_findings(result.get("code_findings"), CodeFinding)
     result["dangerous_perms"] = _coerce_dangerous_permissions(result.get("dangerous_perms"))
 
     # What the sandbox did TO the device, for the fraud-card banner. Derived
@@ -745,12 +753,9 @@ async def _run_local_analysis_pipeline(
 
     if mobsf_report:
         analysis_mode = "androguard+mobsf"
-        package_name = mobsf_report.get("package_name") or package_name
-        mobsf_perms = _mobsf.get_all_permissions(mobsf_report)
-        if mobsf_perms:
-            all_permissions = mobsf_perms
+        package_name = _mobsf.merge_package(package_name, mobsf_report)
+        all_permissions = _mobsf.merge_permissions(all_permissions, mobsf_report)
         flags_dict = _mobsf.merge_flags(flags_dict, mobsf_report)
-        dangerous_perms = mobsf_report.get("dangerous_permissions", [])
         activities = mobsf_report.get("activities", [])[:20]
         services_list = mobsf_report.get("services", [])[:10]
         receivers = mobsf_report.get("receivers", [])[:10]
@@ -785,6 +790,7 @@ async def _run_local_analysis_pipeline(
         logger.info(f"MobSF analysis complete: pkg={package_name}")
     else:
         logger.info("Using Androguard for package metadata")
+    dangerous_perms = MobSFClient.dangerous_permissions(all_permissions, mobsf_report)
 
     # ── STEP 1.5a: Apply APKTool + JADX Enrichment ──
     if apktool_result and apktool_result.available:
@@ -1094,6 +1100,12 @@ async def _run_local_analysis_pipeline(
         "has_system_alert_window": flags_dict.get("has_system_alert_window", False),
         "obfuscation_score": flags_dict.get("obfuscation_score", 0.0),
         "has_reflection": flags_dict.get("has_reflection", False),
+        "indian_bank_packages_found": flags_dict.get("indian_bank_packages_found", []),
+        "has_concealed_payload": flags_dict.get("has_concealed_payload", False),
+        "concealment_evidence": flags_dict.get("concealment_evidence", []),
+        "limited_static_visibility": flags_dict.get("limited_static_visibility", False),
+        "has_device_admin": flags_dict.get("has_device_admin", False),
+        "has_dynamic_code_loading": flags_dict.get("has_dynamic_code_loading", False),
         "threat_correlation": correlation_raw,
         "dynamic_available": bool(
             dynamic_result

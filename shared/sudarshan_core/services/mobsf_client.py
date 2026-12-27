@@ -71,7 +71,7 @@ MOBSF_POLL_INTERVAL_SECONDS: float = float(
 )
 MOBSF_POLL_MAX_SECONDS: float = float(os.getenv("MOBSF_POLL_MAX_SECONDS", "600"))
 
-MOBSF_RESULT_CACHE_VERSION = os.getenv("MOBSF_RESULT_CACHE_VERSION", "1")
+MOBSF_RESULT_CACHE_VERSION = os.getenv("MOBSF_RESULT_CACHE_VERSION", "2")
 MOBSF_RESULT_CACHE_ENABLED = os.getenv("MOBSF_RESULT_CACHE", "true").lower() in (
     "1",
     "true",
@@ -89,6 +89,45 @@ class MobSFAnalysisError(Exception):
     pass
 
 # ─── MobSF Parsed Models (plain dicts - not Pydantic to avoid coupling) ──────
+
+# What the analysers report when a manifest names no package.
+_NO_PACKAGE = ("Failed", "Unknown", "None")
+
+_DICT_FIELDS = ("permissions", "domains", "certificate_analysis")
+_LIST_FIELDS = (
+    "activities", "services", "receivers", "providers", "urls", "emails",
+    "firebase_urls", "secrets",
+)
+
+
+def _without_nulls(value: Any) -> Any:
+    """Drop JSON nulls, so `.get(key, default)` really does fall back."""
+    if isinstance(value, dict):
+        return {k: _without_nulls(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [_without_nulls(v) for v in value if v is not None]
+    return value
+
+
+def _tidy(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Drop the parts of a MobSF report that do not have the expected shape. A
+    failed MobSF stage reports null or an error string where its table belongs.
+    """
+    raw = _without_nulls(raw)
+    for fields, kind in ((_DICT_FIELDS, dict), (_LIST_FIELDS, list)):
+        for field in fields:
+            if not isinstance(raw.get(field, kind()), kind):
+                logger.warning("MobSF reported no usable %s", field)
+                del raw[field]
+    return raw
+
+
+def _names(items: List[Any]) -> List[str]:
+    """Component and address lists hold either names or records with a name."""
+    names = (i.get("name") or i.get("email") if isinstance(i, dict) else i for i in items)
+    return [n for n in names if isinstance(n, str) and n]
+
 
 def _empty_report() -> Dict[str, Any]:
     return {
@@ -443,6 +482,7 @@ class MobSFClient:
         Normalize MobSF JSON report into Sudarshan's internal format.
         Only reads fields - never writes to MobSF.
         """
+        raw = _tidy(raw)
         report = _empty_report()
         report["available"] = True
         report["scan_hash"] = scan_hash
@@ -468,7 +508,7 @@ class MobSFClient:
         dangerous = []
         for perm_name, perm_info in perms_raw.items():
             if isinstance(perm_info, dict):
-                status = perm_info.get("status", "").lower()
+                status = str(perm_info.get("status", "")).lower()
                 if status in ("dangerous", "signature"):
                     short = perm_name.split(".")[-1]
                     dangerous.append({
@@ -481,10 +521,10 @@ class MobSFClient:
         report["dangerous_permissions"] = dangerous
 
         # ── Manifest Components ─────────────────────────────────────────────────
-        report["activities"] = raw.get("activities", [])
-        report["services"] = raw.get("services", [])
-        report["receivers"] = raw.get("receivers", [])
-        report["providers"] = raw.get("providers", [])
+        report["activities"] = _names(raw.get("activities", []))
+        report["services"] = _names(raw.get("services", []))
+        report["receivers"] = _names(raw.get("receivers", []))
+        report["providers"] = _names(raw.get("providers", []))
 
         # Exported components - full attack surface extraction
         # MobSF stores exported=true in browsable_activities and in component dicts
@@ -527,8 +567,10 @@ class MobSFClient:
 
         report["urls"] = raw.get("urls", [])
         report["domains"] = raw.get("domains", {})
-        report["emails"] = raw.get("emails", [])
-        report["firebase_urls"] = raw.get("firebase_urls", [])
+        report["emails"] = _names(raw.get("emails", []))
+        report["firebase_urls"] = [
+            url for url in raw.get("firebase_urls", []) if isinstance(url, str)
+        ]
 
         # ── Hardcoded Secrets ───────────────────────────────────────────────────
         secrets = []
@@ -536,7 +578,7 @@ class MobSFClient:
             if isinstance(item, str):
                 secrets.append(item)
             elif isinstance(item, dict):
-                secrets.append(item.get("secret", str(item)))
+                secrets.append(str(item.get("secret", item)))
         report["hardcoded_secrets"] = secrets[:100]  # raised from 20 - full exposure list
 
         # ── Certificate ─────────────────────────────────────────────────────────
@@ -592,7 +634,7 @@ class MobSFClient:
                         "runpath": item.get("runpath") or item.get("RUNPATH"),
                         "fortify": item.get("fortify"),
                         "stripped": item.get("stripped"),
-                        "symbols": item.get("symbols", [])[:10],
+                        "symbols": list(item.get("symbols", []))[:10],
                     })
         report["binary_analysis"] = binary_normalized
 
@@ -605,6 +647,8 @@ class MobSFClient:
                 for rule_id, detail in findings_dict.items():
                     if isinstance(detail, dict):
                         meta = detail.get("metadata", {})
+                        if not isinstance(meta, dict):
+                            meta = {}
                         files_dict = detail.get("files", {})
                         file_list = list(files_dict.keys())[:5] if isinstance(files_dict, dict) else []
                         code_findings.append({
@@ -765,9 +809,30 @@ class MobSFClient:
                 merged[key] = bool(ours or value)
         return merged
 
-    def get_all_permissions(self, report: Dict[str, Any]) -> List[str]:
-        """Return flat list of all permission names."""
-        return list(report.get("permissions", {}).keys())
+    def merge_package(self, package_name: str, report: Dict[str, Any]) -> str:
+        """Our own reading of the manifest wins. MobSF only fills a gap."""
+        if package_name and package_name not in _NO_PACKAGE:
+            return package_name
+        theirs = report.get("package_name")
+        return theirs if isinstance(theirs, str) and theirs else package_name
+
+    def merge_permissions(self, permissions: List[str], report: Dict[str, Any]) -> List[str]:
+        """Every permission either tool found, ours first."""
+        return list(dict.fromkeys([*permissions, *(report.get("permissions") or {})]))
+
+    @staticmethod
+    def dangerous_permissions(
+        permissions: List[str], report: Optional[Dict[str, Any]] = None
+    ) -> List[Dict[str, Any]]:
+        """MobSF's described list, plus the ones we recognise and it left out."""
+        listed = list((report or {}).get("dangerous_permissions") or [])
+        named = {item.get("permission") for item in listed if isinstance(item, dict)}
+        listed.extend(
+            {"permission": p, "short": p.split(".")[-1], "status": "dangerous"}
+            for p in permissions
+            if p not in named and any(word in p for word in ("SMS", "ACCESSIBILITY", "ALERT"))
+        )
+        return listed
 
     def get_dynamic_summary(self, dynamic: Optional[Dict]) -> Optional[Dict]:
         """Parse dynamic analysis report if available."""

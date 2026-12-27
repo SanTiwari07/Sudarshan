@@ -777,12 +777,14 @@ async def _execute_analysis_pipeline(
                     await storage.delete(f"evidence/{sha256_hash}/{rel_path}")
 
                 # Upload canonical artifacts (screenshots, graphs, timeline)
-                for root, _, files in os.walk(canonical_art_dir):
-                    for file in files:
-                        local_path = Path(root) / file
-                        rel_path = local_path.relative_to(canonical_art_dir).as_posix()
-                        object_key = f"evidence/{sha256_hash}/{rel_path}"
-                        await storage.put_file(str(local_path), object_key)
+                # A run leaves hundreds of screenshots, so the folder is listed off
+                # the event loop too.
+                local_files = await asyncio.to_thread(
+                    lambda: sorted(p for p in canonical_art_dir.rglob("*") if p.is_file())
+                )
+                for local_path in local_files:
+                    rel_path = local_path.relative_to(canonical_art_dir).as_posix()
+                    await storage.put_file(str(local_path), f"evidence/{sha256_hash}/{rel_path}")
 
                 if manifest_dir.exists():
                     await asyncio.to_thread(shutil.rmtree, manifest_dir, ignore_errors=True)
@@ -927,8 +929,7 @@ async def analyze_upload(
                         detail=f"APK exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.",
                     )
 
-                hasher.update(chunk)
-                await asyncio.to_thread(tmp.write, chunk)
+                await asyncio.to_thread(lambda: (hasher.update(chunk), tmp.write(chunk)))
 
             if first:
                 raise HTTPException(status_code=400, detail="Empty upload.")

@@ -1023,7 +1023,8 @@ async def _run_local_analysis_pipeline(
         try:
             from sudarshan_core.visual_evidence.enrich import enrich_visual_evidence_artifact
 
-            enrich_visual_evidence_artifact(
+            await asyncio.to_thread(
+                enrich_visual_evidence_artifact,
                 Path(dynamic_result["artifact_dir"]),
                 analysis_id=sha256_hash,
                 package_name=package_name or "",
@@ -1324,9 +1325,9 @@ async def _receive_apk(file: UploadFile) -> tuple[str, str]:
                         detail=f"APK exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.",
                     )
 
-                hasher.update(chunk)
-                # Blocking write - must not run on the event loop.
-                await asyncio.to_thread(tmp.write, chunk)
+                # Hashing and writing 8 MB both hold up every other request if
+                # they run on the event loop.
+                await asyncio.to_thread(lambda: (hasher.update(chunk), tmp.write(chunk)))
 
             if first:
                 raise HTTPException(status_code=400, detail="Empty upload.")

@@ -138,9 +138,14 @@ def scan(apk_path: PathLike) -> dict[str, Any]:
     return _parse(pending.result())
 
 
-def decode(apk_path: PathLike, decode_dir: PathLike) -> None:
-    """Write the manifest and resources to decode_dir, which must be new."""
-    _parse(_run("decode", apk_path, os.fspath(decode_dir)))
+def decode(apk_path: PathLike, decode_dir: PathLike) -> dict[str, Any]:
+    """
+    Decode the app into decode_dir, which must be new.
+
+    Only files that VIDE opens are written. What the other resources say is in
+    the returned facts: see rust-engine/vide/src/resources.rs.
+    """
+    return _parse(_run("decode", apk_path, os.fspath(decode_dir))).get("resources") or {}
 
 
 def read_manifest(apk_path: PathLike) -> Manifest:

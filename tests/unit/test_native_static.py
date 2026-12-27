@@ -14,6 +14,7 @@ from unittest.mock import Mock
 import pytest
 
 from sudarshan_core.analyzers import apk_analyzer, native_static
+from sudarshan_core.engines.apktool_engine import resource_facts
 from sudarshan_core.engines.jadx_engine import JadxEngine, _FRAUD_PATTERNS
 from sudarshan_core.engines.vide.signer_registry import extract_signer_sha256, is_debug_signed
 from sudarshan_core.models.schemas import AndroguardOutput, StaticAnalysisFlags
@@ -327,3 +328,41 @@ def test_mobsf_cannot_clear_a_flag():
     assert merged["obfuscation_score"] == 0.4
     assert merged["indian_bank_packages_found"] == ["com.sbi"]
     assert merged["hardcoded_urls_ips"] == ["http://a.test", "http://b.test"]
+
+
+def _apk_with(path, files):
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("AndroidManifest.xml", _manifest())
+        for name, data in files.items():
+            z.writestr(name, data)
+    return path
+
+
+@native
+def test_decode_reports_what_the_unwritten_files_say(tmp_path):
+    rng = random.Random(3)
+    words = ["#ff1B4AA0", "#abcdef", "#12345", "http://1.2.3.4/a", "HTTP://pay.example.xyz", "https://bank.com",
+             "http://a.top", "AccessibilityService", "android.permission.SEND_SMS", "system_alert_window", "\u00e9", "\n"]
+    files = {
+        f"res/{rng.choice(['layout', 'layout-v2', 'drawable', 'xml', 'raw', 'values', 'values-hi'])}/"
+        f"{rng.choice(['a', 'b', 'Name'])}{rng.choice(['', i])}.{rng.choice(['xml', 'xml', 'json', 'png', 'txt'])}":
+        " ".join(rng.choices(words, k=rng.randrange(9)))
+        for i in range(120)
+    }
+    apk = _apk_with(tmp_path / "a.apk", files)
+    facts = native_static.decode(apk, tmp_path / "decoded")
+    with zipfile.ZipFile(apk) as z:
+        z.extractall(tmp_path / "all")
+    assert facts == resource_facts(tmp_path / "all")
+    assert "HTTP://pay.example.xyz" in facts["suspicious_strings"]
+    written = {p.relative_to(tmp_path / "decoded").parts[1] for p in (tmp_path / "decoded/res").rglob("*.*")}
+    assert written == {"layout", "drawable"}
+
+
+@native
+def test_the_constant_pool_is_kept_only_when_it_is_needed(tmp_path):
+    native_static.decode(_apk_with(tmp_path / "a.apk", {"classes.dex": b"dex\n"}), tmp_path / "decoded")
+    assert (tmp_path / "decoded/classes.dex").is_file()
+    if BASE.is_file():
+        native_static.decode(BASE, tmp_path / "labels")
+        assert not list((tmp_path / "labels").glob("*.dex"))

@@ -100,3 +100,11 @@ fn long_dex_strings_are_bounded_by_the_total_only() {
     invalid.push(0);
     assert!(error(&[&invalid]).contains("DEX output limit"));
 }
+
+#[test]
+fn escaped_text_is_always_valid_xml() {
+    assert_eq!(
+        resources::escape("a\u{1}\u{ffff}\u{fffe}<é>\n"),
+        "a&lt;é&gt;\n"
+    );
+}

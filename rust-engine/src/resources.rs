@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
 };
+use sudarshan_vide::resources::{File, inspect};
 
 pub fn chunk(b: &[u8], offset: usize) -> Result<(usize, usize, &[u8])> {
     let typ = word(b, offset)?;
@@ -79,10 +80,11 @@ pub fn escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
-        .replace(
-            |c: char| c.is_control() && !matches!(c, '\n' | '\t' | '\r'),
-            "",
-        )
+        .replace(|c| !allowed(c), "")
+}
+/// Whether XML may contain this. One that is not makes the file unreadable.
+fn allowed(c: char) -> bool {
+    matches!(c, '\n' | '\t' | '\r') || !c.is_control() && !matches!(c, '\u{fffe}' | '\u{ffff}')
 }
 #[derive(Default)]
 pub struct Resources {
@@ -90,6 +92,8 @@ pub struct Resources {
     values: HashMap<usize, String>,
     pub files: HashMap<String, String>,
     xml: BTreeMap<String, String>,
+    /// The app has at least one string that VIDE accepts as a label.
+    pub has_label: bool,
     budget: usize,
     entries: usize,
 }
@@ -215,6 +219,9 @@ impl Resources {
                     escape(&val)
                 );
                 self.charge(line.len())?;
+                self.has_label |= default
+                    && kind == "string"
+                    && (3..=64).contains(&val.trim().chars().filter(|&c| allowed(c)).count());
                 self.xml
                     .entry(file)
                     .or_insert_with(|| "<resources>\n".into())
@@ -227,11 +234,16 @@ impl Resources {
         self.budget = self.budget.checked_sub(n).context("resource size limit")?;
         Ok(())
     }
-    pub fn write(&self, dir: &Path) -> Result<()> {
+    pub fn write(&self, dir: &Path) -> Result<Vec<File>> {
         ensure!(self.xml.len() < 4096, "too many resource configs");
         self.xml
             .par_iter()
-            .try_for_each(|(name, xml)| write(dir, name, format!("{xml}</resources>").as_bytes()))
+            .map(|(name, xml)| {
+                let xml = format!("{xml}</resources>");
+                write(dir, name, xml.as_bytes())?;
+                Ok(inspect(name.clone(), xml.as_bytes()))
+            })
+            .collect()
     }
     pub fn resolve(&self, s: &str) -> String {
         let mut current = s;

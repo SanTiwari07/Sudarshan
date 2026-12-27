@@ -23,15 +23,11 @@ import hashlib
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from sudarshan_core import native
 from sudarshan_core.engines.vide.dex_strings import mine_from_decode_dir
 from sudarshan_core.engines.vide.js_bundle import extract_ui_strings
 from sudarshan_core.engines.vide.ui_profile import UIProfile
-
-# rust-engine/vide/src/resources.rs; `_resource_colors` has the fallback.
-_rust_colors = native.function("resource_colors")
 
 _ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 _VIEW_TAGS = frozenset(
@@ -301,10 +297,8 @@ def extract_web_bundle(decode_dir: Path) -> UIProfile:
     )
 
 
-def _resource_colors(res: Path) -> List[str]:
-    """Every colour written in a resource file, in path order."""
-    if _rust_colors:
-        return _rust_colors(res)
+def resource_colors(res: Path) -> List[str]:
+    """Colours written in any resource file, in path order."""
     colors: Dict[str, None] = {}
     for path in sorted(res.rglob("*.xml"), key=lambda p: p.parts):
         try:
@@ -312,11 +306,20 @@ def _resource_colors(res: Path) -> List[str]:
         except OSError:
             continue
         colors.update(dict.fromkeys(_COLOR_HEX.findall(text)))
-    return list(colors)
+    return list(colors)[:1000]
 
 
-def extract_from_decode_dir(decode_dir: Path) -> UIProfile:
-    """Build a UIProfile from an apktool output directory."""
+def extract_from_decode_dir(
+    decode_dir: Path, colors_in_use: Optional[Sequence[str]] = None
+) -> UIProfile:
+    """
+    Build a UIProfile from an apktool output directory.
+
+    ``colors_in_use`` comes from ``native_static.decode``, which does not write
+    every resource file. Without it the files are searched here.
+    """
+    if colors_in_use is None:
+        colors_in_use = resource_colors(decode_dir / "res")
     res = decode_dir / "res"
     values = res / "values"
     string_table = _parse_strings_xml(values / "strings.xml")
@@ -345,19 +348,19 @@ def extract_from_decode_dir(decode_dir: Path) -> UIProfile:
             except ET.ParseError:
                 continue
 
-    colors.extend(filter(None, map(android_color_to_rgb_hex, _resource_colors(res))))
+    colors.extend(filter(None, map(android_color_to_rgb_hex, colors_in_use)))
 
     asset_hashes: List[str] = []
     for drawable in (res / "drawable", res / "drawable-hdpi", res / "mipmap-hdpi"):
         if not drawable.is_dir():
             continue
-        for img in sorted(drawable.glob("*"))[:15]:
-            if img.suffix.lower() in (".png", ".webp", ".jpg"):
-                try:
-                    digest = hashlib.sha256(img.read_bytes()).hexdigest()
-                    asset_hashes.append(digest[:16])
-                except OSError:
-                    pass
+        images = (p for p in drawable.glob("*") if p.suffix.lower() in (".png", ".webp", ".jpg"))
+        for img in sorted(images)[:15]:
+            try:
+                digest = hashlib.sha256(img.read_bytes()).hexdigest()
+                asset_hashes.append(digest[:16])
+            except OSError:
+                pass
 
     filtered_strings = sorted(
         s for s in strings if len(s) >= 3 and (_BANKING_STRING_HINTS.search(s) or len(s) <= 64)

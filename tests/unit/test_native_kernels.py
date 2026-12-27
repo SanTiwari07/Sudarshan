@@ -8,7 +8,7 @@ from importlib import reload
 import pytest
 
 from sudarshan_core import native
-from sudarshan_core.engines.vide import color_match, dex_strings, fuzzy, js_bundle, layout_extractor
+from sudarshan_core.engines.vide import color_match, dex_strings, fuzzy, js_bundle
 
 pytestmark = pytest.mark.skipif(not native.available(), reason="build rust-engine --release first")
 
@@ -147,17 +147,6 @@ def test_a_crafted_dex_cannot_stall_the_label_search(tmp_path, monkeypatch, rust
     started = time.perf_counter()
     assert dex_strings.mine_banking_strings([path]) == []
     assert time.perf_counter() - started < 5
-
-
-def test_resource_colours_match_python(tmp_path, monkeypatch):
-    for i in range(60):
-        folder = tmp_path / RNG.choice(["layout", "Layout-v2", "drawable", "values", "values-é"])
-        folder.mkdir(exist_ok=True)
-        body = " ".join(f"#{RNG.randrange(16 ** 8):0{RNG.randrange(5, 10)}X}" for _ in range(20))
-        (folder / f"{RNG.choice('aBcD')}{i}.xml").write_bytes(b"\xff" + body.encode())
-    rust = layout_extractor._resource_colors(tmp_path)
-    monkeypatch.setattr(layout_extractor, "_rust_colors", None)
-    assert rust and rust == layout_extractor._resource_colors(tmp_path)
 
 
 def test_palette_can_be_any_iterable():

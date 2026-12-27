@@ -23,6 +23,7 @@ use std::{
     process::ExitCode,
     sync::atomic::{AtomicUsize, Ordering},
 };
+use sudarshan_vide::resources as facts;
 
 fn entropy(freq: impl Iterator<Item = u32>, n: usize) -> f64 {
     -freq
@@ -40,12 +41,20 @@ fn decode(
     res: &Resources,
     manifest: &str,
     min_sdk: usize,
-) -> Result<()> {
+) -> Result<facts::Facts> {
     // Never follow existing symlinks in a previous decode.
     fs::create_dir(dir).context("decode directory must be new")?;
     write(dir, "AndroidManifest.xml", manifest.as_bytes())?;
-    res.write(dir)?;
+    let mut found = res.write(dir)?;
     let total = AtomicUsize::new(0);
+    let read = |e: &Entry| -> Result<Vec<u8>> {
+        let data = e.read()?;
+        ensure!(
+            total.fetch_add(data.len(), Ordering::Relaxed) + data.len() <= 256 * MB,
+            "decode limit"
+        );
+        Ok(data)
+    };
     // APKTool folds layouts that apply at the minimum SDK into the base
     // directory. Pick the highest applicable version before parallel writes.
     let mut selected = std::collections::HashMap::new();
@@ -71,64 +80,57 @@ fn decode(
             *slot = (version, e)
         }
     }
-    // Keep every layout, value, and image used by VIDE. Other XML is
-    // inspected in memory and only materialized if either downstream
-    // extractor can consume it (including one-character resource names).
-    let resource_hint = Regex::new(
-        r"(?i)#|@string/|https?://(?:[0-9]|[a-z0-9-]+\.(?:top|xyz|ru|tk|pw|cc)\b)|accessibilityservice|send_sms|type_application_overlay|system_alert_window",
-    )?;
-    selected
+    let files = selected
         .par_iter()
-        .try_for_each(|(path, (_, e))| -> Result<()> {
-            let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-            let wanted = if path.starts_with("classes") && !path.contains('/') && ext == "dex" {
-                true
-            } else if path.starts_with("assets/") {
-                matches!(ext.as_str(), "html" | "htm" | "xhtml" | "css" | "js")
-            } else {
-                path.starts_with("res/")
-                    && matches!(
-                        ext.as_str(),
-                        "xml" | "png" | "webp" | "jpg" | "json" | "properties" | "txt"
-                    )
+        .map(|(path, (_, e))| -> Result<Option<facts::File>> {
+            let Some((folder, name)) = path.rsplit_once('/') else {
+                // The constant pool is the last source of labels.
+                if path.starts_with("classes") && path.ends_with(".dex") && !res.has_label {
+                    write(dir, path, &read(e)?)?;
+                }
+                return Ok(None);
             };
-            if !wanted {
-                return Ok(());
+            let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+            if path.starts_with("assets/") {
+                if matches!(ext.as_str(), "html" | "htm" | "xhtml" | "css" | "js") {
+                    write(dir, path, &read(e)?)?;
+                }
+                return Ok(None);
             }
-            let stem = Path::new(path)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default();
-            let keep = stem.chars().count() == 1
-                || [
-                    "res/drawable/",
-                    "res/drawable-hdpi/",
-                    "res/mipmap-hdpi/",
-                    "res/layout",
-                    "res/values",
-                ]
-                .iter()
-                .any(|s| path.starts_with(s));
-            if !keep && matches!(ext.as_str(), "png" | "webp" | "jpg") {
-                return Ok(());
+            if !path.starts_with("res/") {
+                return Ok(None);
             }
-            let mut data = e.read()?;
-            if ext == "xml" && data.starts_with(&[3, 0]) {
-                data = xml::decode(&data, res, false)?.0.into_bytes();
-            } else if path.ends_with(".9.png")
-                && let Ok(png) = ninepatch::decode(&data)
-            {
-                data = png
+            // Only these are opened again. The rest is inspected in memory.
+            let image = matches!(ext.as_str(), "png" | "webp" | "jpg");
+            let keep = if image {
+                matches!(
+                    folder,
+                    "res/drawable" | "res/drawable-hdpi" | "res/mipmap-hdpi"
+                )
+            } else {
+                folder == "res/layout"
+                    || folder.starts_with("res/values")
+                        && matches!(name, "strings.xml" | "colors.xml")
+            };
+            let mut data = vec![];
+            if keep || facts::has_text(&ext) {
+                data = read(e)?;
+                if ext == "xml" && data.starts_with(&[3, 0]) {
+                    data = xml::decode(&data, res, false)?.0.into_bytes();
+                } else if path.ends_with(".9.png")
+                    && let Ok(png) = ninepatch::decode(&data)
+                {
+                    data = png
+                }
             }
-            ensure!(
-                total.fetch_add(data.len(), Ordering::Relaxed) + data.len() <= 256 * MB,
-                "decode limit"
-            );
-            if ext == "xml" && !keep && !resource_hint.is_match(&String::from_utf8_lossy(&data)) {
-                return Ok(());
+            if keep {
+                write(dir, path, &data)?;
             }
-            write(dir, path, &data)
+            Ok(Some(facts::inspect(path.clone(), &data)))
         })
+        .collect::<Result<Vec<_>>>()?;
+    found.extend(files.into_iter().flatten());
+    Ok(facts::combine(found))
 }
 
 #[derive(Default, Serialize)]
@@ -164,7 +166,7 @@ fn analyze(bytes: &[u8], full: bool, dir: Option<&Path>, packages: &[String]) ->
             .as_str()
             .and_then(|s| s.parse().ok())
             .unwrap_or(1);
-        decode(path, &files, &res, &xml, min_sdk)?;
+        manifest["resources"] = json!(decode(path, &files, &res, &xml, min_sdk)?);
     }
     if full {
         return scan(bytes, &files, manifest, packages);

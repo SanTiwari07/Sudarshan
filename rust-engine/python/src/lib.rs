@@ -6,7 +6,7 @@ use pyo3::{
     types::{PyBytes, PyString},
 };
 use std::path::PathBuf;
-use sudarshan_vide::{color, dex, difflib, js, resources};
+use sudarshan_vide::{color, dex, difflib, js};
 
 fn code_points(value: &Bound<'_, PyString>) -> PyResult<Vec<u32>> {
     if let Ok(text) = value.to_str() {
@@ -79,12 +79,6 @@ mod sudarshan_native {
     #[pyfunction]
     fn dex_labels(py: Python<'_>, files: Vec<PathBuf>, limit: usize) -> Vec<String> {
         py.detach(|| dex::labels(&files, limit))
-    }
-
-    /// Colours written in the XML files under a `res` folder.
-    #[pyfunction]
-    fn resource_colors(py: Python<'_>, res: PathBuf) -> Vec<String> {
-        py.detach(|| resources::colors(&res))
     }
 
     #[pyfunction]

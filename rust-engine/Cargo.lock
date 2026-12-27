@@ -638,6 +638,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "sudarshan-vide",
  "x509-parser",
 ]
 
@@ -645,8 +646,8 @@ dependencies = [
 name = "sudarshan-vide"
 version = "0.1.0"
 dependencies = [
- "rayon",
  "regex",
+ "serde",
 ]
 
 [[package]]

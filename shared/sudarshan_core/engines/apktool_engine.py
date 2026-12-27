@@ -12,18 +12,52 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from sudarshan_core.analyzers import native_static
+from sudarshan_core.engines.vide.layout_extractor import resource_colors
 
 logger = logging.getLogger(__name__)
 
 APKTOOL_PATH: str = os.getenv("APKTOOL_PATH", "apktool")
 
-# Patterns that indicate suspicious content in resource strings
+# Suspicious content in resource files. The first that matches a file is reported.
 _SUSPICIOUS_RESOURCE_PATTERNS = [
-    re.compile(r"https?://\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}", re.IGNORECASE),
-    re.compile(r"https?://[a-z0-9\-]+\.(top|xyz|ru|tk|pw|cc)\b", re.IGNORECASE),
-    re.compile(r"(accessibilityservice|android\.permission\.SEND_SMS)", re.IGNORECASE),
-    re.compile(r"(TYPE_APPLICATION_OVERLAY|SYSTEM_ALERT_WINDOW)", re.IGNORECASE),
+    re.compile(rule, re.IGNORECASE | re.ASCII)
+    for rule in (
+        r"https?://\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}",
+        r"https?://(?:[a-z0-9\-]+\.)+(?:top|xyz|ru|tk|pw|cc)\b",
+        r"accessibilityservice|android\.permission\.SEND_SMS",
+        r"TYPE_APPLICATION_OVERLAY|SYSTEM_ALERT_WINDOW",
+    )
 ]
+
+
+def resource_facts(decode_dir: Path) -> Dict[str, Any]:
+    """The facts `native_static.decode` returns, for a folder APKTool decoded."""
+    obfuscated = 0
+    files: List[str] = []
+    strings: Dict[str, None] = {}
+    for path in sorted((decode_dir / "res").rglob("*"), key=lambda p: p.parts):
+        if not path.is_file():
+            continue
+        # Names of one letter are a sign of an obfuscator.
+        obfuscated += len(path.stem) == 1 and path.suffix in (".xml", ".png", ".jpg")
+        if path.suffix not in (".xml", ".txt", ".json", ".properties"):
+            continue
+        try:
+            content = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for rule in _SUSPICIOUS_RESOURCE_PATTERNS:
+            matches = rule.findall(content)
+            if matches:
+                files.append(path.relative_to(decode_dir).as_posix())
+                strings.update(dict.fromkeys(matches[:5]))
+                break
+    return {
+        "obfuscated_count": obfuscated,
+        "suspicious_files": files[:20],
+        "suspicious_strings": list(strings)[:50],
+        "colors": resource_colors(decode_dir / "res"),
+    }
 
 
 @dataclass
@@ -89,8 +123,8 @@ class ApktoolEngine:
             try:
                 if self.apktool_path != APKTOOL_PATH:
                     return self._run_and_analyze(apk_path, out_dir)
-                native_static.decode(apk_path, out_dir)
-                return self._collect(out_dir, "sudarshan-static")
+                facts = native_static.decode(apk_path, out_dir)
+                return self._collect(out_dir, "sudarshan-static", facts)
             except (native_static.NativeError, OSError) as exc:
                 logger.warning("[APKTool] native decode failed (%s), falling back to Java", exc)
             if not self._java_available():
@@ -125,7 +159,9 @@ class ApktoolEngine:
 
         return self._collect(out_dir, version)
 
-    def _collect(self, out_dir: Path, version: str) -> ApktoolResult:
+    def _collect(
+        self, out_dir: Path, version: str, facts: Optional[Dict[str, Any]] = None
+    ) -> ApktoolResult:
         result = ApktoolResult(available=True, apktool_version=version)
 
         # ── Read decoded AndroidManifest.xml
@@ -136,38 +172,16 @@ class ApktoolEngine:
             except Exception as e:
                 logger.warning(f"[APKTool] Could not read AndroidManifest.xml: {e}")
 
-        # ── Scan resources directory
-        res_dir = out_dir / "res"
-        if res_dir.exists():
-            for fpath in res_dir.rglob("*"):
-                if not fpath.is_file():
-                    continue
-
-                # Obfuscation signal: single-char resource names
-                if len(fpath.stem) == 1 and fpath.suffix in (".xml", ".png", ".jpg"):
-                    result.obfuscated_resource_count += 1
-
-                # Only scan text-like files for suspicious strings
-                if fpath.suffix in (".xml", ".txt", ".json", ".properties"):
-                    try:
-                        content = fpath.read_text(encoding="utf-8", errors="replace")
-                        for pattern in _SUSPICIOUS_RESOURCE_PATTERNS:
-                            matches = pattern.findall(content)
-                            if matches:
-                                result.suspicious_resources.append(str(fpath.relative_to(out_dir)))
-                                result.resource_strings.extend(matches[:5])
-                                break
-                    except Exception:
-                        pass
-
-        # Deduplicate
-        result.resource_strings = list(dict.fromkeys(result.resource_strings))[:50]
-        result.suspicious_resources = list(dict.fromkeys(result.suspicious_resources))[:20]
+        # ── What the resource files say
+        facts = facts or resource_facts(out_dir)
+        result.obfuscated_resource_count = facts["obfuscated_count"]
+        result.suspicious_resources = facts["suspicious_files"]
+        result.resource_strings = facts["suspicious_strings"]
 
         try:
             from sudarshan_core.engines.vide.static_profile import build_static_ui_profile
 
-            profile, html_count = build_static_ui_profile(out_dir)
+            profile, html_count = build_static_ui_profile(out_dir, facts["colors"])
             result.ui_profile = profile.to_dict()
             result.overlay_html_asset_count = html_count
         except Exception as e:

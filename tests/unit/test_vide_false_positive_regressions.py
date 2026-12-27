@@ -15,6 +15,7 @@ Remaining issue fixed in this audit cycle:
     not fire when string_score is below MIN_STRING_FOR_COLOR_DETECTION.
 """
 
+import time
 import pytest
 
 from sudarshan_core.engines.vide.baseline_store import get_baselines
@@ -274,8 +275,32 @@ def test_empty_files_and_folders_do_not_hide_the_web_app(tmp_path):
 def test_labels_are_read_as_the_user_sees_them(tmp_path):
     script = r'a="\x53BI Login",b="Enter\u0020MPIN",c="It\x27s"' + ',d="Check Bal\u200bance"'
     strings = _web_app(tmp_path, {"a.js": script, "b.html": "<p>Union&#32;Bank</p>"})
-    assert strings == ["SBI Login", "Enter MPIN", "It s", "Check Balance", "Union Bank"]
-    assert normalize("S\u200bBI") == "sbi"
+    assert strings == ["SBI Login", "Enter MPIN", "It’s", "Check Balance", "Union Bank"]
+    assert normalize("S\u200bBI") == normalize("S\u034fB\ufe0fI\U000e0101") == "sbi"
+
+
+@pytest.mark.parametrize("script, labels", [
+    (r'z=`\\u200b`,a="Enter MPIN"', ["Enter MPIN"]),
+    (r"a='SBI\'s YONO Login',b='x\\',c='Sign In'", ["SBI’s YONO Login", "Sign In"]),
+    ('a="YONO\\\n SBI",b=`Enter\n    MPIN`', ["YONO SBI", "Enter MPIN"]),
+    (r'a="S\u2066BI Login",b="S\udb40\udd00BI PIN",c="\S\BI Pay"', ["SBI Login", "SBI PIN", "SBI Pay"]),
+])
+def test_escapes_mean_what_they_mean_to_the_browser(tmp_path, script, labels):
+    assert _web_app(tmp_path, {"a.js": script}) == labels
+
+
+def test_labels_are_found_in_page_scripts_and_translations(tmp_path):
+    page = r"<SCRIPT type=module>a='S\x42I Login'</SCRIPT><p>Pay Bills</p><script>b=`Enter MPIN`"
+    assert _web_app(tmp_path, {"a.html": page, "en.json": '{"home.title": "Check Balance"}'}) == [
+        "Pay Bills", "SBI Login", "Enter MPIN", "Check Balance",
+    ]
+
+
+@pytest.mark.parametrize("text", ["<", "<script", "<script>", "</script", "<!--"])
+def test_a_broken_page_cannot_stall_the_analysis(tmp_path, text):
+    started = time.perf_counter()
+    _web_app(tmp_path, {"a.html": text * 100_000, **{f"{i}.js": "" for i in range(2000)}})
+    assert time.perf_counter() - started < 10
 
 
 def test_repeating_one_bank_cannot_push_out_another():

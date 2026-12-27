@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -33,6 +33,28 @@ fn entropy(freq: impl Iterator<Item = u32>, n: usize) -> f64 {
             p * p.log2()
         })
         .sum::<f64>()
+}
+
+fn is_page(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    path.starts_with("assets/") && matches!(ext.as_str(), "html" | "htm" | "xhtml")
+}
+
+/// File names the app's own pages load as scripts. Those may end in anything.
+fn page_scripts(files: &[Entry]) -> Result<HashSet<String>> {
+    let source = Regex::new(r#"(?i)<script\b[^<>]*?\ssrc\s*=\s*["']?([^"'\s<>?#]+)"#)?;
+    let found = files
+        .par_iter()
+        .filter(|e| is_page(e.name))
+        .map(|e| {
+            let page = e.read()?;
+            Ok(source
+                .captures_iter(&String::from_utf8_lossy(&page))
+                .filter_map(|c| Some(c[1].rsplit('/').next()?.to_owned()))
+                .collect::<Vec<_>>())
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(found.into_iter().flatten().collect())
 }
 
 fn decode(
@@ -90,6 +112,7 @@ fn decode(
             *slot = (version, e)
         }
     }
+    let scripts = page_scripts(files)?;
     let files = selected
         .par_iter()
         .map(|(path, (_, e))| -> Result<Option<facts::File>> {
@@ -102,8 +125,10 @@ fn decode(
             };
             let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
             if path.starts_with("assets/") {
-                if matches!(ext.as_str(), "html" | "htm" | "xhtml" | "css" | "js") {
+                if is_page(path) || matches!(ext.as_str(), "css" | "js" | "mjs" | "json") {
                     write(dir, path, &read(e)?)?;
+                } else if scripts.contains(name) {
+                    write(dir, &format!("{path}.js"), &read(e)?)?;
                 }
                 return Ok(None);
             }

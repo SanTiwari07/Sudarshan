@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from itertools import islice
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -74,14 +75,15 @@ def extract_html_from_assets(decode_dir: Path) -> List[str]:
     assets = decode_dir / "assets"
     if not assets.is_dir():
         return snippets
-    for path in sorted(assets.rglob("*")):
-        if path.suffix.lower() not in (".html", ".htm", ".xhtml") or not path.is_file():
-            continue
+    pages = (
+        path for path in sorted(assets.rglob("*"))
+        if path.suffix.lower() in (".html", ".htm", ".xhtml")
+        and path.is_file() and path.stat().st_size > 50
+    )
+    for path in islice(pages, 200):
         text = read_asset(path)
         if len(text) > 50:
             snippets.append(text[:50000])
-        if len(snippets) >= 200:
-            break
     return snippets
 
 
@@ -96,7 +98,7 @@ def extract_js_bundles(decode_dir: Path) -> List[str]:
     assets = decode_dir / "assets"
     if not assets.is_dir():
         return bundles
-    for path in sorted(assets.rglob("*.js")):
+    for path in sorted(p for p in assets.rglob("*") if p.suffix.lower() == ".js"):
         name = path.name.lower()
         if name in ("cordova.js", "cordova_plugins.js", "native-bridge.js"):
             continue

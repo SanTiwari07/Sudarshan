@@ -65,7 +65,6 @@ score measures *which* baseline, and they are not the same question.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -83,6 +82,7 @@ from sudarshan_core.engines.vide.discriminative import (
     weighted_palette_match,
 )
 from sudarshan_core.engines.vide.forensics import build_forensic_breakdown
+from sudarshan_core.engines.vide.fuzzy import normalize
 from sudarshan_core.engines.vide.ui_profile import UIProfile
 from sudarshan_core.engines.vide.view_ast import (
     ViewNode,
@@ -153,13 +153,6 @@ ATTRIBUTION_MARGIN = 0.15
 # at moderate confidence with 0/N baseline strings matched. Text must be present
 # before colour evidence is allowed to drive the verdict.
 MIN_STRING_FOR_CORPUS_DETECTION = 0.01  # at least 1 % string containment required
-
-_NORMALISE = re.compile(r"[^a-z0-9]+")
-
-
-def _norm(value: str) -> str:
-    return _NORMALISE.sub(" ", value.lower()).strip()
-
 
 @dataclass
 class AttributionEvidence:
@@ -315,7 +308,7 @@ def _string_containment(
     targets = [s for s in baseline_strings if s.strip()]
     if not targets:
         return 0.0, []
-    haystack = {_norm(s) for s in suspect_strings if s.strip()}
+    haystack = {normalize(s) for s in suspect_strings if s.strip()}
     if not haystack:
         return 0.0, []
     # Also allow substring hits: a label may be concatenated in a bundle.
@@ -323,7 +316,7 @@ def _string_containment(
 
     matched: List[str] = []
     for target in targets:
-        needle = _norm(target)
+        needle = normalize(target)
         if not needle:
             continue
         if needle in haystack or needle in blob:
@@ -356,7 +349,7 @@ def _attribution_evidence(
     exclusive.extend(
         f"label:{label}"
         for label in matched_labels
-        if _norm(label) in exclusive_labels or label in exclusive_labels
+        if normalize(label) in exclusive_labels or label in exclusive_labels
     )
     # A colour corroborates only if the suspect actually *reproduces* it. A
     # partial match on an exclusive colour is not exclusive evidence: measured

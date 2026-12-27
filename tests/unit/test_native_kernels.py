@@ -88,7 +88,7 @@ def test_long_tag_names_cannot_stall_the_layout_comparison():
 
 def test_js_scanner_matches_python(monkeypatch):
     parts = ["`", '"', "'", "\\", "\n", "Login", "Sign In", "jsx(", "jsxs)(", "createElement (", "div", "h1",
-             " ", "\x1c", "\u2003", "é", "₹", "’", "(", ")", "flex", "12px", "A_B", "https:", "x" * 30, "Pay 5%"]
+             " ", "\x1c", "\u2003", "\u00a0", "\r", "é", "₹", "’", "(", ")", "flex", "12px", "A_B", "https:", "x" * 30, "Pay 5%"]
     bundles = ["".join(RNG.choices(parts, k=RNG.randrange(25))) for _ in range(20000)]
     rust = [(js_bundle.extract_ui_strings(b), js_bundle.extract_jsx_tags(b)) for b in bundles]
     monkeypatch.setattr(js_bundle, "_rust_ui_strings", None)

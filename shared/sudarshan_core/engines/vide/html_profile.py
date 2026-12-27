@@ -6,11 +6,12 @@ import re
 from html import unescape
 from typing import List, Set
 
+from sudarshan_core.engines.vide.fuzzy import as_displayed
 from sudarshan_core.engines.vide.relevance import keep_relevant
 from sudarshan_core.engines.vide.ui_profile import UIProfile
 
 _TAG_RE = re.compile(r"<(input|button|form|h1|h2|h3|label|select|textarea)\b", re.IGNORECASE)
-_STRIP_TAGS = re.compile(r"<[^>]+>")
+_STRIP_TAGS = re.compile(r"<[^<>]+>")
 _COLOR_HEX = re.compile(r"#[0-9A-Fa-f]{6,8}")
 _WS = re.compile(r"\s+")
 
@@ -21,8 +22,8 @@ def profile_from_html(html: str, source: str = "html") -> UIProfile:
 
     tags: List[str] = [m.group(1).lower() for m in _TAG_RE.finditer(html)]
     strings: Set[str] = set()
-    for phrase in re.split(r"<[^>]+>|\n", html):
-        phrase = _WS.sub(" ", unescape(phrase)).strip()
+    for phrase in re.split(r"<[^<>]+>|\n", html):
+        phrase = _WS.sub(" ", as_displayed(unescape(phrase))).strip()
         if not phrase:
             continue
         if 3 <= len(phrase) <= 120:

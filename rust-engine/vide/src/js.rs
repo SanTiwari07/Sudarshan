@@ -1,12 +1,13 @@
 //! UI text and element names from minified JavaScript. `vide/js_bundle.py`
 //! explains what bundlers do to both.
-use crate::text::{at_most, strip};
+use crate::text::{is_space, strip};
 use regex::Regex;
-use std::{collections::HashSet, sync::LazyLock};
+use std::{borrow::Cow, collections::HashSet, sync::LazyLock};
 
 const MAX_STRINGS: usize = 200_000;
 const MAX_TAGS: usize = 400;
-const MAX_CHARS: usize = 60;
+/// 60 characters of up to four bytes each. `PROSE` counts them.
+const MAX_BYTES: usize = 240;
 
 /// `jsx(`div`, ...)`, `createElement("div", ...)` and `(0,j.jsx)(`div`, ...)`.
 static TAG: LazyLock<Regex> = LazyLock::new(|| {
@@ -72,6 +73,28 @@ fn literals(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// The text as a page shows it: each run of spaces and line breaks is one space.
+/// Nothing if it is longer than a label.
+fn label(raw: &str) -> Option<Cow<'_, str>> {
+    let mut words = raw.split(is_space).filter(|w| !w.is_empty());
+    let text = strip(raw);
+    if text.len() <= MAX_BYTES
+        && !text.contains(|c| is_space(c) && c != ' ')
+        && !text.contains("  ")
+    {
+        return Some(text.into());
+    }
+    let mut out = String::from(words.next()?);
+    for word in words {
+        if out.len() + word.len() >= MAX_BYTES {
+            return None;
+        }
+        out.push(' ');
+        out.push_str(word);
+    }
+    Some(out.into())
+}
+
 fn is_ui(text: &str) -> bool {
     text.len() >= 3
         && PROSE.is_match(text)
@@ -81,11 +104,10 @@ fn is_ui(text: &str) -> bool {
 }
 
 /// Human-readable labels, first spelling of each.
-pub fn ui_strings(bundle: &str) -> Vec<&str> {
+pub fn ui_strings(bundle: &str) -> Vec<Cow<'_, str>> {
     let mut seen = HashSet::new();
     literals(bundle)
-        .filter(|raw| at_most(raw, MAX_CHARS))
-        .map(strip)
+        .filter_map(label)
         .filter(|text| is_ui(text) && seen.insert(text.to_ascii_lowercase()))
         .take(MAX_STRINGS)
         .collect()
@@ -111,6 +133,13 @@ mod tests {
             ["Login", "Available Balance", "Pay ₹ 500"]
         );
         assert_eq!(ui_strings("x='Don’t share'"), ["Don’t share"]);
+        assert_eq!(
+            ui_strings(&format!(
+                "`YONO\n  SBI`,' Enter{}MPIN '",
+                " \u{a0}".repeat(500)
+            )),
+            ["YONO SBI", "Enter MPIN"]
+        );
     }
 
     #[test]

@@ -368,6 +368,15 @@ def test_the_constant_pool_is_kept_only_when_it_is_needed(tmp_path):
         assert not list((tmp_path / "labels").glob("*.dex"))
 
 
+@native
+def test_scripts_are_kept_whatever_they_are_called(tmp_path):
+    page = "<script type=module src='./js/main.dat?v=1'></script>"
+    files = {"assets/www/i.html": page, "assets/www/js/main.dat": "a", "assets/other.dat": "b", "assets/en.json": "{}"}
+    native_static.decode(_apk_with(tmp_path / "a.apk", files), tmp_path / "a")
+    kept = {p.name for p in (tmp_path / "a/assets").rglob("*.*")}
+    assert kept == {"i.html", "main.dat.js", "en.json"}
+
+
 def test_one_corrupt_signature_block_does_not_hide_the_signer(monkeypatch):
     from types import SimpleNamespace
 

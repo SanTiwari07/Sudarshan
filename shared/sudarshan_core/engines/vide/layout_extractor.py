@@ -27,10 +27,13 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from sudarshan_core.engines.vide.dex_strings import mine_from_decode_dir
+from sudarshan_core.engines.vide.fuzzy import as_displayed
 from sudarshan_core.engines.vide.js_bundle import (
     MAX_BUNDLE_CHARS,
+    SCRIPT_SUFFIXES,
     extract_ui_strings,
     read_asset,
+    split_scripts,
 )
 from sudarshan_core.engines.vide.relevance import keep_relevant
 from sudarshan_core.engines.vide.ui_profile import UIProfile
@@ -69,14 +72,16 @@ _WEB_ROOTS = ("public", "www")
 _BRIDGE_SCRIPTS = frozenset(
     {"cordova.js", "cordova_plugins.js", "native-bridge.js", "capacitor.js"}
 )
-_WEB_TEXT_SUFFIXES = (".html", ".htm", ".xhtml", ".js", ".css")
+_WEB_TEXT_SUFFIXES = (".html", ".htm", ".xhtml", ".css", *SCRIPT_SUFFIXES)
 #: A bound on what is read, not on how many files are looked at: two dozen empty
 #: stylesheets that sort first used to hide the app's whole UI.
 _MAX_WEB_BYTES = 64_000_000
+#: What opening a file costs at least, so that countless tiny ones add up.
+_MIN_WEB_FILE_BYTES = 4_000
 #: Libraries bring dozens of layouts that sort before most app layouts.
 _MAX_LAYOUT_FILES = 400
 
-_HTML_TAG = re.compile(r"<[^>]+>")
+_HTML_TAG = re.compile(r"<[^<>]+>")
 # Visible text a WebView renders that is not a text node: placeholders, labels
 # and submit captions all read as UI copy to a victim.
 _HTML_TEXT_ATTR = re.compile(
@@ -112,7 +117,7 @@ def _parse_strings_xml(path: Path) -> dict[str, str]:
             continue
         name = child.attrib.get("name")
         if name and child.text:
-            mapping[name] = child.text.strip()
+            mapping[name] = as_displayed(child.text).strip()
     return mapping
 
 
@@ -215,7 +220,7 @@ def extract_html_strings(html: str) -> List[str]:
     seen: Set[str] = set()
 
     def _add(value: str) -> None:
-        text = _WS.sub(" ", unescape(value)).strip()
+        text = _WS.sub(" ", as_displayed(unescape(value))).strip()
         if not (3 <= len(text) <= 80) or not re.search(r"[A-Za-z]{2,}", text):
             return
         key = text.lower()
@@ -253,13 +258,15 @@ def iter_web_asset_files(decode_dir: Path) -> Iterable[Tuple[Path, str]]:
     chosen: List[Path] = []
     budget = _MAX_WEB_BYTES
     for size, path in files:
-        budget -= min(size, MAX_BUNDLE_CHARS)
+        if not size:
+            continue
+        budget -= max(min(size, MAX_BUNDLE_CHARS), _MIN_WEB_FILE_BYTES)
         if budget < 0:
             break
         chosen.append(path)
     for path in sorted(chosen, key=usual_first):
         suffix = path.suffix.lower()
-        yield path, "css" if suffix == ".css" else ("js" if suffix == ".js" else "html")
+        yield path, "css" if suffix == ".css" else ("js" if suffix in SCRIPT_SUFFIXES else "html")
 
 
 def extract_web_bundle(decode_dir: Path) -> UIProfile:
@@ -284,7 +291,9 @@ def extract_web_bundle(decode_dir: Path) -> UIProfile:
     for path, kind in iter_web_asset_files(decode_dir):
         text = read_asset(path)
         if kind == "html":
-            _add_strings(extract_html_strings(text))
+            markup, script = split_scripts(text)
+            _add_strings(extract_html_strings(markup))
+            _add_strings(extract_ui_strings(script))
             colors.extend(extract_css_colors(text))
         elif kind == "js":
             # The bundle is minified: labels survive as string/template
@@ -317,7 +326,8 @@ def resource_colors(res: Path) -> List[str]:
 
 def layout_files(decode_dir: Path) -> List[Path]:
     """Every layout, the default ones first, then those for one screen or SDK."""
-    found = (decode_dir / "res").glob("layout*/*.xml")
+    folders = (decode_dir / "res").glob("layout*/*")
+    found = (p for p in folders if p.suffix.lower() == ".xml")
     return sorted(found, key=lambda p: (len(p.parent.name), p.parts))[:_MAX_LAYOUT_FILES]
 
 

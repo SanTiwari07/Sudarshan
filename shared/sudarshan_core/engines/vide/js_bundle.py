@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Iterator, List, Optional, Set
+from typing import Iterator, List, Optional, Set, Tuple
 
 from sudarshan_core import native
 from sudarshan_core.engines.vide.fuzzy import as_displayed
@@ -60,34 +60,71 @@ _CODEY = re.compile(
 _HAS_LETTERS = re.compile(r"[A-Za-z]{2,}")
 _MOSTLY_WORDS = re.compile(r"^[A-Za-z0-9 &?!.,'’()/₹%+-]{2,60}$")
 
+#: Translations are bundled as JSON, whose strings are written the same way.
+SCRIPT_SUFFIXES = (".js", ".mjs", ".json")
+_SCRIPT_START = re.compile(r"<script\b", re.IGNORECASE)
+_SCRIPT_END = re.compile(r"</script", re.IGNORECASE)
+
 MAX_BUNDLE_CHARS = 16_000_000
 _MAX_STRINGS = 200_000
 _MAX_TAGS = 400
 
 
-# "\x53BI" shows as "SBI", so an escape would hide a label only from us.
-_JS_ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]{1,6})\})")
+# "\x53BI" shows as "SBI", so an escape would hide a label only from us. Every
+# escape is matched, so that "\\u200b" is a backslash and then plain text.
+_JS_ESCAPE = re.compile(
+    r"\\(?:u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})"
+    r"|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]{1,6})\}|(\r\n|[\s\S]))"
+)
+_CONTROL_ESCAPES = frozenset("bfnrtv")
 
 
 def _unescape(match: "re.Match[str]") -> str:
-    code = int(match[1] or match[2] or match[3], 16)
-    char = chr(code) if code < 0x110000 else ""
+    high, low, *codes, char = match.groups()
+    if high:
+        char = chr(0x10000 + ((int(high, 16) & 0x3FF) << 10) + (int(low, 16) & 0x3FF))
+    elif not char:
+        code = int(next(filter(None, codes)), 16)
+        char = chr(code) if code < 0x110000 else ""
+    elif char == "\\" or char in _CONTROL_ESCAPES:
+        return match[0] if char == "\\" else " "
+    elif char in "\r\n\u2028\u2029":  # the string goes on in the next line
+        return ""
     if not as_displayed(char):
         return ""
     # A quote or a backslash would change where the string ends.
-    return char if char.isprintable() and char not in "\"'`\\" else " "
+    if char == "'":
+        return "’"
+    return char if char.isprintable() and char not in '"`\\' else " "
 
 
 def read_asset(path: Path) -> str:
     """Start of a bundled web file, or nothing if it cannot be read."""
     try:
-        with path.open(encoding="utf-8", errors="replace") as file:
-            text = file.read(MAX_BUNDLE_CHARS)
+        text = path.read_bytes()[:MAX_BUNDLE_CHARS].decode("utf-8", "replace")
     except OSError:
         return ""
-    if path.suffix.lower() == ".js" and "\\" in text:
-        text = _JS_ESCAPE.sub(_unescape, text)
+    if path.suffix.lower() in SCRIPT_SUFFIXES:
+        text = _without_escapes(text)
     return as_displayed(text)
+
+
+def _without_escapes(script: str) -> str:
+    return _JS_ESCAPE.sub(_unescape, script) if "\\" in script else script
+
+
+def split_scripts(html: str) -> Tuple[str, str]:
+    """A page's markup and the scripts written in it, which may be the whole app."""
+    markup: List[str] = []
+    scripts: List[str] = []
+    end = 0
+    while (tag := _SCRIPT_START.search(html, end)) and (start := html.find(">", tag.end()) + 1):
+        close = _SCRIPT_END.search(html, start)
+        markup.append(html[end:start])
+        end = close.start() if close else len(html)
+        scripts.append(_without_escapes(html[start:end]))
+    markup.append(html[end:])
+    return "".join(markup), "\n".join(scripts)
 
 
 def _is_ui_string(value: str) -> bool:
@@ -156,9 +193,7 @@ def extract_ui_strings(bundle: str) -> List[str]:
     found: List[str] = []
     seen: Set[str] = set()
     for raw in iter_string_literals(bundle):
-        if len(raw) > 60:
-            continue
-        text = raw.strip()
+        text = " ".join(raw.split())
         if not _is_ui_string(text):
             continue
         key = text.lower()

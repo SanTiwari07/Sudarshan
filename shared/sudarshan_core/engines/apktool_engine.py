@@ -89,7 +89,7 @@ class ApktoolEngine:
             try:
                 if self.apktool_path != APKTOOL_PATH:
                     return self._run_and_analyze(apk_path, out_dir)
-                native_static.scan(apk_path, decode_dir=out_dir)
+                native_static.decode(apk_path, out_dir)
                 return self._collect(out_dir, "sudarshan-static")
             except (native_static.NativeError, OSError) as exc:
                 logger.warning("[APKTool] native decode failed (%s), falling back to Java", exc)

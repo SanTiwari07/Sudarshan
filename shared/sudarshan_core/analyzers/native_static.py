@@ -5,11 +5,28 @@ import json
 import os
 import shutil
 import subprocess
+import threading
+from collections import OrderedDict
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 PathLike = str | os.PathLike[str]
+
+INDIAN_BANK_PACKAGES = [
+    "com.boi", "com.sbi", "com.icici", "com.hdfc", "com.axis",
+    "com.pnb", "com.kotak", "com.canara", "com.unionbank", "com.bankofindia",
+    "com.aubank", "com.idfcfirstbank", "com.rblbank", "com.yesbank",
+    "com.indusind", "com.federalbank", "com.southindianbank", "com.karnataka",
+    "com.npci", "com.bhimupi", "in.org.npci.upiapp",
+]
+
+# The permission and class stages scan the same APK at the same time. The first
+# one runs the scanner and the other waits for that result.
+_SCAN_CACHE_SIZE = 8
+_scans: OrderedDict[tuple, Future] = OrderedDict()
+_scans_lock = threading.Lock()
 
 
 class NativeError(RuntimeError):
@@ -53,7 +70,7 @@ def find_binary() -> str | None:
     return str(local) if local.is_file() else None
 
 
-def _run(command: str, apk_path: PathLike, *options: str) -> dict[str, Any]:
+def _run(command: str, apk_path: PathLike, *options: str) -> bytes:
     binary = find_binary()
     if not binary:
         raise NativeError("sudarshan-static not found")
@@ -63,29 +80,59 @@ def _run(command: str, apk_path: PathLike, *options: str) -> dict[str, Any]:
         if proc.returncode:
             detail = (proc.stdout or proc.stderr)[:512].decode("utf-8", "replace")
             raise NativeError(f"{command} exited {proc.returncode} {detail}")
-        result = json.loads(proc.stdout)
-        if not isinstance(result, dict) or not result.get("package_name"):
-            raise NativeError("missing package in native output")
-        return result
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        return proc.stdout
+    except (OSError, subprocess.SubprocessError) as exc:
         raise NativeError(str(exc)) from exc
 
 
-def scan(apk_path: PathLike, *, decode_dir: PathLike | None = None,
-         packages: Iterable[str] = ()) -> dict[str, Any]:
-    """Return scan JSON. Optional decode_dir must be a new directory.
+def _parse(output: bytes) -> dict[str, Any]:
+    try:
+        result = json.loads(output)
+    except ValueError as exc:
+        raise NativeError(str(exc)) from exc
+    if not isinstance(result, dict) or not result.get("package_name"):
+        raise NativeError("missing package in native output")
+    return result
 
-    ``packages`` are the bank package prefixes to look for in the DEX strings.
-    """
-    options = [arg for package in packages for arg in ("--package", package)]
-    if decode_dir is not None:
-        options += ["--decode-dir", os.fspath(decode_dir)]
-    return _run("scan", apk_path, *options)
+
+def scan(apk_path: PathLike) -> dict[str, Any]:
+    """Return scan JSON. Repeated scans of an unchanged file share one run."""
+    try:
+        stat = os.stat(apk_path)
+    except OSError as exc:
+        raise NativeError(str(exc)) from exc
+    key = (find_binary(), os.path.abspath(apk_path), stat.st_mtime_ns, stat.st_size)
+    with _scans_lock:
+        pending = _scans.get(key)
+        owner = pending is None
+        if owner:
+            pending = _scans[key] = Future()
+            while len(_scans) > _SCAN_CACHE_SIZE:
+                _scans.popitem(last=False)
+        else:
+            _scans.move_to_end(key)
+    if owner:
+        try:
+            options = [arg for p in INDIAN_BANK_PACKAGES for arg in ("--package", p)]
+            pending.set_result(_run("scan", apk_path, *options))
+        except BaseException as exc:
+            # A timeout or a missing binary may not repeat, so do not keep it.
+            with _scans_lock:
+                if _scans.get(key) is pending:
+                    del _scans[key]
+            pending.set_exception(exc)
+    # Parsed per caller, so nobody can modify another stage's copy.
+    return _parse(pending.result())
+
+
+def decode(apk_path: PathLike, decode_dir: PathLike) -> None:
+    """Write the manifest and resources to decode_dir, which must be new."""
+    _parse(_run("decode", apk_path, os.fspath(decode_dir)))
 
 
 def read_manifest(apk_path: PathLike) -> Manifest:
     """Read the manifest and signer metadata without decoding bytecode."""
-    data = _run("manifest", apk_path)
+    data = _parse(_run("manifest", apk_path))
     try:
         fields = {key: data[key] for key in Manifest.__dataclass_fields__}
         fields["services"] = [Service(**s) for s in fields["services"]]

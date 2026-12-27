@@ -1,5 +1,6 @@
 mod archive;
 mod dex;
+mod findings;
 mod indicators;
 mod ninepatch;
 mod resources;
@@ -142,8 +143,9 @@ struct Scan {
     concealment_evidence: Vec<String>,
     string_count: usize,
     indicators: indicators::Indicators,
-    classes: Vec<dex::Class>,
+    class_findings: findings::Findings,
 }
+/// Decode resources when `dir` is given; scan bytecode when `full` is set.
 fn analyze(bytes: &[u8], full: bool, dir: Option<&Path>, packages: &[String]) -> Result<Vec<u8>> {
     let (cd, files) = entries(bytes)?;
     let lookup = |name: &str| files.iter().find(|e| e.name == name);
@@ -157,24 +159,19 @@ fn analyze(bytes: &[u8], full: bool, dir: Option<&Path>, packages: &[String]) ->
         .read()?;
     let (xml, mut manifest) = xml::decode(&raw, &res, true)?;
     manifest["certificate"] = json!(signing::extract(&bytes[..cd], &files));
-    if !full {
-        let output = serde_json::to_vec(&manifest)?;
-        ensure!(output.len() <= 16 * MB, "manifest output limit");
-        return Ok(output);
+    if let Some(path) = dir {
+        let min_sdk = manifest["min_sdk"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1);
+        decode(path, &files, &res, &xml, min_sdk)?;
     }
-    let min_sdk = manifest["min_sdk"]
-        .as_str()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1);
-    let (scan, decoded) = rayon::join(
-        || scan(bytes, &files, manifest, packages),
-        || match dir {
-            Some(path) => decode(path, &files, &res, &xml, min_sdk),
-            None => Ok(()),
-        },
-    );
-    decoded?;
-    scan
+    if full {
+        return scan(bytes, &files, manifest, packages);
+    }
+    let output = serde_json::to_vec(&manifest)?;
+    ensure!(output.len() <= 16 * MB, "manifest output limit");
+    Ok(output)
 }
 
 fn scan(bytes: &[u8], files: &[Entry], manifest: Value, packages: &[String]) -> Result<Vec<u8>> {
@@ -221,15 +218,17 @@ fn scan(bytes: &[u8], files: &[Entry], manifest: Value, packages: &[String]) -> 
         ..Scan::default()
     };
     let mut strings = vec![];
+    let mut classes = vec![];
     for d in dexes? {
         strings.extend(d.strings);
-        out.classes.extend(d.classes);
+        classes.extend(d.classes);
         out.dangerous_apis_found.extend(d.apis);
         out.has_reflection |= d.reflection;
     }
     ensure!(strings.len() <= 1_000_000, "string count limit");
     out.obfuscation_score = dex::obfuscation(&strings);
     out.string_count = strings.len();
+    out.class_findings = findings::collect(&classes);
     out.indicators = indicators::scan(strings.iter(), packages)?;
     let output = serde_json::to_vec(&out)?;
     ensure!(output.len() <= 64 * MB, "output limit");
@@ -237,18 +236,21 @@ fn scan(bytes: &[u8], files: &[Entry], manifest: Value, packages: &[String]) -> 
 }
 fn run() -> Result<Vec<u8>> {
     let mut args = std::env::args_os().skip(1);
-    let full = match args.next().as_deref().and_then(|s| s.to_str()) {
-        Some("manifest") => false,
-        Some("scan") => true,
-        _ => bail!("expected scan or manifest"),
-    };
+    let command = args.next().unwrap_or_default();
+    let full = command == "scan";
+    ensure!(
+        full || command == "manifest" || command == "decode",
+        "expected scan, manifest or decode"
+    );
     let path = args.next().context("expected APK")?;
     let mut dir = None;
+    if command == "decode" {
+        dir = Some(PathBuf::from(args.next().context("expected directory")?));
+    }
     let mut packages = vec![];
     while let Some(flag) = args.next() {
         let value = args.next().context("expected a value")?;
         match flag.to_str() {
-            Some("--decode-dir") if full && dir.is_none() => dir = Some(PathBuf::from(value)),
             Some("--package") if full => packages.push(
                 value
                     .into_string()
@@ -264,7 +266,7 @@ fn run() -> Result<Vec<u8>> {
         .take((256 * MB + 1) as u64)
         .read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= 256 * MB, "APK too large");
-    if full {
+    if full || dir.is_some() {
         rayon::ThreadPoolBuilder::new()
             .num_threads(6)
             .build_global()?

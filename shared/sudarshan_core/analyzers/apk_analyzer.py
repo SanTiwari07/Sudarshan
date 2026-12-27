@@ -16,17 +16,10 @@ except ImportError:
     AnalyzeAPK = None
 
 from sudarshan_core.analyzers import native_static
+from sudarshan_core.analyzers.native_static import INDIAN_BANK_PACKAGES
 from sudarshan_core.models.schemas import AndroguardOutput, StaticAnalysisFlags
 
 logger = logging.getLogger(__name__)
-
-INDIAN_BANK_PACKAGES = [
-    "com.boi", "com.sbi", "com.icici", "com.hdfc", "com.axis",
-    "com.pnb", "com.kotak", "com.canara", "com.unionbank", "com.bankofindia",
-    "com.aubank", "com.idfcfirstbank", "com.rblbank", "com.yesbank",
-    "com.indusind", "com.federalbank", "com.southindianbank", "com.karnataka",
-    "com.npci", "com.bhimupi", "in.org.npci.upiapp",
-]
 
 # Dangerous API detection - REPORTED names.
 #
@@ -282,7 +275,7 @@ _ORIGINAL_ANALYZE_APK = AnalyzeAPK
 
 
 def _native_analysis(apk_path: str) -> AndroguardOutput:
-    data = native_static.scan(apk_path, packages=INDIAN_BANK_PACKAGES)
+    data = native_static.scan(apk_path)
     indicators = data["indicators"]
     permissions = data["permissions"]
     evidence = data["concealment_evidence"]

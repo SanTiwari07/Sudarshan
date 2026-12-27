@@ -4,7 +4,9 @@ import json
 import random
 import struct
 import subprocess
+import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -58,19 +60,60 @@ def test_timeout(monkeypatch):
         native_static.read_manifest("synthetic.apk")
 
 
-def test_class_rules(monkeypatch):
+def test_class_findings_reach_the_jadx_result(monkeypatch):
     monkeypatch.delenv("SUDARSHAN_ENABLE_JADX", raising=False)
-    fact = dict(name="test.MyService", superclass="android.accessibilityservice.AccessibilityService",
-                calls=["dalvik.system.DexClassLoader.<init>", "android.telephony.SmsManager.sendTextMessage"],
-                strings=["https://example.test/path"], banking_keyword=False, overlay_type=False)
-    monkeypatch.setattr(native_static, "scan", lambda p: {"classes": [fact]})
+    findings = {"class_count": 3, "fraud": ["SMS_RECEIVER:a.B"], "dynamic_load": ["DYNAMIC_CLASS_LOAD:a.B"],
+                "urls": ["https://example.test/path"]}
+    monkeypatch.setattr(native_static, "scan", lambda p: {"class_findings": findings})
     result = JadxEngine().analyze("fake.apk")
-    assert result.dynamic_load_hits == ["DYNAMIC_CLASS_LOAD:test.MyService"]
-    assert result.fraud_class_hits == ["ACCESSIBILITY_SERVICE:test.MyService", "SMS_RECEIVER:test.MyService"]
-    assert result.suspicious_strings == fact["strings"]
+    assert result.available and result.decompiled_class_count == 3
+    assert result.fraud_class_hits == findings["fraud"]
+    assert result.dynamic_load_hits == findings["dynamic_load"]
+    assert result.suspicious_strings == findings["urls"]
+
+
+def test_source_banking_keyword_needs_a_whole_word():
     bank = dict(_FRAUD_PATTERNS)["BANKING_KEYWORD"]
     assert bank.search("com.sbi.app") and bank.search("axis")
     assert not bank.search("MotionAxis getSbiCount axis123")
+
+
+def _counting_run(monkeypatch, replies):
+    calls = []
+
+    def run(args, **_kwargs):
+        calls.append(args)
+        time.sleep(0.05)
+        code, out = replies[min(len(calls), len(replies)) - 1]
+        return Mock(returncode=code, stdout=out, stderr=b"")
+
+    monkeypatch.setenv("SUDARSHAN_STATIC_BIN", "override")
+    monkeypatch.setattr(subprocess, "run", run)
+    return calls
+
+
+def test_stages_share_one_scan(tmp_path, monkeypatch):
+    apk = tmp_path / "a.apk"
+    apk.write_bytes(b"one")
+    calls = _counting_run(monkeypatch, [(0, b'{"package_name": "a.b", "permissions": []}')])
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(native_static.scan, [apk] * 4))
+    assert len(calls) == 1
+    results[0]["permissions"].append("changed")
+    assert native_static.scan(apk)["permissions"] == []
+    apk.write_bytes(b"another file")
+    native_static.scan(apk)
+    assert len(calls) == 2
+
+
+def test_failed_scans_are_retried(tmp_path, monkeypatch):
+    apk = tmp_path / "a.apk"
+    apk.write_bytes(b"one")
+    calls = _counting_run(monkeypatch, [(1, b'{"error": "busy"}'), (0, b'{"package_name": "a.b"}')])
+    with pytest.raises(native_static.NativeError, match="busy"):
+        native_static.scan(apk)
+    assert native_static.scan(apk)["package_name"] == "a.b"
+    assert len(calls) == 2
 
 
 @native
@@ -86,7 +129,7 @@ def test_manifest_and_scan():
     assert data["certificate"] == m.certificate
     assert data["obfuscation_score"] == 0.7011
     assert data["dangerous_apis_found"] == ["addJavascriptInterface"]
-    assert data["classes"] and data["string_count"] > 1000
+    assert data["class_findings"]["class_count"] > 100 and data["string_count"] > 1000
 
 
 @native
@@ -155,7 +198,8 @@ def test_guard_traversal_duplicates_and_false_flags(tmp_path):
     struct.pack_into("<HH", b, 6, 1, 99)
     apk.write_bytes(b)
     dest = tmp_path / "out"
-    result = native_static.scan(apk, decode_dir=dest)
+    result = native_static.scan(apk)
+    native_static.decode(apk, dest)
     assert result["has_accessibility_abuse"]
     assert "Nested DEX" in result["concealment_evidence"][0]
     assert native_static.read_manifest(apk).services[0].name == "org.example.Reader"
@@ -163,7 +207,7 @@ def test_guard_traversal_duplicates_and_false_flags(tmp_path):
     assert not (tmp_path / "windows.js").exists()
     assert (dest / "assets/page.html").read_text() == "one"
     with pytest.raises(native_static.NativeError):
-        native_static.scan(apk, decode_dir=dest)
+        native_static.decode(apk, dest)
     struct.pack_into("<I", b, off+24, 0xffffffff)
     apk.write_bytes(b)
     with pytest.raises(native_static.NativeError, match="limit"):
@@ -189,31 +233,6 @@ def test_bounded_corruption(tmp_path):
         assert proc.returncode in (0, 1)
         assert b"panicked" not in proc.stderr
         assert ("error" in json.loads(proc.stdout)) == bool(proc.returncode)
-
-
-
-def _fact(name, *calls, **extra):
-    return {"name": name, "superclass": "java.lang.Object", "calls": list(calls),
-            "strings": [], "overlay_type": False, "banking_keyword": False, **extra}
-
-
-def test_library_code_does_not_hide_the_samples_own_classes():
-    from sudarshan_core.engines.jadx_engine import _class_findings
-
-    libraries = [_fact(f"androidx.lib.C{i}", "java.lang.Class.forName",
-                       "android.view.WindowManager.addView") for i in range(80)]
-    own = [_fact(f"com.evil.R{i}", "java.lang.Class.forName") for i in range(80)]
-    thief = _fact("com.evil.Thief", "android.telephony.SmsMessage.getMessageBody")
-    hits = _class_findings(libraries + own + [thief]).fraud_class_hits
-    assert hits[0] == "OTP_HARVEST:com.evil.Thief"
-    assert not [h for h in hits if "androidx" in h]
-
-
-def test_a_sample_cannot_hide_behind_a_library_name():
-    from sudarshan_core.engines.jadx_engine import _class_findings
-
-    thief = _fact("androidx.core.Thief", "android.telephony.SmsMessage.getMessageBody")
-    assert _class_findings([thief]).fraud_class_hits == ["OTP_HARVEST:androidx.core.Thief"]
 
 
 @native

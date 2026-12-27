@@ -1,18 +1,17 @@
 use crate::{archive::*, resources::get};
 use anyhow::{Context, Result, bail, ensure};
 use regex::Regex;
-use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
 
-#[derive(Default, Serialize)]
+#[derive(Default)]
 pub struct Class {
-    name: String,
-    superclass: String,
-    // Only references relevant to the fraud rules cross the process boundary.
-    calls: BTreeSet<String>,
-    strings: BTreeSet<String>,
-    banking_keyword: bool,
-    overlay_type: bool,
+    pub name: String,
+    pub superclass: String,
+    // Only references relevant to the fraud rules in `findings` are kept.
+    pub calls: BTreeSet<String>,
+    pub strings: BTreeSet<String>,
+    pub banking_keyword: bool,
+    pub overlay_type: bool,
 }
 #[derive(Default)]
 pub struct Dex {

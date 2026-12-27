@@ -325,6 +325,42 @@ def _scan_strings(strings, flags: StaticAnalysisFlags) -> List[str]:
     return list(fired)
 
 
+def _limited_analysis(apk_path: str, reason: str) -> AndroguardOutput:
+    """What is known of an APK that the Rust scan refused, marked as incomplete."""
+    try:
+        manifest = native_static.read_manifest(apk_path)
+        known = {
+            "package_name": manifest.package_name, "permissions": manifest.permissions,
+            "app_label": manifest.app_label, "version_name": manifest.version_name,
+            "certificate": manifest.certificate or {},
+        }
+        accessibility = any(
+            "ACCESSIBILITY_SERVICE" in s.permission.upper() for s in manifest.services
+        )
+    except native_static.NativeError:
+        known, accessibility = {"package_name": "Unknown", "permissions": []}, False
+    permissions = known["permissions"]
+    # Limited visibility keeps the verdict from being "Safe": nothing was found
+    # because nothing was looked at.
+    flags = StaticAnalysisFlags(
+        has_sms_read_write=any(
+            token in p for p in permissions for token in ("READ_SMS", "RECEIVE_SMS", "SEND_SMS")
+        ),
+        has_system_alert_window=any("SYSTEM_ALERT_WINDOW" in p for p in permissions),
+        has_accessibility_abuse=accessibility,
+        has_concealed_payload=True,
+        concealment_evidence=[f"Static analysis refused file due to resource limit: {reason}"],
+        limited_static_visibility=True,
+    )
+    result = AndroguardOutput(
+        **known, flags=flags, suspicious_strings=[],
+        apk_size=f"{os.path.getsize(apk_path) / (1024 * 1024):.1f} MB",
+    )
+    object.__setattr__(result, "engine", "rust_limited")
+    object.__setattr__(result, "error", reason)
+    return result
+
+
 def analyze_apk(apk_path: str) -> AndroguardOutput:
     if not os.path.exists(apk_path):
         raise FileNotFoundError(f"APK not found: {apk_path}")
@@ -336,6 +372,10 @@ def analyze_apk(apk_path: str) -> AndroguardOutput:
             # Preserve the existing serialized scoring schema.
             object.__setattr__(result, "engine", "rust")
             return result
+        except native_static.LimitError as exc:
+            # Never hand a resource-bomb APK to unbounded Androguard DEX parsing.
+            logger.warning("[APKAnalyzer] native scan refused APK (%s); skipping Androguard fallback", exc)
+            return _limited_analysis(apk_path, str(exc))
         except (native_static.NativeError, KeyError, TypeError, ValueError, OSError) as exc:
             logger.warning("[APKAnalyzer] native scan failed (%s), falling back to Androguard", exc)
     result = _androguard_analysis(apk_path)

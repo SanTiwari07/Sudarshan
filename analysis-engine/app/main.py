@@ -368,7 +368,11 @@ async def _execute_analysis_pipeline(
         async def _run_androguard():
             timer.stage_started("NATIVE_ANALYSIS")
             out = await asyncio.to_thread(analyze_apk, apk_path)
-            timer.stage_completed("NATIVE_ANALYSIS")
+            static_err = getattr(out, "error", None)
+            if static_err:
+                timer.stage_failed("NATIVE_ANALYSIS", static_err)
+            else:
+                timer.stage_completed("NATIVE_ANALYSIS")
             return out
 
         androguard_task = asyncio.create_task(_run_androguard())
@@ -633,6 +637,7 @@ async def _execute_analysis_pipeline(
         mobsf = mobsf_res or {}
         analysis_mode = "androguard+mobsf" if mobsf_res else "androguard"
         resolved_app_name = mobsf.get("app_name") or app_label or package_name
+        static_error = getattr(androguard_output, "error", None)
 
         return {
             "sha256": sha256_hash,
@@ -708,6 +713,7 @@ async def _execute_analysis_pipeline(
                 "suspicious_resources": apktool_res.suspicious_resources if apktool_res and apktool_res.available else [],
                 "obfuscated_resource_count": apktool_res.obfuscated_resource_count if apktool_res and apktool_res.available else 0,
                 "decoded_manifest_available": bool(apktool_res and apktool_res.decoded_manifest_xml),
+                **({"error": apktool_res.error} if apktool_res and apktool_res.error else {}),
             } if apktool_res else None,
             "jadx_enrichment": {
                 "available": jadx_res.available if jadx_res else False,
@@ -718,7 +724,7 @@ async def _execute_analysis_pipeline(
 
             # Lets a caller distinguish "nothing found" from "never computed".
             "analysis_completeness": {
-                "static_androguard": True,
+                "static_androguard": not bool(static_error),
                 "static_apktool": bool(apktool_res and apktool_res.available),
                 "static_jadx": bool(jadx_res and jadx_res.available),
                 "static_mobsf": mobsf_res is not None,
@@ -726,6 +732,7 @@ async def _execute_analysis_pipeline(
                 "dynamic_frida": bool(dynamic_result and dynamic_result.get("available")),
                 "threat_correlation": bool(threat_corr and threat_corr.get("available")),
                 "vide_ui": bool(vide_result.get("visual_impersonation_detected")),
+                **({"static_error": static_error} if static_error else {}),
             },
             "vide": vide_result,
             "_pipeline": {"stage_timings": timer.snapshot()["stage_timings"]},

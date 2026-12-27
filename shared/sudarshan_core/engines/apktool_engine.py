@@ -126,6 +126,10 @@ class ApktoolEngine:
                     return self._run_and_analyze(apk_path, out_dir)
                 facts = native_static.decode(apk_path, out_dir)
                 return self._collect(out_dir, "sudarshan-static", facts)
+            except native_static.LimitError as exc:
+                # Never hand a resource-bomb APK to unbounded Java APKTool.
+                logger.warning("[APKTool] native decode refused APK (%s); skipping Java fallback", exc)
+                return ApktoolResult(available=False, error=str(exc))
             except (native_static.NativeError, OSError) as exc:
                 logger.warning("[APKTool] native decode failed (%s), falling back to Java", exc)
             if not self._java_available():
@@ -138,6 +142,7 @@ class ApktoolEngine:
 
     def _run_and_analyze(self, apk_path: str, out_dir: Path) -> ApktoolResult:
         """Run apktool and extract intelligence from decompiled output."""
+        existed = out_dir.exists() or out_dir.is_symlink()
         try:
             proc = subprocess.run(
                 [self.apktool_path, "d", "-f", "-o", str(out_dir), apk_path],
@@ -147,6 +152,8 @@ class ApktoolEngine:
             )
             if proc.returncode != 0:
                 logger.warning(f"[APKTool] Non-zero exit: {proc.stderr[:500]}")
+                if not existed:
+                    shutil.rmtree(out_dir, ignore_errors=True)
                 return ApktoolResult(available=False, error=f"apktool exited {proc.returncode}")
 
             # ── Extract version from stderr
@@ -154,9 +161,15 @@ class ApktoolEngine:
             version = version_match.group(1) if version_match else "unknown"
 
         except subprocess.TimeoutExpired:
+            if not existed:
+                shutil.rmtree(out_dir, ignore_errors=True)
             return ApktoolResult(available=False, error="apktool timed out after 120s")
         except FileNotFoundError:
             return ApktoolResult(available=False, error="apktool binary not found")
+        except BaseException:
+            if not existed:
+                shutil.rmtree(out_dir, ignore_errors=True)
+            raise
 
         return self._collect(out_dir, version)
 

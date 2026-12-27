@@ -9,7 +9,7 @@ import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -504,6 +504,15 @@ def test_the_resource_table_decides_what_is_a_layout(tmp_path):
 
 
 @native
+def test_a_refused_app_still_says_who_it_is(tmp_path):
+    apk = _apk_with(tmp_path / "a.apk", {"classes.dex": b"dex\n"})
+    with patch.object(native_static, "scan", side_effect=native_static.LimitError("DEX size limit")):
+        result = apk_analyzer.analyze_apk(str(apk))
+    assert result.error == "DEX size limit" and result.flags.limited_static_visibility
+    assert result.package_name == native_static.read_manifest(apk).package_name != "Unknown"
+
+
+@native
 def test_strings_sharing_their_bytes_still_use_memory(tmp_path):
     count = 400_000
     data = struct.pack("<H", 41) + b"\0\xd8" * 41 + b"\0\0"
@@ -513,3 +522,125 @@ def test_strings_sharing_their_bytes_still_use_memory(tmp_path):
     apk = _apk_with(tmp_path / "a.apk", {"res/xml/a.xml": bomb})
     with pytest.raises(native_static.NativeError, match="string pool too large"):
         native_static.decode(apk, tmp_path / "a")
+    assert not (tmp_path / "a").exists()
+
+
+@pytest.mark.parametrize("msg", [
+    "ZIP entry count limit",
+    "archive expansion limit",
+    "DEX table too large",
+    "APK too large",
+    "string pool too large",
+    "string count exceeded",
+    "resource count exceeded",
+    "too many resource configs",
+    "too much XML junk",
+    "decode limit",
+    "XML expansion limit",
+    "DEX fact limit",
+    "instruction limit",
+])
+def test_limit_messages_raise_limit_error(monkeypatch, msg):
+    monkeypatch.setenv("SUDARSHAN_STATIC_BIN", "override")
+    payload = json.dumps({"error": msg}).encode("utf-8")
+    monkeypatch.setattr(
+        subprocess, "run",
+        lambda *_a, **_kw: Mock(returncode=1, stdout=payload, stderr=b""),
+    )
+    with pytest.raises(native_static.LimitError, match=msg):
+        native_static.read_manifest("bomb.apk")
+
+
+def test_timeout_raises_limit_error(monkeypatch):
+    monkeypatch.setenv("SUDARSHAN_STATIC_BIN", "override")
+
+    def timeout(args, **_kwargs):
+        raise subprocess.TimeoutExpired(args, 30)
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    with pytest.raises(native_static.LimitError, match="timed out"):
+        native_static.read_manifest("slow.apk")
+
+
+@pytest.mark.parametrize("msg", [
+    "missing manifest",
+    "bad DEX header",
+    "bad compressed stream for res/limit.xml",
+])
+def test_non_limit_errors_do_not_raise_limit_error(monkeypatch, msg):
+    monkeypatch.setenv("SUDARSHAN_STATIC_BIN", "override")
+    payload = json.dumps({"error": msg}).encode("utf-8")
+    monkeypatch.setattr(
+        subprocess, "run",
+        lambda *_a, **_kw: Mock(returncode=1, stdout=payload, stderr=b""),
+    )
+    with pytest.raises(native_static.NativeError) as exc_info:
+        native_static.read_manifest("broken.apk")
+    assert not isinstance(exc_info.value, native_static.LimitError)
+
+
+def test_decode_removes_partial_output_on_failure_but_keeps_preexisting_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("SUDARSHAN_STATIC_BIN", "override")
+    dest = tmp_path / "partial"
+
+    def fail_after_writing(args, **_kwargs):
+        out_dir = Path(args[3])
+        out_dir.mkdir()
+        (out_dir / "AndroidManifest.xml").write_text("<manifest/>")
+        return Mock(returncode=1, stdout=b'{"error":"bad compressed stream for a"}', stderr=b"")
+
+    monkeypatch.setattr(subprocess, "run", fail_after_writing)
+    with pytest.raises(native_static.NativeError):
+        native_static.decode("broken.apk", dest)
+    assert not dest.exists()
+
+    existing = tmp_path / "existing"
+    existing.mkdir()
+    sentinel = existing / "keep.txt"
+    sentinel.write_text("keep")
+    monkeypatch.setattr(
+        subprocess, "run",
+        lambda *_a, **_kw: Mock(returncode=1, stdout=b'{"error":"decode directory must be new"}', stderr=b""),
+    )
+    with pytest.raises(native_static.NativeError):
+        native_static.decode("broken.apk", existing)
+    assert sentinel.is_file()
+
+
+def test_apktool_engine_skips_java_fallback_on_limit_error(tmp_path, monkeypatch):
+    from sudarshan_core.engines.apktool_engine import ApktoolEngine
+
+    apk = tmp_path / "bomb.apk"
+    apk.touch()
+    engine = ApktoolEngine()
+    monkeypatch.setattr(
+        native_static, "decode",
+        Mock(side_effect=native_static.LimitError("decode exited 1 decode limit")),
+    )
+    java_run = Mock(side_effect=AssertionError("Java apktool must not run on LimitError"))
+    monkeypatch.setattr(engine, "_java_available", lambda: True)
+    monkeypatch.setattr(engine, "_run_and_analyze", java_run)
+
+    result = engine.analyze(str(apk))
+    java_run.assert_not_called()
+    assert result.available is False
+    assert "decode limit" in (result.error or "")
+
+
+def test_analyze_apk_skips_androguard_on_limit_error(tmp_path, monkeypatch):
+    apk = tmp_path / "bomb.apk"
+    apk.write_bytes(b"PK\x03\x04")
+    monkeypatch.setattr(
+        native_static, "scan",
+        Mock(side_effect=native_static.LimitError("scan exited 1 archive expansion limit")),
+    )
+    fallback = Mock(side_effect=AssertionError("Androguard must not run on LimitError"))
+    monkeypatch.setattr(apk_analyzer, "_androguard_analysis", fallback)
+
+    result = apk_analyzer.analyze_apk(str(apk))
+    fallback.assert_not_called()
+    assert result.engine == "rust_limited"
+    assert "archive expansion limit" in getattr(result, "error", "")
+    assert result.flags.limited_static_visibility is True
+    assert result.flags.has_concealed_payload is True
+    assert any("archive expansion limit" in line for line in result.flags.concealment_evidence)

@@ -687,7 +687,11 @@ async def _run_local_analysis_pipeline(
         timer.stage_started("NATIVE_ANALYSIS", "Androguard static analyzer")
         try:
             out = await asyncio.to_thread(analyze_apk, temp_path)
-            timer.stage_completed("NATIVE_ANALYSIS")
+            static_err = getattr(out, "error", None)
+            if static_err:
+                timer.stage_failed("NATIVE_ANALYSIS", static_err)
+            else:
+                timer.stage_completed("NATIVE_ANALYSIS")
             return out
         except Exception as e:
             timer.stage_failed("NATIVE_ANALYSIS", str(e))
@@ -1065,6 +1069,7 @@ async def _run_local_analysis_pipeline(
         or (getattr(androguard_output, "app_label", "") if androguard_output else "")
         or package_name
     )
+    static_error = getattr(androguard_output, "error", None) if androguard_output else None
     result = {
         "sha256": sha256_hash,
         "package_name": package_name,
@@ -1147,6 +1152,7 @@ async def _run_local_analysis_pipeline(
             "suspicious_resources": apktool_result.suspicious_resources if apktool_result and apktool_result.available else [],
             "obfuscated_resource_count": apktool_result.obfuscated_resource_count if apktool_result and apktool_result.available else 0,
             "decoded_manifest_available": bool(apktool_result and apktool_result.decoded_manifest_xml),
+            **({"error": apktool_result.error} if apktool_result and apktool_result.error else {}),
         } if apktool_result else None,
         "jadx_enrichment": {
             "available": jadx_result.available if jadx_result else False,
@@ -1155,7 +1161,7 @@ async def _run_local_analysis_pipeline(
             "decompiled_class_count": jadx_result.decompiled_class_count if jadx_result and jadx_result.available else 0,
         } if jadx_result else None,
         "analysis_completeness": {
-            "static_androguard": True,
+            "static_androguard": not bool(static_error),
             "static_apktool": bool(apktool_result and apktool_result.available),
             "static_jadx": bool(jadx_result and jadx_result.available),
             "static_mobsf": mobsf_report is not None,
@@ -1163,6 +1169,7 @@ async def _run_local_analysis_pipeline(
             "dynamic_frida": bool(dynamic_result and dynamic_result.get("available")),
             "threat_correlation": bool(correlation_raw and correlation_raw.get("available")),
             "vide_ui": bool(isinstance(vide_result, dict) and vide_result.get("visual_impersonation_detected")),
+            **({"static_error": static_error} if static_error else {}),
         },
     }
 

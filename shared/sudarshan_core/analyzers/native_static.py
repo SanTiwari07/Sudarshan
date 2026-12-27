@@ -33,6 +33,32 @@ class NativeError(RuntimeError):
     pass
 
 
+class LimitError(NativeError):
+    """Raised when sudarshan-static refuses an APK due to a resource or time bound."""
+
+
+# Every resource-limit message in rust-engine/src uses one of these phrases.
+_LIMIT_MARKERS = ("limit", "exceeded", "too large", "too many", "too much")
+
+
+def _error_message(raw: bytes) -> str:
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict) and isinstance(data.get("error"), str):
+            return data["error"]
+    except ValueError:
+        pass
+    return raw[:512].decode("utf-8", "replace")
+
+
+def _is_limit_error(message: str) -> bool:
+    lower = message.lower()
+    # Entry names are attacker-controlled and appear in bad compressed stream errors.
+    if lower.startswith("bad compressed stream for "):
+        return False
+    return any(marker in lower for marker in _LIMIT_MARKERS)
+
+
 @dataclass
 class Service:
     name: str
@@ -77,12 +103,16 @@ def _run(command: str, apk_path: PathLike, *options: str) -> bytes:
     args = [binary, command, os.fspath(apk_path), *options]
     try:
         proc = subprocess.run(args, capture_output=True, timeout=30)
-        if proc.returncode:
-            detail = (proc.stdout or proc.stderr)[:512].decode("utf-8", "replace")
-            raise NativeError(f"{command} exited {proc.returncode} {detail}")
-        return proc.stdout
+    except subprocess.TimeoutExpired as exc:
+        raise LimitError(str(exc)) from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise NativeError(str(exc)) from exc
+    if proc.returncode:
+        raw = proc.stdout or proc.stderr
+        detail = raw[:512].decode("utf-8", "replace")
+        cls = LimitError if _is_limit_error(_error_message(raw)) else NativeError
+        raise cls(f"{command} exited {proc.returncode} {detail}")
+    return proc.stdout
 
 
 def _parse(output: bytes) -> dict[str, Any]:
@@ -149,7 +179,15 @@ def decode(apk_path: PathLike, decode_dir: PathLike) -> dict[str, Any]:
     Only files that VIDE opens are written. What the other resources say is in
     the returned facts: see rust-engine/vide/src/resources.rs.
     """
-    return _parse(_run("decode", apk_path, os.fspath(decode_dir))).get("resources") or {}
+    dest = Path(decode_dir)
+    existed = dest.exists() or dest.is_symlink()
+    try:
+        return _parse(_run("decode", apk_path, os.fspath(dest))).get("resources") or {}
+    except BaseException:
+        # Remove partially written files created by this call without touching a preexisting dir.
+        if not existed:
+            shutil.rmtree(dest, ignore_errors=True)
+        raise
 
 
 def read_manifest(apk_path: PathLike) -> Manifest:

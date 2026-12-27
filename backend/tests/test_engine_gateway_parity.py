@@ -302,6 +302,82 @@ async def test_engine_and_gateway_agree_when_jadx_sets_fraud_flags(monkeypatch, 
 
 
 @pytest.mark.anyio
+async def test_resource_limited_apk_is_incomplete_and_never_rated_safe(monkeypatch, tmp_path):
+    """A bomb refused by sudarshan-static must not hit Androguard/Java or score Safe."""
+    from sudarshan_core.analyzers import apk_analyzer, native_static
+    from sudarshan_core.engines.apktool_engine import ApktoolEngine
+
+    monkeypatch.setenv("SUDARSHAN_DB_PATH", str(tmp_path / "limit.db"))
+    monkeypatch.setenv("UPLOADS_DIR", str(tmp_path / "uploads"))
+    monkeypatch.setenv("SUDARSHAN_ENABLE_MOBSF", "false")
+    monkeypatch.setenv("MOBSF_HOST", "")
+    monkeypatch.setenv("SUDARSHAN_ENABLE_JADX", "false")
+    for k in ("VIRUSTOTAL_API_KEY", "OTX_API_KEY", "ABUSEIPDB_API_KEY",
+              "GEMINI_API_KEY", "GEMINI_PRIMARY_API_KEY", "GEMINI_FALLBACK_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.setenv(k, "")
+
+    apk = tmp_path / "bomb.apk"
+    apk.write_bytes(b"PK\x03\x04bomb")
+    sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+
+    monkeypatch.setattr(native_static, "find_binary", lambda: "sudarshan-static")
+    monkeypatch.setattr(
+        native_static, "scan",
+        MagicMock(side_effect=native_static.LimitError("scan exited 1 archive expansion limit")),
+    )
+    monkeypatch.setattr(
+        native_static, "decode",
+        MagicMock(side_effect=native_static.LimitError("decode exited 1 decode limit")),
+    )
+    monkeypatch.setattr(
+        apk_analyzer, "_androguard_analysis",
+        MagicMock(side_effect=AssertionError("Androguard must not run on a refused APK")),
+    )
+    monkeypatch.setattr(
+        ApktoolEngine, "_run_and_analyze",
+        MagicMock(side_effect=AssertionError("Java APKTool must not run on a refused APK")),
+    )
+
+    engine_main = _load_engine_main("engine_main_limit_test")
+    monkeypatch.setattr(engine_main, "UPLOADS_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(engine_main, "_apktool", ApktoolEngine())
+
+    from app.db.database import init_db
+    from app.routes import upload
+
+    await init_db()
+    monkeypatch.setattr(upload, "_apktool_engine", ApktoolEngine())
+
+    engine = await engine_main._execute_analysis_pipeline(str(apk), sha, skip_dynamic=True)
+    monkeypatch.setattr(upload, "_call_analysis_engine", AsyncMock(return_value=dict(engine)))
+    delegated = await upload._run_analysis_pipeline(str(apk), sha, analyst_id=None, skip_dynamic=True)
+    monkeypatch.setattr(upload, "_call_analysis_engine", AsyncMock(return_value=None))
+    local = await upload._run_analysis_pipeline(str(apk), sha, analyst_id=None, skip_dynamic=True)
+
+    for res in (engine, delegated, local):
+        assert res["risk_band"] != "Safe"
+        assert res["risk_band"] == "Suspicious"
+        assert res["frs_breakdown"]["verdict_floored_for_visibility"] is True
+        assert res["confidence"] <= 45.0
+        assert res["limited_static_visibility"] is True
+        assert res["analysis_completeness"]["static_androguard"] is False
+        assert "archive expansion limit" in res["analysis_completeness"]["static_error"]
+        assert res["apktool_enrichment"]["available"] is False
+        assert "decode limit" in res["apktool_enrichment"]["error"]
+        assert any("archive expansion limit" in line for line in res["concealment_evidence"])
+        assert any(
+            "archive expansion limit" in line
+            for line in res["risk_explanation"]["evidence_lines"]
+        )
+
+    for res in (delegated, local):
+        resp = upload._build_response(res)
+        assert resp.risk_band == "Suspicious"
+        assert resp.frs_breakdown.verdict_floored_for_visibility is True
+        assert resp.apktool_enrichment["error"] and "decode limit" in resp.apktool_enrichment["error"]
+
+
+@pytest.mark.anyio
 async def test_engine_async_endpoint_computes_sha256_when_omitted(monkeypatch, tmp_path):
     """Bug 3: /api/v1/analyze/async must compute SHA-256 instead of using 'unknown'."""
     from httpx import ASGITransport, AsyncClient

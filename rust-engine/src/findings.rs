@@ -105,7 +105,9 @@ pub fn collect(classes: &[Class]) -> Findings {
             if is_common && library {
                 continue;
             }
-            let hit = format!("{label}:{}", c.name);
+            // The DEX format allows names of many megabytes.
+            let name = &c.name[..c.name.floor_char_boundary(512)];
+            let hit = format!("{label}:{name}");
             if !seen.insert(hit.clone()) {
                 continue;
             }

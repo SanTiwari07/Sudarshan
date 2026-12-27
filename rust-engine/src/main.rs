@@ -194,19 +194,10 @@ fn scan(bytes: &[u8], files: &[Entry], manifest: Value, packages: &[String]) -> 
             )
         },
         || {
-            let budget = AtomicUsize::new(0);
+            let memory = dex::Memory::new();
             dex_files
                 .par_iter()
-                .map(|e| {
-                    let d = dex::parse(e, &bank)?;
-                    let bytes = d.strings.iter().map(|s| s.len() + 24).sum::<usize>()
-                        + d.classes.len() * 128;
-                    ensure!(
-                        budget.fetch_add(bytes, Ordering::Relaxed) + bytes <= 96 * MB,
-                        "DEX output limit"
-                    );
-                    Ok(d)
-                })
+                .map(|e| dex::parse(e, &bank, &memory))
                 .collect::<Result<Vec<_>>>()
         },
     );

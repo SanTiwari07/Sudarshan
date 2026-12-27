@@ -2,6 +2,7 @@ use crate::{archive::*, resources::get};
 use anyhow::{Context, Result, bail, ensure};
 use regex::Regex;
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Default)]
 pub struct Class {
@@ -37,7 +38,24 @@ fn table(b: &[u8], at: usize, width: usize, max: usize) -> Result<&[u8]> {
     ensure!(n <= max, "DEX table too large");
     part(b, int(b, at + 4)?, n * width)
 }
-fn strings(b: &[u8]) -> Result<Vec<String>> {
+/// Memory all DEX files of one APK may use for strings and classes. They are
+/// parsed at the same time, so each reserves its share before allocating it.
+pub struct Memory(AtomicUsize);
+impl Memory {
+    pub fn new() -> Self {
+        Self(AtomicUsize::new(96 * MB))
+    }
+    fn reserve(&self, n: usize) -> Result<()> {
+        self.0
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(n)
+            })
+            .map(|_| ())
+            .map_err(|_| anyhow::anyhow!("DEX output limit"))
+    }
+}
+
+fn strings(b: &[u8], memory: &Memory) -> Result<Vec<String>> {
     let mut out = vec![];
     let mut budget = 48 * MB;
     for entry in table(b, 56, 4, 500_000)?.as_chunks::<4>().0 {
@@ -48,14 +66,24 @@ fn strings(b: &[u8]) -> Result<Vec<String>> {
             .iter()
             .take(budget + 1)
             .position(|&x| x == 0)
-            .context("unterminated DEX string")?;
-        budget = budget.checked_sub(end).context("string limit")?;
+            .with_context(|| {
+                if data.len() > budget {
+                    "string limit"
+                } else {
+                    "unterminated DEX string"
+                }
+            })?;
+        budget -= end;
+        memory.reserve(end + 24)?;
         let bytes = &data[..end];
-        out.push(
-            cesu8::from_java_cesu8(bytes)
-                .unwrap_or_else(|_| String::from_utf8_lossy(bytes))
-                .into_owned(),
-        );
+        out.push(match cesu8::from_java_cesu8(bytes) {
+            Ok(s) => s.into_owned(),
+            Err(_) => {
+                // Each invalid byte becomes a three-byte replacement character.
+                memory.reserve(2 * end)?;
+                String::from_utf8_lossy(bytes).into_owned()
+            }
+        });
     }
     Ok(out)
 }
@@ -203,11 +231,11 @@ impl Reader<'_> {
         Ok(())
     }
 }
-pub fn parse(e: &Entry, bank: &Regex) -> Result<Dex> {
+pub fn parse(e: &Entry, bank: &Regex, memory: &Memory) -> Result<Dex> {
     let bytes = e.read()?;
     let b = bytes.as_slice();
     ensure!(b.starts_with(b"dex\n"), "bad DEX header");
-    let strings = strings(b)?;
+    let strings = strings(b, memory)?;
     let types = table(b, 64, 4, 65536)?;
     let typ = |id| get(&strings, int(types, id * 4)?);
     let mut r = Reader {
@@ -256,6 +284,7 @@ pub fn parse(e: &Entry, bank: &Regex) -> Result<Dex> {
             typ(parent)?
         };
         r.charge(name.len() + sup.len() + 64)?;
+        memory.reserve(128)?;
         let mut c = Class {
             name: class_name(name),
             superclass: class_name(sup),
@@ -314,7 +343,7 @@ pub fn string_pool(data: &[&[u8]]) -> Result<Vec<String>> {
         b.push(1); // UTF-16 length, which the reader does not trust
         b.extend(*s);
     }
-    strings(&b)
+    strings(&b, &Memory::new())
 }
 
 pub fn obfuscation(strings: &[String]) -> f64 {

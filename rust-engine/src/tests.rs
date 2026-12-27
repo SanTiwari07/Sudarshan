@@ -94,5 +94,9 @@ fn long_dex_strings_are_bounded_by_the_total_only() {
     assert!(error(&[b"no terminator"]).contains("unterminated"));
     let mut huge = vec![b'a'; 25 * MB];
     huge.push(0);
-    assert!(error(&[&huge, &huge]).contains("unterminated DEX string"));
+    assert!(error(&[&huge, &huge]).contains("string limit"));
+    // Invalid bytes triple in size when decoded: 40 MB would become 120 MB.
+    let mut invalid = vec![0xff; 40 * MB];
+    invalid.push(0);
+    assert!(error(&[&invalid]).contains("DEX output limit"));
 }

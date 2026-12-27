@@ -95,13 +95,17 @@ def _parse(output: bytes) -> dict[str, Any]:
     return result
 
 
-def scan(apk_path: PathLike) -> dict[str, Any]:
-    """Return scan JSON. Repeated scans of an unchanged file share one run."""
+def _scan_key(apk_path: PathLike) -> tuple:
     try:
         stat = os.stat(apk_path)
     except OSError as exc:
         raise NativeError(str(exc)) from exc
-    key = (find_binary(), os.path.abspath(apk_path), stat.st_mtime_ns, stat.st_size)
+    return find_binary(), os.path.abspath(apk_path), stat.st_mtime_ns, stat.st_size
+
+
+def scan(apk_path: PathLike) -> dict[str, Any]:
+    """Return scan JSON. Repeated scans of an unchanged file share one run."""
+    key = _scan_key(apk_path)
     with _scans_lock:
         pending = _scans.get(key)
         owner = pending is None
@@ -114,13 +118,22 @@ def scan(apk_path: PathLike) -> dict[str, Any]:
     if owner:
         try:
             options = [arg for p in INDIAN_BANK_PACKAGES for arg in ("--package", p)]
-            pending.set_result(_run("scan", apk_path, *options))
+            output = _run("scan", apk_path, *options)
+            result = _parse(output)
+            if _scan_key(apk_path) != key:
+                raise NativeError("APK changed during the scan")
+            pending.set_result(output)
+            return result
         except BaseException as exc:
             # A timeout or a missing binary may not repeat, so do not keep it.
             with _scans_lock:
                 if _scans.get(key) is pending:
                     del _scans[key]
-            pending.set_exception(exc)
+            # Ctrl-C belongs to this thread, not to the ones waiting for it.
+            pending.set_exception(
+                exc if isinstance(exc, Exception) else NativeError("scan interrupted")
+            )
+            raise
     # Parsed per caller, so nobody can modify another stage's copy.
     return _parse(pending.result())
 

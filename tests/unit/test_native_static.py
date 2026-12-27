@@ -4,6 +4,7 @@ import json
 import random
 import struct
 import subprocess
+import threading
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -126,14 +127,47 @@ def test_stages_share_one_scan(tmp_path, monkeypatch):
     assert len(calls) == 2
 
 
-def test_failed_scans_are_retried(tmp_path, monkeypatch):
+@pytest.mark.parametrize("reply", [(1, b'{"error": "busy"}'), (0, b'truncated{'), (0, b'{"other": 1}')])
+def test_failed_scans_are_retried(tmp_path, monkeypatch, reply):
     apk = tmp_path / "a.apk"
     apk.write_bytes(b"one")
-    calls = _counting_run(monkeypatch, [(1, b'{"error": "busy"}'), (0, b'{"package_name": "a.b"}')])
-    with pytest.raises(native_static.NativeError, match="busy"):
+    calls = _counting_run(monkeypatch, [reply, (0, b'{"package_name": "a.b"}')])
+    with pytest.raises(native_static.NativeError):
         native_static.scan(apk)
     assert native_static.scan(apk)["package_name"] == "a.b"
     assert len(calls) == 2
+
+
+def test_an_interrupt_stays_in_its_own_thread(tmp_path, monkeypatch):
+    apk = tmp_path / "a.apk"
+    apk.write_bytes(b"one")
+    started = threading.Event()
+
+    def run(*_args):
+        started.set()
+        time.sleep(0.2)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(native_static, "_run", run)
+    with ThreadPoolExecutor(2) as pool:
+        owner = pool.submit(native_static.scan, apk)
+        started.wait(5)
+        waiter = pool.submit(native_static.scan, apk)
+        assert isinstance(owner.exception(), KeyboardInterrupt)
+        assert isinstance(waiter.exception(), native_static.NativeError)
+
+
+def test_a_file_replaced_during_its_scan_is_not_cached(tmp_path, monkeypatch):
+    apk = tmp_path / "a.apk"
+    apk.write_bytes(b"one")
+
+    def run(*_args):
+        apk.write_bytes(b"another file")
+        return b'{"package_name": "a.b"}'
+
+    monkeypatch.setattr(native_static, "_run", run)
+    with pytest.raises(native_static.NativeError, match="changed"):
+        native_static.scan(apk)
 
 
 @native

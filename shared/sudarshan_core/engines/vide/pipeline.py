@@ -212,7 +212,7 @@ def _profile_from_uiautomator_xml(xml: str) -> UIProfile:
             val = node.attrib.get(attr, "").strip()
             if val:
                 strings.append(val)
-    return UIProfile(source="uiautomator", strings=strings[:80], view_sequence=seq[:120])
+    return UIProfile(source="uiautomator", strings=keep_relevant(strings), view_sequence=seq[:120])
 
 
 #: Where the agent files page loads: scored when they reach a remote host,
@@ -344,7 +344,7 @@ def build_findings(
             }
         )
 
-    # A corpus match that the attribution margin refused to name is still a
+    # A corpus match that could not be pinned on one bank is still a
     # reportable finding - "this is dressed as a bank, and these are the
     # candidates" is actionable, and dropping it would lose the detection
     # entirely just because it could not be narrowed to one institution.
@@ -352,7 +352,6 @@ def build_findings(
         corpus_verdict
         and not corpus_verdict.detected
         and not vide_compare.detected
-        and corpus_verdict.attribution_ambiguous
         and corpus_verdict.banking_shape_score >= MIN_SHAPE_EVIDENCE
         and corpus_verdict.best
         and corpus_verdict.best.confidence >= CORPUS_DETECTION_THRESHOLD

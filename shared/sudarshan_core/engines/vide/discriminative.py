@@ -153,12 +153,17 @@ class IdentityPhrase:
     key: str
     #: Human-readable original, for evidence lines ("Bank of India").
     display: str
-    #: Where it came from: ``app_name`` | ``bank`` | ``shortcode`` | ``package``.
+    #: Where it came from: ``app_name`` | ``bank`` | ``shortcode`` | ``package``,
+    #: ``alias`` for the app name with its spaces moved, or ``sector`` for a bank
+    #: whose name is made of ordinary words.
     origin: str
     weight: float = 1.0
     #: How many distinct suspect strings carried this phrase. Zero on a phrase
     #: that came from the corpus rather than from a match.
     mentions: int = 0
+    #: How many of those are a title rather than a sentence (see
+    #: :func:`is_title`).
+    titles: int = 0
 
     @property
     def token_count(self) -> int:
@@ -173,9 +178,9 @@ class IdentityPhrase:
         evidence when a suspect leaks one, but no clone renders them, so they
         must not sit in the denominator of a coverage score - a bank with four
         package aliases would otherwise be structurally harder to attribute to
-        than one with none.
+        than one with none. Other spellings of a name are not further names.
         """
-        return self.origin != "package"
+        return self.origin not in ("package", "alias", "sector")
 
 
 @dataclass
@@ -347,6 +352,7 @@ class CorpusDiscriminators:
         candidates.sort(key=lambda pair: (-len(pair[1].key), pair[0], pair[1].key))
 
         counts: Dict[str, Dict[str, int]] = {}
+        titles: Dict[str, Dict[str, int]] = {}
         found: Dict[str, Dict[str, IdentityPhrase]] = {}
         for value in suspect_strings:
             haystack = _phrase_key(value)
@@ -358,6 +364,10 @@ class CorpusDiscriminators:
                 counts.setdefault(institution, {})
                 counts[institution][phrase.key] = (
                     counts[institution].get(phrase.key, 0) + 1
+                )
+                of_bank = titles.setdefault(institution, {})
+                of_bank[phrase.key] = of_bank.get(phrase.key, 0) + is_title(
+                    phrase.key, haystack
                 )
                 found.setdefault(institution, {})[phrase.key] = phrase
                 # A string names one bank. Stop at the longest phrase it carries.
@@ -372,6 +382,7 @@ class CorpusDiscriminators:
                     origin=phrase.origin,
                     weight=phrase.weight,
                     mentions=counts[institution][key],
+                    titles=titles[institution][key],
                 )
                 for key, phrase in sorted(phrases.items())
             ]
@@ -473,7 +484,34 @@ def _raw_identity_keys(baseline: "object") -> Dict[str, Tuple[str, str]]:
         key = _phrase_key(value)
         if key and _is_identifying(key):
             keys.setdefault(key, (origin, value))
+        elif origin == "bank" and len(key.split()) >= 3:
+            keys.setdefault(key, ("sector", value))
+        if origin == "app_name" and key in keys:
+            for spelling in (key.replace(" ", ""), _phrase_key(_CAMEL_RE.sub(" ", value))):
+                keys.setdefault(spelling, ("alias", value))
     return keys
+
+
+#: "IndusMobile" is also written "Indus Mobile", and "BOI Mobile" "BOIMobile".
+_CAMEL_RE = re.compile(r"(?<=[a-z])(?=[A-Z0-9])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+#: What surrounds a bank's name where an app presents itself: "Welcome to",
+#: "Net Banking", "Customer Care". "Cashback on HDFC Bank Cards" only mentions it.
+_TITLE_WORDS = _GENERIC_IDENTITY_WORDS | frozenset(
+    {
+        "about", "account", "by", "care", "customer", "explore", "for", "from",
+        "hello", "in", "internet", "into", "log", "login", "netbanking", "new",
+        "official", "on", "our", "personal", "portal", "powered", "secure",
+        "service", "services", "sign", "signin", "support", "to", "use",
+        "using", "version", "welcome", "with", "your",
+    }
+)
+
+
+def is_title(key: str, text: str) -> bool:
+    """Is ``text`` the name ``key`` with nothing but words from a title around it?"""
+    rest = f" {text} ".replace(f" {key} ", " ", 1).split()
+    return all(word in _TITLE_WORDS or word.strip("v").isdigit() for word in rest)
 
 
 def _identity_sources(baseline: "object") -> List[Tuple[str, str]]:
@@ -533,7 +571,8 @@ def names_bank(key: str, origin: str, value: str, text: str) -> bool:
         return any(f" {key} {word} " in f" {text} " for word in _BANKING_WORDS)
     if origin == "package" and len(key) < _MIN_PACKAGE_WORD_CHARS:
         return bool(_IDENTIFIER_RE.fullmatch(value.strip()))
-    return True
+    # "Reserve Bank of India" does not name Bank of India.
+    return origin != "sector" or is_title(key, text)
 
 
 def _is_identifying(key: str) -> bool:

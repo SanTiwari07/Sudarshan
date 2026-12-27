@@ -113,12 +113,11 @@ STANDALONE_THRESHOLD = 0.45  # see compare.STANDALONE_THRESHOLD
 # To report "looks like some bank" when nothing says which one.
 UNATTRIBUTED_THRESHOLD = 0.60
 # How many texts must say a bank's name for the app to wear it rather than
-# mention it. A payment app says one once or twice, in its offers, so a weak
-# match needs more. An app that names more banks than MAX_BANKS_NAMED offers a
-# choice of them; the reference clones name up to two others, as payees.
+# mention it. Any app that deals with money mentions banks, in its offers and
+# lists, so unless the app is a near copy only titles count: "Welcome to YONO
+# SBI", not "10% off with SBI". There must be that many more of them than for
+# any other bank, or it is a list of banks.
 MIN_NAME_MENTIONS = 2
-MIN_NAME_MENTIONS_WEAK = 3
-MAX_BANKS_NAMED = 3
 # Minimum evidence that this is a banking UI at all, independent of which bank.
 #
 # This is the gate that keeps a calculator app out of the report, and it does
@@ -611,13 +610,21 @@ def compare_against_corpus(
     # Which bank it resembles is one question, whether it poses as that bank
     # another. The second needs the bank's own text: ten banks do not own the
     # world's blues and reds, and any app may mention a bank.
-    strong = best.confidence >= STANDALONE_THRESHOLD
-    mentions = sum(p.mentions for p in identity_hits.get(best.institution_id, []))
-    wears_name = (
-        mentions >= (MIN_NAME_MENTIONS if strong else MIN_NAME_MENTIONS_WEAK)
-        and len(identity_hits) <= MAX_BANKS_NAMED
-    )
-    kinds = [hit.split(":", 1)[0] for hit in best.attribution.exclusive_hits]
+    own_names = identity_hits.get(best.institution_id, [])
+    near_copy = best.confidence >= UNATTRIBUTED_THRESHOLD
+    if near_copy:
+        wears_name = sum(p.mentions for p in own_names) >= MIN_NAME_MENTIONS
+    else:
+        titles = {bank: sum(p.titles for p in names) for bank, names in identity_hits.items()}
+        own_titles = titles.pop(best.institution_id, 0)
+        wears_name = own_titles - max(titles.values(), default=0) >= MIN_NAME_MENTIONS
+    # HDFC's app has the label "HDFC Bank". Any app may show that name.
+    names = {p.key for p in own_names}
+    kinds = [
+        kind
+        for kind, _, text in (h.partition(":") for h in best.attribution.exclusive_hits)
+        if kind != "label" or near_copy or normalize(text) not in names
+    ]
     copies_text = (
         "label" in kinds
         and kinds.count("label") + kinds.count("colour") >= MIN_EXCLUSIVE_HITS
@@ -634,7 +641,7 @@ def compare_against_corpus(
         and best.string_containment >= MIN_STRING_FOR_CORPUS_DETECTION
         # Same rule as compare.STANDALONE_THRESHOLD: a weak match needs the
         # bank's name.
-        and (wears_name or strong and copies_text)
+        and (wears_name or copies_text and best.confidence >= STANDALONE_THRESHOLD)
     )
 
     # Ordered as an analyst reads a clone report: what it is, which bank, and
@@ -702,6 +709,11 @@ def compare_against_corpus(
                 f"(margin {margin:.2f} < {ATTRIBUTION_MARGIN:.2f}). "
                 f"Candidates: {', '.join(candidates[:6]) or 'none'}"
             )
+    elif not detected and near_copy:
+        evidence.append(
+            f"VIDE: not named a clone of {best.display_name} - it is the closest "
+            "match, but the suspect does not present itself under that name"
+        )
 
     return CorpusVerdict(
         detected=detected,

@@ -27,6 +27,7 @@ from sudarshan_core.engines.vide.compare import (
     compare_profiles,
     names_institution,
 )
+from sudarshan_core.engines.vide.discriminative import discriminators_for
 from sudarshan_core.engines.vide.fuzzy import fuzzy_containment, normalize, shares_any
 from sudarshan_core.engines.vide.js_bundle import extract_ui_strings
 from sudarshan_core.engines.vide.layout_extractor import (
@@ -230,6 +231,8 @@ def test_a_login_page_every_app_has_is_no_bank():
         assert result["findings"] == []
 
 
+_LOGIN = ["Login", "User ID", "Password", "Enter 6-Digit PIN", "Enter OTP", "Mobile Number",
+          "Forgot Password?"]
 _BANKS = [
     "State Bank of India", "HDFC Bank", "ICICI Bank", "Axis Bank", "Bank of Baroda",
     "Punjab National Bank", "Kotak Mahindra Bank", "Union Bank of India",
@@ -248,11 +251,64 @@ _PAYMENT_APP = [
     (["Welcome Back", "Sign in", "Login", "User ID", "Password", "Enter 6-Digit PIN",
       "Remember me", "Forgot Password?", "Mobile Number", "Enter OTP", "Login to continue",
       "Account", "Unlock"], ["#004c8f", "#ed232a", "#ffffff"]),
+    ([*_PAYMENT_APP, "10% Cashback on HDFC Bank Credit Cards", "Flat Rs 100 off with HDFC Bank UPI",
+      "HDFC Bank EMI offer", "SBI Card: 5% back"], ["#004c8f"]),
+    # A share trading app that takes payments from three banks.
+    ([*_LOGIN, "Portfolio", "Available Balance", "Account Number", "IFSC Code", "Transfer Funds",
+      "Transaction History", "Profile", "Fixed Deposits", "Beneficiary", "HDFC Bank", "ICICI Bank",
+      "Axis Bank", "Set up HDFC Bank UPI AutoPay", "Funds from HDFC Bank reach in 5 minutes"],
+     ["#004c8f", "#ed232a", "#ffffff"]),
+    # A password manager.
+    ([*_LOGIN, "Enter MPIN", "Unlock", "Kotak Net Banking", "Kotak 811", "Kotak Mahindra Bank debit card",
+      "SBI", "HDFC Bank", "Account Number", "IFSC Code", "Customer ID"], ["#ed1c24", "#003366"]),
 ])
 def test_mentioning_banks_is_not_posing_as_one(strings, colors):
     result = run_vide_analysis(suspect_profile=UIProfile(source="t", strings=strings, colors=colors))
     assert not result["visual_impersonation_detected"]
     assert result["findings"] == []
+
+
+def _screen(*texts):
+    nodes = "".join(f'<node class="android.widget.TextView" text="{t}"/>' for t in texts)
+    return {"ui_hierarchies": [{"xml": f"<hierarchy>{nodes}</hierarchy>"}]}
+
+
+_SBI_SCREEN = ("YONO SBI", "State Bank of India", "Login with MPIN", "Enter 6-Digit MPIN", "Username",
+               "Password", "Login", "Forgot MPIN")
+
+
+@pytest.mark.parametrize("dynamic, bank", [
+    (_screen(*_SBI_SCREEN), "SBI"),
+    (_screen(*(f"Row {i}" for i in range(400)), *_SBI_SCREEN), "SBI"),
+    ({"vide_webview_html": [
+        "<style>a{color:#f26522;background:#1b4aa0}</style><h1>BOIMobile</h1><h2>Bank of India Mobile "
+        "Banking</h2><form><label>User ID</label><input type=text><label>Login PIN</label><input "
+        "type=password><label>Enter OTP</label><button>Login</button></form><p>Available Balance</p>"
+        "<p>Fund Transfer</p><p>Bank of India Customer Care</p>"]}, "BOI"),
+])
+def test_a_login_screen_seen_at_runtime_is_recognised(dynamic, bank):
+    result = run_vide_analysis(dynamic_result=dynamic)
+    assert [f["institution_id"][-3:] for f in result["findings"]] == [bank]
+
+
+def test_naming_other_banks_does_not_hide_a_near_copy():
+    corpus = [b for b in get_baselines() if b.source == SOURCE_CORPUS]
+    hdfc = next(b for b in corpus if b.institution_id == "BASE-02-HDFC")
+    own_labels = discriminators_for(corpus).for_institution(hdfc.institution_id).exclusive_labels()
+    texts = [s for s in hdfc.profile.strings if normalize(s) not in own_labels]
+    payees = [f"Send to {bank}" for bank in _BANKS if "HDFC" not in bank]
+    for own, named in ([], ""), (["Welcome to HDFC Bank", "HDFC Cards"], hdfc.institution_id):
+        profile = UIProfile(source="t", strings=[*own, *texts, *payees], colors=hdfc.profile.colors)
+        assert [f["institution_id"] for f in run_vide_analysis(suspect_profile=profile)["findings"]] == [named]
+
+
+@pytest.mark.parametrize("text, named", [
+    ("Bank of India", True), ("Welcome to Bank of India", True), ("Reserve Bank of India", False),
+    ("State Bank of India", False), ("Central Bank of India Net Banking", False),
+])
+def test_bank_of_india_is_told_from_banks_named_like_it(text, named):
+    boi = next(b for b in get_baselines() if b.institution_id == "BASE-07-BOI")
+    assert names_institution(boi, [text]) is named
 
 
 # ── Resource extraction ──────────────────────────────────────────────────────

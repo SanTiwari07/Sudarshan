@@ -645,6 +645,7 @@ dependencies = [
 name = "sudarshan-vide"
 version = "0.1.0"
 dependencies = [
+ "rayon",
  "regex",
 ]
 

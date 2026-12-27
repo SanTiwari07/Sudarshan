@@ -23,11 +23,15 @@ import hashlib
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Optional, Iterable, List, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
+from sudarshan_core import native
 from sudarshan_core.engines.vide.dex_strings import mine_from_decode_dir
 from sudarshan_core.engines.vide.js_bundle import extract_ui_strings
 from sudarshan_core.engines.vide.ui_profile import UIProfile
+
+# rust-engine/vide/src/resources.rs; `_resource_colors` has the fallback.
+_rust_colors = native.function("resource_colors")
 
 _ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 _VIEW_TAGS = frozenset(
@@ -47,7 +51,6 @@ _VIEW_TAGS = frozenset(
         "androidx.constraintlayout.widget.ConstraintLayout",
     }
 )
-_STRING_REF = re.compile(r"@string/(\w+)")
 _COLOR_HEX = re.compile(r"#[0-9A-Fa-f]{6,8}")
 _BANKING_STRING_HINTS = re.compile(
     r"(upi|mpin|pin|otp|login|password|account|balance|transfer|ifsc|"
@@ -298,6 +301,20 @@ def extract_web_bundle(decode_dir: Path) -> UIProfile:
     )
 
 
+def _resource_colors(res: Path) -> List[str]:
+    """Every colour written in a resource file, in path order."""
+    if _rust_colors:
+        return _rust_colors(res)
+    colors: Dict[str, None] = {}
+    for path in sorted(res.rglob("*.xml"), key=lambda p: p.parts):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        colors.update(dict.fromkeys(_COLOR_HEX.findall(text)))
+    return list(colors)
+
+
 def extract_from_decode_dir(decode_dir: Path) -> UIProfile:
     """Build a UIProfile from an apktool output directory."""
     res = decode_dir / "res"
@@ -328,19 +345,7 @@ def extract_from_decode_dir(decode_dir: Path) -> UIProfile:
             except ET.ParseError:
                 continue
 
-    # Banking-relevant strings from all res XML
-    for xml_path in sorted(res.rglob("*.xml")):
-        try:
-            text = xml_path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        for m in _STRING_REF.findall(text):
-            if m in string_table:
-                strings.add(string_table[m])
-        for m in _COLOR_HEX.findall(text):
-            rgb = android_color_to_rgb_hex(m)
-            if rgb:
-                colors.append(rgb)
+    colors.extend(filter(None, map(android_color_to_rgb_hex, _resource_colors(res))))
 
     asset_hashes: List[str] = []
     for drawable in (res / "drawable", res / "drawable-hdpi", res / "mipmap-hdpi"):

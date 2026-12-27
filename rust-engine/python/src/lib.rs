@@ -5,7 +5,8 @@ use pyo3::{
     prelude::*,
     types::{PyBytes, PyString},
 };
-use sudarshan_vide::{color, difflib, js};
+use std::path::PathBuf;
+use sudarshan_vide::{color, dex, difflib, js, resources};
 
 fn code_points(value: &Bound<'_, PyString>) -> PyResult<Vec<u32>> {
     if let Ok(text) = value.to_str() {
@@ -72,6 +73,18 @@ mod sudarshan_native {
     #[pyfunction]
     fn sequence_ratio(a: &Bound<'_, PyString>, b: &Bound<'_, PyString>) -> PyResult<f64> {
         Ok(difflib::ratio(&code_points(a)?, &code_points(b)?))
+    }
+
+    /// Banking labels from the constant pool of these DEX files.
+    #[pyfunction]
+    fn dex_labels(py: Python<'_>, files: Vec<PathBuf>, limit: usize) -> Vec<String> {
+        py.detach(|| dex::labels(&files, limit))
+    }
+
+    /// Colours written in the XML files under a `res` folder.
+    #[pyfunction]
+    fn resource_colors(py: Python<'_>, res: PathBuf) -> Vec<String> {
+        py.detach(|| resources::colors(&res))
     }
 
     #[pyfunction]

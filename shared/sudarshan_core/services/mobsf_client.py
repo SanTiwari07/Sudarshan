@@ -514,7 +514,12 @@ class MobSFClient:
             "min_sdk", "target_sdk", "version_name", "version_code",
         ):
             value = raw.get(field, "")
-            report[field] = str(value) if isinstance(value, (str, int, float)) else ""
+            # bool subclasses int in Python, so reject it before stringifying.
+            report[field] = (
+                str(value)
+                if isinstance(value, (str, int, float)) and not isinstance(value, bool)
+                else ""
+            )
 
         # ── Permissions ─────────────────────────────────────────────────────────
         # MobSF returns permissions as dict: {perm_name: {status, info, description}}

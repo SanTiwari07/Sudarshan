@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from html import unescape
 from typing import List, Set
 
 from sudarshan_core.engines.vide.relevance import keep_relevant
@@ -21,7 +22,7 @@ def profile_from_html(html: str, source: str = "html") -> UIProfile:
     tags: List[str] = [m.group(1).lower() for m in _TAG_RE.finditer(html)]
     strings: Set[str] = set()
     for phrase in re.split(r"<[^>]+>|\n", html):
-        phrase = _WS.sub(" ", phrase).strip()
+        phrase = _WS.sub(" ", unescape(phrase)).strip()
         if not phrase:
             continue
         if 3 <= len(phrase) <= 120:

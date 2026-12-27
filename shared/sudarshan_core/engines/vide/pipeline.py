@@ -33,6 +33,7 @@ from sudarshan_core.engines.vide.corpus_compare import (
 from sudarshan_core.engines.vide.corpus_compare import (
     MIN_SHAPE_EVIDENCE,
     STANDALONE_THRESHOLD,
+    UNATTRIBUTED_THRESHOLD,
     CorpusVerdict,
     compare_against_corpus,
 )
@@ -73,15 +74,15 @@ def extract_html_from_assets(decode_dir: Path) -> List[str]:
     assets = decode_dir / "assets"
     if not assets.is_dir():
         return snippets
-    for path in assets.rglob("*"):
-        if not path.is_file():
-            continue
-        if path.suffix.lower() not in (".html", ".htm", ".xhtml"):
+    for path in sorted(assets.rglob("*")):
+        if path.suffix.lower() not in (".html", ".htm", ".xhtml") or not path.is_file():
             continue
         text = read_asset(path)
         if len(text) > 50:
             snippets.append(text[:50000])
-    return snippets[:10]
+        if len(snippets) >= 200:
+            break
+    return snippets
 
 
 def extract_js_bundles(decode_dir: Path) -> List[str]:
@@ -353,12 +354,10 @@ def build_findings(
         and corpus_verdict.banking_shape_score >= MIN_SHAPE_EVIDENCE
         and corpus_verdict.best
         and corpus_verdict.best.confidence >= CORPUS_DETECTION_THRESHOLD
-        # As for a named bank: a password manager has a login form and says
-        # "Password" too, so a weak match needs some bank's name behind it.
-        and (
-            corpus_verdict.best.confidence >= STANDALONE_THRESHOLD
-            or any(m.attribution.identity_matches for m in corpus_verdict.ranked)
-        )
+        # A password manager or a wallet has a login form and a balance too.
+        and corpus_verdict.best.confidence
+        >= (STANDALONE_THRESHOLD if corpus_verdict.ambiguity_reason == "margin"
+            else UNATTRIBUTED_THRESHOLD)
     ):
         findings.append(
             {
@@ -604,15 +603,24 @@ def run_vide_analysis(
     # so has no view of that tie - letting it name one anyway would route around
     # a deliberate safeguard and put a bank's name in a CERT-In report on
     # evidence that does not single it out.
+    #
+    # It also counts any mention of a bank as wearing its name, so a payment app
+    # with a list of banks to choose from was a clone of one of them. A corpus
+    # bank is therefore only impersonated if the corpus comparison agrees, or if
+    # it found a strong match and two banks it cannot tell apart.
     corpus_ids = {b.institution_id for b in bl if b.source == SOURCE_CORPUS}
     if (
-        corpus_verdict.attribution_ambiguous
+        not corpus_verdict.detected
         and vide_compare.detected
         and vide_compare.institution_id in corpus_ids
     ):
         vide_compare = VIDECompareResult(
             rule_id=vide_compare.rule_id,
-            detected=True,
+            detected=(
+                corpus_verdict.ambiguity_reason == "margin"
+                and corpus_verdict.best is not None
+                and corpus_verdict.best.confidence >= STANDALONE_THRESHOLD
+            ),
             institution_id="",
             institution_display="",
             confidence=vide_compare.confidence,

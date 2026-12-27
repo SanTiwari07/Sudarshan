@@ -110,6 +110,15 @@ W_PALETTE = 0.20
 DETECTION_THRESHOLD = 0.20
 MIN_EXCLUSIVE_HITS = 2  # unless the app names the bank
 STANDALONE_THRESHOLD = 0.45  # see compare.STANDALONE_THRESHOLD
+# To report "looks like some bank" when nothing says which one.
+UNATTRIBUTED_THRESHOLD = 0.60
+# How many texts must say a bank's name for the app to wear it rather than
+# mention it. A payment app says one once or twice, in its offers, so a weak
+# match needs more. An app that names more banks than MAX_BANKS_NAMED offers a
+# choice of them; the reference clones name up to two others, as payees.
+MIN_NAME_MENTIONS = 2
+MIN_NAME_MENTIONS_WEAK = 3
+MAX_BANKS_NAMED = 3
 # Minimum evidence that this is a banking UI at all, independent of which bank.
 #
 # This is the gate that keeps a calculator app out of the report, and it does
@@ -606,6 +615,21 @@ def compare_against_corpus(
             if (best_attr - _attribution_score(m)) / best_attr < ATTRIBUTION_MARGIN
         ]
 
+    # Which bank it resembles is one question, whether it poses as that bank
+    # another. The second needs the bank's own text: ten banks do not own the
+    # world's blues and reds, and any app may mention a bank.
+    strong = best.confidence >= STANDALONE_THRESHOLD
+    mentions = sum(p.mentions for p in identity_hits.get(best.institution_id, []))
+    wears_name = (
+        mentions >= (MIN_NAME_MENTIONS if strong else MIN_NAME_MENTIONS_WEAK)
+        and len(identity_hits) <= MAX_BANKS_NAMED
+    )
+    kinds = [hit.split(":", 1)[0] for hit in best.attribution.exclusive_hits]
+    copies_text = (
+        "label" in kinds
+        and kinds.count("label") + kinds.count("colour") >= MIN_EXCLUSIVE_HITS
+    )
+
     detected = (
         shape >= MIN_SHAPE_EVIDENCE
         and best.confidence >= DETECTION_THRESHOLD
@@ -616,11 +640,8 @@ def compare_against_corpus(
         # must be present before the verdict fires.
         and best.string_containment >= MIN_STRING_FOR_CORPUS_DETECTION
         # Same rule as compare.STANDALONE_THRESHOLD: a weak match needs the
-        # bank's name. An exclusive hit alone can be a single brand colour.
-        and (
-            best.confidence >= STANDALONE_THRESHOLD
-            or bool(best.attribution.identity_matches)
-        )
+        # bank's name.
+        and (wears_name or strong and copies_text)
     )
 
     # Ordered as an analyst reads a clone report: what it is, which bank, and

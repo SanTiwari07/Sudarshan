@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Iterator, List, Optional, Set
 
 from sudarshan_core import native
+from sudarshan_core.engines.vide.fuzzy import as_displayed
 from sudarshan_core.engines.vide.view_ast import (
     ROLE_CONTAINER,
     ViewNode,
@@ -59,18 +60,34 @@ _CODEY = re.compile(
 _HAS_LETTERS = re.compile(r"[A-Za-z]{2,}")
 _MOSTLY_WORDS = re.compile(r"^[A-Za-z0-9 &?!.,'’()/₹%+-]{2,60}$")
 
-MAX_BUNDLE_CHARS = 4_000_000
-_MAX_STRINGS = 20_000
+MAX_BUNDLE_CHARS = 16_000_000
+_MAX_STRINGS = 200_000
 _MAX_TAGS = 400
+
+
+# "\x53BI" shows as "SBI", so an escape would hide a label only from us.
+_JS_ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]{1,6})\})")
+
+
+def _unescape(match: "re.Match[str]") -> str:
+    code = int(match[1] or match[2] or match[3], 16)
+    char = chr(code) if code < 0x110000 else ""
+    if not as_displayed(char):
+        return ""
+    # A quote or a backslash would change where the string ends.
+    return char if char.isprintable() and char not in "\"'`\\" else " "
 
 
 def read_asset(path: Path) -> str:
     """Start of a bundled web file, or nothing if it cannot be read."""
     try:
         with path.open(encoding="utf-8", errors="replace") as file:
-            return file.read(MAX_BUNDLE_CHARS)
+            text = file.read(MAX_BUNDLE_CHARS)
     except OSError:
         return ""
+    if path.suffix.lower() == ".js" and "\\" in text:
+        text = _JS_ESCAPE.sub(_unescape, text)
+    return as_displayed(text)
 
 
 def _is_ui_string(value: str) -> bool:

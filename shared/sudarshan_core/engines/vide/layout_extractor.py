@@ -22,11 +22,16 @@ from __future__ import annotations
 import hashlib
 import re
 import xml.etree.ElementTree as ET
+from html import unescape
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from sudarshan_core.engines.vide.dex_strings import mine_from_decode_dir
-from sudarshan_core.engines.vide.js_bundle import extract_ui_strings, read_asset
+from sudarshan_core.engines.vide.js_bundle import (
+    MAX_BUNDLE_CHARS,
+    extract_ui_strings,
+    read_asset,
+)
 from sudarshan_core.engines.vide.relevance import keep_relevant
 from sudarshan_core.engines.vide.ui_profile import UIProfile
 
@@ -59,13 +64,15 @@ _BANKING_STRING_HINTS = re.compile(
 
 # Where a Capacitor build puts its web root, most specific first. ``assets/``
 # itself is included so a Cordova-era or hand-rolled shell is still covered.
-_WEB_ROOTS = ("assets/public", "assets/www", "assets")
+_WEB_ROOTS = ("public", "www")
 # Framework shims: identical in every such app, so they add noise, not identity.
 _BRIDGE_SCRIPTS = frozenset(
     {"cordova.js", "cordova_plugins.js", "native-bridge.js", "capacitor.js"}
 )
 _WEB_TEXT_SUFFIXES = (".html", ".htm", ".xhtml", ".js", ".css")
-_MAX_WEB_FILES = 24
+#: A bound on what is read, not on how many files are looked at: two dozen empty
+#: stylesheets that sort first used to hide the app's whole UI.
+_MAX_WEB_BYTES = 64_000_000
 #: Libraries bring dozens of layouts that sort before most app layouts.
 _MAX_LAYOUT_FILES = 400
 
@@ -208,7 +215,7 @@ def extract_html_strings(html: str) -> List[str]:
     seen: Set[str] = set()
 
     def _add(value: str) -> None:
-        text = _WS.sub(" ", value).strip()
+        text = _WS.sub(" ", unescape(value)).strip()
         if not (3 <= len(text) <= 80) or not re.search(r"[A-Za-z]{2,}", text):
             return
         key = text.lower()
@@ -226,29 +233,33 @@ def extract_html_strings(html: str) -> List[str]:
 def iter_web_asset_files(decode_dir: Path) -> Iterable[Tuple[Path, str]]:
     """Yield ``(path, kind)`` for each web-bundle file worth parsing.
 
-    ``kind`` is one of ``html`` / ``js`` / ``css``. The first web root that
-    exists wins, so a Capacitor app's ``assets/public`` is read without also
-    re-reading the whole of ``assets``.
+    ``kind`` is one of ``html`` / ``js`` / ``css``. The usual web roots come
+    first, but an app may load its pages from any folder in ``assets``.
     """
-    emitted = 0
-    for relative in _WEB_ROOTS:
-        root = decode_dir / Path(relative)
-        if not root.is_dir():
-            continue
-        for path in sorted(root.rglob("*")):
-            if not path.is_file():
-                continue
-            suffix = path.suffix.lower()
-            if suffix not in _WEB_TEXT_SUFFIXES:
-                continue
-            if path.name.lower() in _BRIDGE_SCRIPTS:
-                continue
-            kind = "css" if suffix == ".css" else ("js" if suffix == ".js" else "html")
-            yield path, kind
-            emitted += 1
-            if emitted >= _MAX_WEB_FILES:
-                return
+    root = decode_dir / "assets"
+    if not root.is_dir():
         return
+
+    def usual_first(path: Path) -> Tuple[bool, Path]:
+        return path.relative_to(root).parts[0] not in _WEB_ROOTS, path
+
+    files = sorted(
+        (path.stat().st_size, path) for path in root.rglob("*")
+        if path.suffix.lower() in _WEB_TEXT_SUFFIXES
+        and path.name.lower() not in _BRIDGE_SCRIPTS
+        and path.is_file()
+    )
+    # Smallest first, so that padding cannot use up what is left for the rest.
+    chosen: List[Path] = []
+    budget = _MAX_WEB_BYTES
+    for size, path in files:
+        budget -= min(size, MAX_BUNDLE_CHARS)
+        if budget < 0:
+            break
+        chosen.append(path)
+    for path in sorted(chosen, key=usual_first):
+        suffix = path.suffix.lower()
+        yield path, "css" if suffix == ".css" else ("js" if suffix == ".js" else "html")
 
 
 def extract_web_bundle(decode_dir: Path) -> UIProfile:

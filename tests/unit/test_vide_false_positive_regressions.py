@@ -26,7 +26,7 @@ from sudarshan_core.engines.vide.compare import (
     compare_profiles,
     names_institution,
 )
-from sudarshan_core.engines.vide.fuzzy import fuzzy_containment, shares_any
+from sudarshan_core.engines.vide.fuzzy import fuzzy_containment, normalize, shares_any
 from sudarshan_core.engines.vide.js_bundle import extract_ui_strings
 from sudarshan_core.engines.vide.layout_extractor import (
     _parse_colors_xml,
@@ -229,7 +229,58 @@ def test_a_login_page_every_app_has_is_no_bank():
         assert result["findings"] == []
 
 
+_BANKS = [
+    "State Bank of India", "HDFC Bank", "ICICI Bank", "Axis Bank", "Bank of Baroda",
+    "Punjab National Bank", "Kotak Mahindra Bank", "Union Bank of India",
+]
+_PAYMENT_APP = [
+    "Login", "Enter UPI PIN", "Send Money", "Scan QR", "Check Balance", "Transaction History",
+    "Select your Bank", "Mobile Number", "Enter OTP", "Available Balance", "Transfer",
+]
+
+
+@pytest.mark.parametrize("strings, colors", [
+    ([*_PAYMENT_APP, *_BANKS], ["#5f259f"]),
+    ([*_PAYMENT_APP, "Cashback on HDFC Bank Cards", "10% off with HDFC Bank"], ["#004c8f"]),
+    ([f"{bank} reports profit" for bank in _BANKS] + ["Sign in", "Password", "Account"], []),
+    # A company login that happens to use HDFC Bank's blue and red.
+    (["Welcome Back", "Sign in", "Login", "User ID", "Password", "Enter 6-Digit PIN",
+      "Remember me", "Forgot Password?", "Mobile Number", "Enter OTP", "Login to continue",
+      "Account", "Unlock"], ["#004c8f", "#ed232a", "#ffffff"]),
+])
+def test_mentioning_banks_is_not_posing_as_one(strings, colors):
+    result = run_vide_analysis(suspect_profile=UIProfile(source="t", strings=strings, colors=colors))
+    assert not result["visual_impersonation_detected"]
+    assert result["findings"] == []
+
+
 # ── Resource extraction ──────────────────────────────────────────────────────
+
+
+def _web_app(tmp_path, files):
+    for path, text in files.items():
+        file = tmp_path / "assets" / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text, encoding="utf-8")
+    return extract_from_decode_dir(tmp_path).strings
+
+
+def test_empty_files_and_folders_do_not_hide_the_web_app(tmp_path):
+    (tmp_path / "assets/public").mkdir(parents=True)
+    dummies = {f"app/{i:03}.css": "" for i in range(100)}
+    assert _web_app(tmp_path, {**dummies, "app/main.js": 'a="Enter MPIN"'}) == ["Enter MPIN"]
+
+
+def test_labels_are_read_as_the_user_sees_them(tmp_path):
+    script = r'a="\x53BI Login",b="Enter\u0020MPIN",c="It\x27s"' + ',d="Check Bal\u200bance"'
+    strings = _web_app(tmp_path, {"a.js": script, "b.html": "<p>Union&#32;Bank</p>"})
+    assert strings == ["SBI Login", "Enter MPIN", "It s", "Check Balance", "Union Bank"]
+    assert normalize("S\u200bBI") == "sbi"
+
+
+def test_repeating_one_bank_cannot_push_out_another():
+    kept = keep_relevant([*(f"aa Axis Bank {i}" for i in range(400)), "aa axis", "State Bank of India"])
+    assert "State Bank of India" in kept
 
 
 def test_filler_cannot_push_out_the_labels_a_bank_has():

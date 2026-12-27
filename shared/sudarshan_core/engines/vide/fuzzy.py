@@ -73,9 +73,18 @@ def sequence_ratio(a: str, b: str) -> float:
     return SequenceMatcher(None, a, b).ratio()
 
 
+# Takes no space on the screen, so "S\u200bBI" reads as "SBI".
+_INVISIBLE = re.compile("[\u00ad\u180e\u200b-\u200f\u2060-\u2064\ufeff]")
+
+
+def as_displayed(text: str) -> str:
+    """``text`` without the characters a user cannot see."""
+    return _INVISIBLE.sub("", text)
+
+
 def normalize(value: str) -> str:
     """Lowercase, strip punctuation, collapse whitespace."""
-    return " ".join(_TOKEN_RE.findall((value or "").lower()))
+    return " ".join(_TOKEN_RE.findall(as_displayed(value or "").lower()))
 
 
 def _token_set_ratio_py(a: str, b: str) -> float:

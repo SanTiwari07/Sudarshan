@@ -4,7 +4,7 @@ use crate::text::{at_most, strip};
 use regex::Regex;
 use std::{collections::HashSet, sync::LazyLock};
 
-const MAX_STRINGS: usize = 20_000;
+const MAX_STRINGS: usize = 200_000;
 const MAX_TAGS: usize = 400;
 const MAX_CHARS: usize = 60;
 

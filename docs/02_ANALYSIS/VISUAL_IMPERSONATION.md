@@ -55,11 +55,12 @@ graph TD
 ### When a bank is named
 
 A resemblance is reported as a clone of one bank only if all of this holds (`corpus_compare.py`, `discriminative.py`):
-- The app names the bank, or has at least two features that only this bank's baseline has. Labels any app may show ("Sign in", "Remember me", "Statement") never count as such a feature.
-- A match below 0.45 confidence always needs the bank's name.
+- The app wears the bank's name, or has at least two features that only this bank's baseline has, one of them a label. Labels any app may show ("Sign in", "Remember me", "Statement") never count as such a feature.
+- Wearing a name means saying it in at least two texts, and naming no more than three banks. A payment app with a list of banks, or a news app, only mentions them.
+- A match below 0.45 confidence always needs the name, in at least three texts.
 - Bank names that are ordinary words count only next to a banking word: "Axis Bank" and "BOB UPI" do, "Axis" and "Union" alone do not.
 
-Labels are compared in English when the app has them. A profile holds 300 labels, and those a baseline also has are kept first, so filler text cannot push them out (`relevance.py`).
+Labels are compared in English when the app has them. A profile holds 300 labels, and those a baseline also has are kept first, so filler text cannot push them out (`relevance.py`). JavaScript escapes and invisible characters are resolved first, so labels are compared as the user sees them.
 
 ---
 

@@ -749,12 +749,14 @@ async def _run_local_analysis_pipeline(
         mobsf_perms = _mobsf.get_all_permissions(mobsf_report)
         if mobsf_perms:
             all_permissions = mobsf_perms
-        flags_dict = {**flags_dict, **_mobsf.extract_flags(mobsf_report)}
+        flags_dict = _mobsf.merge_flags(flags_dict, mobsf_report)
         dangerous_perms = mobsf_report.get("dangerous_permissions", [])
         activities = mobsf_report.get("activities", [])[:20]
         services_list = mobsf_report.get("services", [])[:10]
         receivers = mobsf_report.get("receivers", [])[:10]
-        certificate = mobsf_report.get("certificate") or certificate
+        # MobSF describes the certificate in prose, without the fingerprint the
+        # signer check compares, so it adds to our own fields.
+        certificate = {**(mobsf_report.get("certificate") or {}), **certificate}
         domains = mobsf_report.get("domains", {})
         hardcoded_secrets = mobsf_report.get("hardcoded_secrets", [])
         appsec_score = mobsf_report.get("appsec_score")

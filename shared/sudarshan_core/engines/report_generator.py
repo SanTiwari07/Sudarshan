@@ -1326,7 +1326,7 @@ def _build_static(r: Dict, idx: _FindingIndex) -> str:
                                                         "APK identity and static findings")
 
     cert_subject = _get(cert, "subject") or _get(cert, "issuer") or ""
-    cert_valid = _get(cert, "valid_from") or ""
+    cert_valid = _get(cert, "not_before") or ""
 
     cert_subj_html = _esc(cert_subject) if cert_subject else '<span class="no-data">Not available</span>'
     cert_valid_html = _esc(cert_valid) if cert_valid else '<span class="no-data">Not available</span>'

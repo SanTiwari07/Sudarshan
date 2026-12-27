@@ -744,10 +744,26 @@ class MobSFClient:
             "has_sms_read_write": has_perm("READ_SMS", "RECEIVE_SMS", "SEND_SMS"),
             "has_system_alert_window": has_perm("SYSTEM_ALERT_WINDOW"),
             "dangerous_apis_found": found_apis,
-            "hardcoded_urls_ips": list(set(hardcoded_urls))[:50],
+            "hardcoded_urls_ips": list(dict.fromkeys(hardcoded_urls))[:50],
             "targets_indian_banks": targets_banks,
             "indian_bank_packages_found": bank_pkgs_found,
         }
+
+    def merge_flags(self, flags: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Add MobSF's flags to our own. Either tool can raise a flag and neither
+        can clear one: MobSF looks for accessibility abuse among the requested
+        permissions, where an accessibility service never appears, so its False
+        used to erase the strongest signal we have.
+        """
+        merged = dict(flags)
+        for key, value in self.extract_flags(report).items():
+            ours = flags.get(key)
+            if isinstance(value, list):
+                merged[key] = list(dict.fromkeys([*(ours or []), *value]))
+            else:
+                merged[key] = bool(ours or value)
+        return merged
 
     def get_all_permissions(self, report: Dict[str, Any]) -> List[str]:
         """Return flat list of all permission names."""

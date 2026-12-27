@@ -3,7 +3,7 @@ import math
 import os
 import zipfile
 import re
-from typing import List, Tuple
+from typing import Dict, List, Tuple
 try:
     from androguard.misc import AnalyzeAPK
     import loguru
@@ -343,6 +343,40 @@ def analyze_apk(apk_path: str) -> AndroguardOutput:
     return result
 
 
+def _signer(apk_path: str, app) -> Dict[str, str]:
+    """Signer fields for the fallback. {} when no certificate can be read."""
+    try:
+        # Usually only the DEX defeated the Rust scan, and this does not read it.
+        return native_static.read_manifest(apk_path).certificate or {}
+    except native_static.NativeError:
+        pass
+    try:
+        # Newest scheme first, which is the one Android trusts.
+        cert = next(
+            certs[0]
+            for certs in (
+                app.get_certificates_v31(), app.get_certificates_v3(),
+                app.get_certificates_v2(), app.get_certificates_v1(),
+            )
+            if certs and certs[0]
+        )
+        labels = {"common_name": "CN", "organizational_unit_name": "OU", "organization_name": "O"}
+
+        def name(value) -> str:
+            return ", ".join(f"{labels[k]}={v}" for k, v in value.native.items() if k in labels)
+
+        validity = cert["tbs_certificate"]["validity"]
+        return {
+            "subject": name(cert.subject), "issuer": name(cert.issuer),
+            "sha256": cert.sha256.hex(), "certificate_sha256": cert.sha256.hex(),
+            "not_before": str(validity["not_before"].native),
+            "not_after": str(validity["not_after"].native),
+        }
+    except Exception as exc:
+        logger.warning("[APKAnalyzer] signer certificate unreadable: %s", exc)
+        return {}
+
+
 def _androguard_analysis(apk_path: str) -> AndroguardOutput:
     # Say which dependency is missing. Without this the ImportError fallback
     # above surfaces as "TypeError: 'NoneType' object is not callable" from
@@ -519,4 +553,5 @@ def _androguard_analysis(apk_path: str) -> AndroguardOutput:
         app_label=app_label,
         version_name=version_name,
         apk_size=apk_size,
+        certificate=_signer(apk_path, a),
     )

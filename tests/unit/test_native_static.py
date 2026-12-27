@@ -14,6 +14,7 @@ import pytest
 
 from sudarshan_core.analyzers import apk_analyzer, native_static
 from sudarshan_core.engines.jadx_engine import JadxEngine, _FRAUD_PATTERNS
+from sudarshan_core.engines.vide.signer_registry import extract_signer_sha256, is_debug_signed
 from sudarshan_core.models.schemas import AndroguardOutput, StaticAnalysisFlags
 
 BASE = Path(__file__).resolve().parents[1] / "apks" / "BASE-01-SBI.apk"
@@ -266,3 +267,29 @@ def test_androguard_fallback_agrees_with_the_rust_scan(name):
     assert rust.flags.hardcoded_urls_ips
     assert rust.flags == fallback.flags
     assert rust.suspicious_strings == fallback.suspicious_strings
+    assert rust.certificate == fallback.certificate
+
+
+@benign
+def test_the_signer_is_known_without_the_rust_scanner(monkeypatch):
+    if apk_analyzer.AnalyzeAPK is None:
+        pytest.skip("androguard unavailable")
+    monkeypatch.setattr(native_static, "find_binary", lambda: None)
+    signer = apk_analyzer.analyze_apk(str(BASE)).certificate
+    assert is_debug_signed(signer)
+    assert len(extract_signer_sha256(signer)) == 64
+
+
+def test_mobsf_cannot_clear_a_flag():
+    from sudarshan_core.services.mobsf_client import MobSFClient
+
+    ours = {
+        "has_accessibility_abuse": True, "has_sms_read_write": False, "obfuscation_score": 0.4,
+        "indian_bank_packages_found": ["com.sbi"], "hardcoded_urls_ips": ["http://a.test"],
+    }
+    report = {"permissions": {"android.permission.READ_SMS": {}}, "urls": ["http://a.test", "http://b.test"]}
+    merged = MobSFClient().merge_flags(ours, report)
+    assert merged["has_accessibility_abuse"] and merged["has_sms_read_write"]
+    assert merged["obfuscation_score"] == 0.4
+    assert merged["indian_bank_packages_found"] == ["com.sbi"]
+    assert merged["hardcoded_urls_ips"] == ["http://a.test", "http://b.test"]

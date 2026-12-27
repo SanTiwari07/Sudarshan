@@ -77,16 +77,25 @@ async def test_engine_and_gateway_agree_on_benign_apk_and_app_name(monkeypatch, 
 
 @pytest.mark.skipif(not APK.is_file(), reason="baseline APK not present")
 @pytest.mark.anyio
-async def test_a_debug_signed_bank_package_is_caught_without_mobsf(monkeypatch, tmp_path):
-    """The signer check read the certificate from MobSF, which is off by default."""
+@pytest.mark.parametrize("mobsf", [False, True])
+async def test_a_debug_signed_bank_package_is_caught(monkeypatch, tmp_path, mobsf):
+    """MobSF, on or off, must not decide whether the signer check can run."""
     from sudarshan_core.analyzers import apk_analyzer
+    from sudarshan_core.services.mobsf_client import MobSFClient
 
     apk = tmp_path / "clone.apk"
     shutil.copy2(APK, apk)
     sha = hashlib.sha256(apk.read_bytes()).hexdigest()
     monkeypatch.setenv("SUDARSHAN_DB_PATH", str(tmp_path / "signer.db"))
     monkeypatch.setenv("UPLOADS_DIR", str(tmp_path / "uploads"))
-    monkeypatch.setenv("SUDARSHAN_ENABLE_MOBSF", "false")
+    monkeypatch.setenv("SUDARSHAN_ENABLE_MOBSF", str(mobsf).lower())
+    monkeypatch.setenv("MOBSF_HOST", "http://mobsf.invalid")
+    prose = {"certificate_info": "Binary is signed", "certificate_findings": []}
+    report = MobSFClient()._parse_report(
+        {"package_name": "com.boi.mobile", "certificate_analysis": prose}, {}, "0" * 32
+    )
+    monkeypatch.setattr(MobSFClient, "is_available", AsyncMock(return_value=True))
+    monkeypatch.setattr(MobSFClient, "analyze", AsyncMock(return_value=report))
 
     real = apk_analyzer.analyze_apk(str(apk))
     if real.engine != "rust":
@@ -111,7 +120,7 @@ async def test_a_debug_signed_bank_package_is_caught_without_mobsf(monkeypatch, 
         signer = result["vide"]["signer_impersonation"]
         assert signer["detected"] and signer["debug_signed"]
         assert signer["signer_sha256"] == real.certificate["sha256"]
-        assert result["certificate"] == real.certificate
+        assert result["certificate"] == {**(prose if mobsf else {}), **real.certificate}
         assert result["risk_band"] == "Critical"
 
 

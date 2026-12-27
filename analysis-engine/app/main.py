@@ -450,9 +450,7 @@ async def _execute_analysis_pipeline(
             mobsf_perms = mobsf_client.get_all_permissions(mobsf_res)
             if mobsf_perms:
                 permissions = mobsf_perms
-            mobsf_flags = mobsf_client.extract_flags(mobsf_res)
-            # Preserve Androguard obfuscation/concealment signals while overlaying MobSF flags.
-            flags_dict = {**flags_dict, **mobsf_flags}
+            flags_dict = mobsf_client.merge_flags(flags_dict, mobsf_res)
 
         if apktool_res and apktool_res.available:
             suspicious_strings = list(dict.fromkeys(
@@ -493,7 +491,12 @@ async def _execute_analysis_pipeline(
         # 3. Investigation Manifest Generation (blocking disk I/O)
         analysis_mode_str = "androguard+mobsf" if mobsf_res else "androguard"
         app_label = getattr(androguard_output, "app_label", "") or ""
-        certificate = (mobsf_res or {}).get("certificate") or androguard_output.certificate
+        # MobSF describes the certificate in prose, without the fingerprint the
+        # signer check compares, so it adds to our own fields.
+        certificate = {
+            **((mobsf_res or {}).get("certificate") or {}),
+            **androguard_output.certificate,
+        }
         timer.stage_started("MANIFEST")
         manifest = await asyncio.to_thread(
             build_manifest,

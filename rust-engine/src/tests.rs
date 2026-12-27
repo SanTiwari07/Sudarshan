@@ -88,17 +88,33 @@ fn xml_depth_limit() {
 fn long_dex_strings_are_bounded_by_the_total_only() {
     let mut long = vec![b'a'; 3 * MB];
     long.push(0);
-    let read = dex::string_pool(&[&long, b"b\0"]).unwrap();
+    let read = dex::string_pool(&[&long, b"b\0"], &dex::Memory::new()).unwrap();
     assert_eq!((read[0].len(), read[1].as_str()), (3 * MB, "b"));
-    let error = |data: &[&[u8]]| dex::string_pool(data).unwrap_err().to_string();
+    let memory = dex::Memory::new();
+    let error = |data: &[&[u8]]| dex::string_pool(data, &memory).unwrap_err().to_string();
     assert!(error(&[b"no terminator"]).contains("unterminated"));
     let mut huge = vec![b'a'; 25 * MB];
     huge.push(0);
     assert!(error(&[&huge, &huge]).contains("string limit"));
-    // Invalid bytes triple in size when decoded: 40 MB would become 120 MB.
+    // Invalid bytes triple in size when decoded: 40 MB becomes 120 MB, and two
+    // files share one allowance.
+    let memory = dex::Memory::new();
     let mut invalid = vec![0xff; 40 * MB];
     invalid.push(0);
-    assert!(error(&[&invalid]).contains("DEX output limit"));
+    assert!(dex::string_pool(&[&invalid], &memory).is_ok());
+    let second = dex::string_pool(&[&invalid], &memory).unwrap_err();
+    assert!(second.to_string().contains("DEX output limit"));
+}
+
+#[test]
+fn classes_sharing_a_long_name_are_charged_for_every_copy() {
+    let bank = regex::Regex::new("bank").unwrap();
+    let memory = dex::Memory::new();
+    let data = dex::same_named_classes(&"a".repeat(100_000), 200);
+    let parse = || dex::parse_bytes(&data, &bank, &memory);
+    assert_eq!(parse().unwrap().classes.len(), 200);
+    let error = (0..20).find_map(|_| parse().err()).unwrap();
+    assert!(error.to_string().contains("DEX output limit"));
 }
 
 #[test]

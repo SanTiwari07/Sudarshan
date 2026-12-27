@@ -100,7 +100,11 @@ def _scan_key(apk_path: PathLike) -> tuple:
         stat = os.stat(apk_path)
     except OSError as exc:
         raise NativeError(str(exc)) from exc
-    return find_binary(), os.path.abspath(apk_path), stat.st_mtime_ns, stat.st_size
+    # Size and mtime alone miss a same-sized file copied over with its old date.
+    return (
+        find_binary(), os.path.abspath(apk_path),
+        stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns, stat.st_ino,
+    )
 
 
 def scan(apk_path: PathLike) -> dict[str, Any]:

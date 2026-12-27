@@ -43,7 +43,7 @@ fn table(b: &[u8], at: usize, width: usize, max: usize) -> Result<&[u8]> {
 pub struct Memory(AtomicUsize);
 impl Memory {
     pub fn new() -> Self {
-        Self(AtomicUsize::new(96 * MB))
+        Self(AtomicUsize::new(192 * MB))
     }
     fn reserve(&self, n: usize) -> Result<()> {
         self.0
@@ -149,6 +149,7 @@ struct Method<'a> {
 }
 struct Reader<'a> {
     b: &'a [u8],
+    memory: &'a Memory,
     strings: &'a [String],
     methods: Vec<Method<'a>>,
     bank: Vec<bool>,
@@ -209,7 +210,9 @@ impl Reader<'_> {
                     c.banking_keyword |= self.bank[idx];
                     if s.len() <= 220 && (s.starts_with("https://") || s.starts_with("http://")) {
                         self.charge(s.len() + 8)?;
-                        c.strings.insert(s.into());
+                        if c.strings.insert(s.into()) {
+                            self.memory.reserve(s.len() + 32)?;
+                        }
                     }
                 }
                 0x13 => c.overlay_type |= word(b, 2)? == 2038,
@@ -221,7 +224,9 @@ impl Reader<'_> {
                     if m.interesting {
                         let (owner, name) = (m.owner, m.name);
                         self.charge(owner.len() + name.len() + 8)?;
-                        c.calls.insert(format!("{}.{}", class_name(owner), name));
+                        if c.calls.insert(format!("{}.{}", class_name(owner), name)) {
+                            self.memory.reserve(owner.len() + name.len() + 32)?;
+                        }
                     }
                 }
                 _ => {}
@@ -232,14 +237,16 @@ impl Reader<'_> {
     }
 }
 pub fn parse(e: &Entry, bank: &Regex, memory: &Memory) -> Result<Dex> {
-    let bytes = e.read()?;
-    let b = bytes.as_slice();
+    parse_bytes(&e.read()?, bank, memory)
+}
+pub fn parse_bytes(b: &[u8], bank: &Regex, memory: &Memory) -> Result<Dex> {
     ensure!(b.starts_with(b"dex\n"), "bad DEX header");
     let strings = strings(b, memory)?;
     let types = table(b, 64, 4, 65536)?;
     let typ = |id| get(&strings, int(types, id * 4)?);
     let mut r = Reader {
         b,
+        memory,
         strings: &strings,
         methods: vec![],
         bank: strings.iter().map(|s| bank.is_match(s)).collect(),
@@ -284,7 +291,8 @@ pub fn parse(e: &Entry, bank: &Regex, memory: &Memory) -> Result<Dex> {
             typ(parent)?
         };
         r.charge(name.len() + sup.len() + 64)?;
-        memory.reserve(128)?;
+        // Many classes may share one long name, but each keeps its own copy.
+        memory.reserve(name.len() + sup.len() + 128)?;
         let mut c = Class {
             name: class_name(name),
             superclass: class_name(sup),
@@ -333,7 +341,7 @@ pub fn parse(e: &Entry, bank: &Regex, memory: &Memory) -> Result<Dex> {
 }
 
 #[cfg(test)]
-pub fn string_pool(data: &[&[u8]]) -> Result<Vec<String>> {
+pub fn string_pool(data: &[&[u8]], memory: &Memory) -> Result<Vec<String>> {
     let mut b = vec![0; 64 + data.len() * 4];
     b[56..60].copy_from_slice(&(data.len() as u32).to_le_bytes());
     b[60..64].copy_from_slice(&64u32.to_le_bytes());
@@ -343,7 +351,7 @@ pub fn string_pool(data: &[&[u8]]) -> Result<Vec<String>> {
         b.push(1); // UTF-16 length, which the reader does not trust
         b.extend(*s);
     }
-    strings(&b, &Memory::new())
+    strings(&b, memory)
 }
 
 pub fn obfuscation(strings: &[String]) -> f64 {
@@ -364,4 +372,26 @@ pub fn obfuscation(strings: &[String]) -> f64 {
         count += 1;
     }
     (sum / f64::from(count.max(1)) * 10000.).round_ties_even() / 10000.
+}
+/// A DEX whose `count` classes all have the one type name given.
+#[cfg(test)]
+pub fn same_named_classes(name: &str, count: u32) -> Vec<u8> {
+    let mut b = vec![0; 0x70];
+    b[..4].copy_from_slice(b"dex\n");
+    let defs = 0x78 + 32 * count;
+    for (at, n, offset) in [(56, 1, 0x70), (64, 1, 0x74), (96, count, 0x78)] {
+        b[at..at + 4].copy_from_slice(&u32::to_le_bytes(n));
+        b[at + 4..at + 8].copy_from_slice(&u32::to_le_bytes(offset));
+    }
+    b.extend(defs.to_le_bytes());
+    b.extend([0; 4]);
+    for _ in 0..count {
+        let mut def = [0; 32];
+        def[8..12].fill(0xff);
+        b.extend(def);
+    }
+    b.push(1);
+    b.extend(name.as_bytes());
+    b.push(0);
+    b
 }

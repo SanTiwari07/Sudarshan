@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, Request
 from app.ai.gemini_client import analyze_with_llm
 from sudarshan_core.analyzers.apk_analyzer import analyze_apk
 from app.auth.auth import get_current_user, require_analyst
+from app.case_access import assert_job_visible
 from app.db.database import save_case
 from app.services.run_recorder import record_run
 from sudarshan_core.engines.classification_engine import classify_family
@@ -1620,7 +1621,8 @@ async def job_status(job_id: str, user: dict = Depends(require_analyst)):
     """Poll the status of an async analysis job."""
     job = await get_job(job_id)
     if not job:
-        raise HTTPException(status_code=404, detail=f"Job {job_id} not found.")
+        raise HTTPException(status_code=404, detail="Job not found.")
+    assert_job_visible(user, job)
 
     response: Dict[str, Any] = {
         "job_id": job_id,
@@ -1651,7 +1653,8 @@ async def cancel_analysis_job(job_id: str, user: dict = Depends(require_analyst)
     from app.workers.analysis_queue import cancel_job
     job = await get_job(job_id)
     if not job:
-        raise HTTPException(status_code=404, detail=f"Job {job_id} not found.")
+        raise HTTPException(status_code=404, detail="Job not found.")
+    assert_job_visible(user, job)
 
     await cancel_job(job_id)
     return {

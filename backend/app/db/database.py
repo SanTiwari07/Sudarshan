@@ -12,6 +12,7 @@ Tables:
 import json
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -517,11 +518,42 @@ async def assign_case(sha256: str, assignee_id: Optional[int]) -> bool:
         return cur.rowcount > 0
 
 
+_HASH_PREFIX = re.compile(r"[0-9a-f]{8,63}")
+
+
+async def find_case_ref(sha256: str) -> Optional[Dict[str, Any]]:
+    """
+    The full hash and owner of the case `sha256` names, without its report.
+
+    A shortened hash is accepted when it has at least 8 hex digits and names
+    exactly one case. It used to be put in a LIKE pattern as it came, so "%",
+    "_" or a single digit returned whichever case the database found first.
+    """
+    async with _connect() as db:
+        async with db.execute(
+            "SELECT sha256, analyst_id FROM cases WHERE sha256 = ?", (sha256,)
+        ) as cur:
+            rows = list(await cur.fetchall())
+        prefix = str(sha256 or "").lower()
+        if not rows and _HASH_PREFIX.fullmatch(prefix):
+            async with db.execute(
+                "SELECT sha256, analyst_id FROM cases WHERE sha256 LIKE ? LIMIT 2",
+                (f"{prefix}%",),
+            ) as cur:
+                rows = list(await cur.fetchall())
+    if len(rows) != 1:
+        return None
+    return {"sha256": rows[0][0], "analyst_id": rows[0][1]}
+
+
 async def get_case(sha256: str) -> Optional[Dict[str, Any]]:
-    """Retrieve a single case by SHA256 (exact or prefix)."""
+    """Retrieve a single case by SHA256 (exact, or an unambiguous prefix)."""
+    ref = await find_case_ref(sha256)
+    if ref is None:
+        return None
     async with _connect() as db:
         db.row_factory = aiosqlite.Row
-        async with db.execute("SELECT * FROM cases WHERE sha256 = ? OR sha256 LIKE ?", (sha256, f"{sha256}%")) as cur:
+        async with db.execute("SELECT * FROM cases WHERE sha256 = ?", (ref["sha256"],)) as cur:
             row = await cur.fetchone()
     if not row:
         return None

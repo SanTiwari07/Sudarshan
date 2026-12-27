@@ -183,9 +183,10 @@ async def get_suggestions(
     dynamic_result: Dict[str, Any] = {}
     target_packages: List[Any] = []
     try:
-        from app.db.database import get_case
+        from app.case_access import get_authorized_case
 
-        case = await get_case(session_id)
+        # Another analyst's case is treated as no stored case at all.
+        case = await get_authorized_case(session_id, user)
         if case:
             dynamic_result = case.get("dynamic_result") or case.get("dynamic_analysis") or {}
             flags = case.get("static_flags") or case

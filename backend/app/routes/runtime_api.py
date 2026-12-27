@@ -28,8 +28,8 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.auth.auth import get_current_user
-from app.case_access import list_scope_analyst_id
-from app.db.database import filter_visible_case_ids, get_case
+from app.case_access import assert_case_visible, list_scope_analyst_id
+from app.db.database import filter_visible_case_ids, find_case_ref
 from app.evidence_loader import load_evidence_records_async
 from sudarshan_core.engines.pipeline_state import _ACTIVE_TRACKERS, PipelineStage
 
@@ -59,12 +59,9 @@ async def _filter_events(user: dict, events: list) -> list:
 async def _check_case_access(user: dict, case_id: str) -> None:
     if not case_id:
         return
-    scope = list_scope_analyst_id(user)
-    if scope is None:
-        return
-    row = await get_case(case_id)
-    if row and row.get("analyst_id") != scope:
-        raise HTTPException(status_code=404, detail="Case not found.")
+    ref = await find_case_ref(case_id)
+    if ref is not None:
+        await assert_case_visible(user, ref)
 
 
 # ─── Shared state singletons (populated by analysis workers) ─────────────────

@@ -17,12 +17,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from app.auth.auth import require_analyst
-from app.case_access import assert_case_visible
-from app.db.database import get_case
 from sudarshan_core.engines.classification_engine import classify_family
 from sudarshan_core.models.schemas import StaticAnalysisFlags
 from sudarshan_core.services.threat_correlator import (
@@ -197,15 +195,8 @@ async def get_threat_intelligence(
     and returns exact status reasons for unconfigured or failing API sources.
     """
     # 1. Fetch full report (DB authoritative over thin cache entries)
-    from app.routes.report import load_report
-    report = await load_report(sha256)
-    if not report:
-        report = await get_case(sha256)
-    if not report:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No analysis record found for SHA256 {sha256}. Analyze the APK first."
-        )
+    from app.routes.report import authorized_report
+    sha256, report = await authorized_report(sha256, user)
 
     # Convert to dict if object
     if hasattr(report, "model_dump"):
@@ -216,8 +207,6 @@ async def get_threat_intelligence(
         rdict = dict(report)
     else:
         rdict = {}
-
-    await assert_case_visible(user, rdict)
 
     sha256_clean = rdict.get("sha256") or sha256
     package_name = rdict.get("package_name") or "unknown"

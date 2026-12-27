@@ -71,6 +71,20 @@ def test_sequence_ratio_matches_difflib():
         assert fuzzy.sequence_ratio(a, b) == SequenceMatcher(None, a, b).ratio()
 
 
+def test_sequence_ratio_keeps_lone_surrogates_apart():
+    pairs = [("\ud800", "\ud801"), ("\ud800", "\ufffd"), ("a\ud800", "b\ud800"),
+             ("a" * 100, "x" + "a" * 99 + "\ud800" * 34)]
+    for a, b in pairs:
+        assert fuzzy.sequence_ratio(a, b) == SequenceMatcher(None, a, b).ratio()
+
+
+def test_long_tag_names_cannot_stall_the_layout_comparison():
+    alphabet = "".join(map(chr, range(0x4E00, 0x4E00 + 9000)))
+    started = time.perf_counter()
+    fuzzy.sequence_ratio(alphabet * 30, alphabet * 30)
+    assert time.perf_counter() - started < 5
+
+
 def test_js_scanner_matches_python(monkeypatch):
     parts = ["`", '"', "'", "\\", "\n", "Login", "Sign In", "jsx(", "jsxs)(", "createElement (", "div", "h1",
              " ", "\x1c", "\u2003", "é", "₹", "’", "(", ")", "flex", "12px", "A_B", "https:", "x" * 30, "Pay 5%"]
@@ -90,6 +104,10 @@ def test_a_crafted_bundle_cannot_stall_the_scan(monkeypatch, rust):
     assert js_bundle.extract_ui_strings("a=`Login`;`" + "\\`" * 200_000) == ["Login"]
     assert js_bundle.extract_jsx_tags("jsx" + " " * 200_000 + ";jsx(`div`") == ["div"]
     assert time.perf_counter() - started < 5
+
+
+def test_palette_can_be_any_iterable():
+    assert color_match.best_match("#1b4aa0", {"#1b4aa0"}) == ("#1b4aa0", 1.0)
 
 
 def test_python_path_can_be_forced(monkeypatch):

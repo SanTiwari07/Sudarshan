@@ -56,11 +56,18 @@ MATCH_THRESHOLD = 82.0
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
+_MAX_SEQUENCE_CHARS = 4000
 _rust_ratio = native.function("sequence_ratio")
 
 
 def sequence_ratio(a: str, b: str) -> float:
-    """``SequenceMatcher(None, a, b).ratio()``, from Rust when it is built."""
+    """
+    ``SequenceMatcher(None, a, b).ratio()``, from Rust when it is built.
+
+    Only the start of each is compared: the cost grows with the product of the
+    lengths, and the sample chooses its own tag names.
+    """
+    a, b = a[:_MAX_SEQUENCE_CHARS], b[:_MAX_SEQUENCE_CHARS]
     if _rust_ratio:
         return _rust_ratio(a, b)
     return SequenceMatcher(None, a, b).ratio()

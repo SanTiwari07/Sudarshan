@@ -58,7 +58,7 @@ _CODEY = re.compile(
 _HAS_LETTERS = re.compile(r"[A-Za-z]{2,}")
 _MOSTLY_WORDS = re.compile(r"^[A-Za-z0-9 &?!.,'’()/₹%+-]{2,60}$")
 
-_MAX_BUNDLE_BYTES = 4_000_000
+MAX_BUNDLE_CHARS = 4_000_000
 _MAX_STRINGS = 160
 _MAX_TAGS = 400
 
@@ -172,7 +172,7 @@ def profile_from_js_bundle(bundle: str, source: str = "js_bundle") -> UIProfile:
     """UIProfile from a bundled JS file."""
     if not bundle:
         return UIProfile(source=source)
-    text = bundle[:_MAX_BUNDLE_BYTES]
+    text = bundle[:MAX_BUNDLE_CHARS]
     tags = extract_jsx_tags(text)
     return UIProfile(
         source=source,

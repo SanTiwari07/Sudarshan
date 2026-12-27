@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 
 struct Matcher<'a> {
-    a: &'a [char],
-    b: &'a [char],
-    positions: HashMap<char, Vec<usize>>,
+    a: &'a [u32],
+    b: &'a [u32],
+    positions: HashMap<u32, Vec<usize>>,
     /// Length of the common run ending at `b[j - 1]`, for the previous and the
     /// current character of `a`. Offset by one so that `j == 0` needs no check.
     previous: Vec<usize>,
@@ -22,7 +22,7 @@ impl Matcher<'_> {
             let start = list.partition_point(|&j| j < blo);
             start..start + list[start..].partition_point(|&j| j < bhi)
         };
-        let mut last: Option<char> = None;
+        let mut last: Option<u32> = None;
         for (x, c) in self.a[alo..ahi].iter().enumerate() {
             if let Some(list) = self.positions.get(c) {
                 for &y in &list[within(list)] {
@@ -57,14 +57,13 @@ impl Matcher<'_> {
     }
 }
 
-pub fn ratio(a: &str, b: &str) -> f64 {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
+/// Takes code points, because Python text can hold ones `char` cannot.
+pub fn ratio(a: &[u32], b: &[u32]) -> f64 {
     let total = a.len() + b.len();
     if total == 0 {
         return 1.0;
     }
-    let mut positions: HashMap<char, Vec<usize>> = HashMap::new();
+    let mut positions: HashMap<u32, Vec<usize>> = HashMap::new();
     for (i, &c) in b.iter().enumerate() {
         positions.entry(c).or_default().push(i);
     }
@@ -73,8 +72,8 @@ pub fn ratio(a: &str, b: &str) -> f64 {
         positions.retain(|_, list| list.len() <= popular);
     }
     let mut matcher = Matcher {
-        a: &a,
-        b: &b,
+        a,
+        b,
         positions,
         previous: vec![0; b.len() + 1],
         current: vec![0; b.len() + 1],
@@ -99,7 +98,10 @@ pub fn ratio(a: &str, b: &str) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    fn ratio(a: &str, b: &str) -> f64 {
+        let points = |s: &str| s.chars().map(u32::from).collect::<Vec<_>>();
+        super::ratio(&points(a), &points(b))
+    }
 
     #[test]
     fn known_ratios() {

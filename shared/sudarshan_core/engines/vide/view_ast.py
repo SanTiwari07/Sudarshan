@@ -257,7 +257,7 @@ def tree_similarity(a: Optional[ViewNode], b: Optional[ViewNode]) -> float:
     if not a.children and not b.children:
         return 1.0 if a.role == b.role else 0.0
 
-    skeleton_score = sequence_ratio(skeleton(a)[:4000], skeleton(b)[:4000])
+    skeleton_score = sequence_ratio(skeleton(a), skeleton(b))
 
     counts_a, counts_b = a.role_counts(), b.role_counts()
     roles = set(counts_a) | set(counts_b)

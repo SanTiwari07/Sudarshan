@@ -37,7 +37,11 @@ from sudarshan_core.engines.vide.corpus_compare import (
 )
 from sudarshan_core.engines.vide.forensics import confidence_tier, tier_label
 from sudarshan_core.engines.vide.html_profile import profile_from_html
-from sudarshan_core.engines.vide.js_bundle import build_bundle_ast, profile_from_js_bundle
+from sudarshan_core.engines.vide.js_bundle import (
+    MAX_BUNDLE_CHARS,
+    build_bundle_ast,
+    profile_from_js_bundle,
+)
 from sudarshan_core.engines.vide.layout_extractor import extract_from_decode_dir
 from sudarshan_core.engines.vide.view_ast import ViewNode
 from sudarshan_core.engines.vide.signer_registry import (
@@ -97,7 +101,8 @@ def extract_js_bundles(decode_dir: Path) -> List[str]:
         if name in ("cordova.js", "cordova_plugins.js", "native-bridge.js"):
             continue
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            with path.open(encoding="utf-8", errors="replace") as file:
+                text = file.read(MAX_BUNDLE_CHARS)
         except OSError:
             continue
         if len(text) < 200:

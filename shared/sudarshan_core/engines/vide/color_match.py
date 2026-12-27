@@ -265,9 +265,10 @@ def describe_color_match(match: Dict[str, object]) -> str:
 
 
 def nearest_colors(
-    colors: Sequence[str], palette: Sequence[str]
+    colors: Sequence[str], palette: Iterable[str]
 ) -> List[Tuple[Optional[str], float]]:
     """Closest palette entry to each colour, with its raw ΔE₂₀₀₀."""
+    palette = list(palette)
     if _rust_nearest:
         found = _rust_nearest([c or "" for c in colors], [c or "" for c in palette])
         return [(palette[hit[0]], hit[1]) if hit else (None, float("inf")) for hit in found]
@@ -284,7 +285,7 @@ def nearest_colors(
     return out
 
 
-def best_match(color: str, palette: Sequence[str]) -> Tuple[Optional[str], float]:
+def best_match(color: str, palette: Iterable[str]) -> Tuple[Optional[str], float]:
     """Closest palette entry to ``color`` and its match score."""
     [(best, distance)] = nearest_colors([color], palette)
     return best, match_score(distance)

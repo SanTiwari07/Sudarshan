@@ -303,16 +303,22 @@ def extract_from_decode_dir(decode_dir: Path) -> UIProfile:
     res = decode_dir / "res"
     values = res / "values"
     string_table = _parse_strings_xml(values / "strings.xml")
-    for extra in res.glob("values-*/strings.xml"):
-        string_table.update(_parse_strings_xml(extra))
+    # Baselines are in English. A translation may add a missing label, but must
+    # not replace the original, or any extra language would hide the UI text.
+    english: Set[str] = set()
+    for extra in sorted(res.glob("values-*/strings.xml")):
+        translated = _parse_strings_xml(extra)
+        if extra.parent.name.startswith("values-en"):
+            english.update(translated.values())
+        string_table = {**translated, **string_table}
 
     colors: List[str] = []
     colors.extend(_parse_colors_xml(values / "colors.xml"))
-    for extra in res.glob("values-*/colors.xml"):
+    for extra in sorted(res.glob("values-*/colors.xml")):
         colors.extend(_parse_colors_xml(extra))
 
     seq: List[str] = []
-    strings: Set[str] = set(string_table.values())
+    strings: Set[str] = set(string_table.values()) | english
     layout_dir = res / "layout"
     if layout_dir.is_dir():
         for layout_file in sorted(layout_dir.glob("*.xml"))[:40]:
@@ -323,7 +329,7 @@ def extract_from_decode_dir(decode_dir: Path) -> UIProfile:
                 continue
 
     # Banking-relevant strings from all res XML
-    for xml_path in res.rglob("*.xml"):
+    for xml_path in sorted(res.rglob("*.xml")):
         try:
             text = xml_path.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -332,7 +338,9 @@ def extract_from_decode_dir(decode_dir: Path) -> UIProfile:
             if m in string_table:
                 strings.add(string_table[m])
         for m in _COLOR_HEX.findall(text):
-            colors.append(m.lower())
+            rgb = android_color_to_rgb_hex(m)
+            if rgb:
+                colors.append(rgb)
 
     asset_hashes: List[str] = []
     for drawable in (res / "drawable", res / "drawable-hdpi", res / "mipmap-hdpi"):

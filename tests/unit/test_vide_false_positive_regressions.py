@@ -27,6 +27,7 @@ from sudarshan_core.engines.vide.fuzzy import fuzzy_containment, shares_any
 from sudarshan_core.engines.vide.layout_extractor import (
     _parse_colors_xml,
     android_color_to_rgb_hex,
+    extract_from_decode_dir,
 )
 from sudarshan_core.engines.vide.ui_profile import UIProfile
 from sudarshan_core.engines.vide.baseline_store import InstitutionBaseline, SOURCE_CORPUS
@@ -183,3 +184,50 @@ def test_the_same_weak_match_fires_once_it_names_the_bank():
 def test_bank_name_must_be_a_whole_word():
     assert names_institution(_make_sbi_baseline(), ["Pay with SBI today"])
     assert not names_institution(_make_sbi_baseline(), ["sbicycle", "tinysbin"])
+
+
+def test_the_apache_licence_does_not_name_union_bank():
+    union = InstitutionBaseline(
+        institution_id="BASE-10-UNION", display_name="Vyom", bank="Union Bank of India",
+        package_names=[], allowed_signers_sha256=[], profile=UIProfile(source="test"),
+    )
+    assert not names_institution(union, ["the union of the acting entity and all others"])
+    assert names_institution(union, ["Welcome to Union Bank"])
+    assert names_institution(union, ["UNION"])
+
+
+# ── Resource extraction ──────────────────────────────────────────────────────
+
+
+def _resources(tmp_path, **files):
+    for folder, body in files.items():
+        folder = tmp_path / "res" / folder.replace("_", "-")
+        folder.mkdir(parents=True)
+        (folder / "strings.xml").write_text(f"<resources>{body}</resources>", encoding="utf-8")
+    return extract_from_decode_dir(tmp_path)
+
+
+def test_a_translation_does_not_replace_the_english_labels(tmp_path):
+    """Every app used to be compared in the language that sorts last: Zulu."""
+    profile = _resources(
+        tmp_path,
+        values='<string name="a">Enter MPIN</string>',
+        values_zu='<string name="a">Faka i-MPIN</string><string name="b">Phuma</string>',
+    )
+    assert profile.strings == ["Enter MPIN", "Phuma"]
+
+
+def test_english_labels_count_when_the_default_language_is_another(tmp_path):
+    profile = _resources(
+        tmp_path,
+        values='<string name="a">Faka i-MPIN</string>',
+        values_en_rIN='<string name="a">Enter MPIN</string>',
+    )
+    assert "Enter MPIN" in profile.strings
+
+
+def test_colours_in_any_resource_file_are_read_as_argb(tmp_path):
+    drawable = tmp_path / "res" / "drawable"
+    drawable.mkdir(parents=True)
+    (drawable / "a.xml").write_text('<shape a="#ff1b4aa0" b="#00ffffff"/>', encoding="utf-8")
+    assert extract_from_decode_dir(tmp_path).colors == ["#1b4aa0"]

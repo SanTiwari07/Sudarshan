@@ -24,7 +24,7 @@ from typing import Dict, List, Optional, Sequence
 
 from sudarshan_core.engines.vide.baseline_store import InstitutionBaseline, shortlist_baselines
 from sudarshan_core.engines.vide.color_match import describe_color_match, palette_similarity
-from sudarshan_core.engines.vide.discriminative import _phrase_key, _raw_identity_keys
+from sudarshan_core.engines.vide.discriminative import _phrase_key, _raw_identity_keys, names_bank
 from sudarshan_core.engines.vide.forensics import build_forensic_breakdown
 from sudarshan_core.engines.vide.fuzzy import fuzzy_containment, label_weights, sequence_ratio
 from sudarshan_core.engines.vide.ui_profile import UIProfile, VIDECompareResult
@@ -136,10 +136,9 @@ def claims_official_identity(
 
 def names_institution(baseline: InstitutionBaseline, strings: Sequence[str]) -> bool:
     """Does any suspect string carry the bank's own name as whole words?"""
-    keys = {f" {key} " for key in _raw_identity_keys(baseline)}
-    return any(
-        key in f" {_phrase_key(text)} " for text in strings if text for key in keys
-    )
+    keys = set(_raw_identity_keys(baseline))
+    texts = [_phrase_key(text) for text in strings if text]
+    return any(names_bank(key, text) for text in texts for key in keys)
 
 
 def compare_profiles(

@@ -336,9 +336,8 @@ class CorpusDiscriminators:
             haystack = _phrase_key(value)
             if not haystack:
                 continue
-            padded = f" {haystack} "
             for institution, phrase in candidates:
-                if f" {phrase.key} " not in padded:
+                if not names_bank(phrase.key, haystack):
                     continue
                 counts.setdefault(institution, {})
                 counts[institution][phrase.key] = (
@@ -486,6 +485,19 @@ def _identity_sources(baseline: "object") -> List[str]:
             if len(segment) >= _MIN_SHORTCODE_CHARS and segment not in ("com", "android"):
                 sources.append(segment)
     return sources
+
+
+#: Bank names that are also ordinary words. The Apache licence, which countless
+#: apps bundle, says "the union of the acting entity", and that alone once made
+#: a video player a Union Bank clone.
+_ORDINARY_WORDS = frozenset({"axis", "bob", "indie", "lotus", "union"})
+
+
+def names_bank(key: str, text: str) -> bool:
+    """Does ``text`` carry the bank name ``key``? Both are phrase keys."""
+    if key in _ORDINARY_WORDS and text != key:
+        key += " bank"
+    return f" {key} " in f" {text} "
 
 
 def _is_identifying(key: str) -> bool:

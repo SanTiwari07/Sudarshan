@@ -46,8 +46,8 @@ Naming an institution in a CERT-In report needs all four of:
 * the shape gate cleared - it is a banking UI;
 * confidence over :data:`DETECTION_THRESHOLD`;
 * a real margin over the runner-up on the *attribution* score; and
-* at least one **exclusive** piece of evidence - a feature no other baseline
-  carries. This is the corroboration requirement, and it is what the previous
+* the bank's name, or at least two **exclusive** pieces of evidence - features
+  no other baseline carries. This is the corroboration requirement, and it is what the previous
   margin-only design lacked: ten banks scoring alike leaves a margin decided by
   a rounding error, and a lead computed over indistinguishable candidates is
   not evidence of anything.
@@ -108,6 +108,7 @@ W_PALETTE = 0.20
 # Kept in step with :data:`compare.DETECTION_THRESHOLD` - the two comparers
 # answer the same question and must not disagree about when it is answered yes.
 DETECTION_THRESHOLD = 0.20
+MIN_EXCLUSIVE_HITS = 2  # unless the app names the bank
 STANDALONE_THRESHOLD = 0.45  # see compare.STANDALONE_THRESHOLD
 # Minimum evidence that this is a banking UI at all, independent of which bank.
 #
@@ -580,7 +581,12 @@ def compare_against_corpus(
     # Two independent conditions. The margin asks whether this bank leads; the
     # corroboration requirement asks whether the lead rests on anything only
     # this bank has. A ten-way tie on shared features can satisfy neither.
-    has_exclusive = bool(best.attribution.exclusive_hits)
+    # A lone hit is chance: "Username" is in one baseline of ten and in half of
+    # all login screens. Clones of the ten banks have at least three.
+    has_exclusive = (
+        bool(best.attribution.identity_matches)
+        or len(best.attribution.exclusive_hits) >= MIN_EXCLUSIVE_HITS
+    )
     if best_attr <= 0.0 or not has_exclusive:
         ambiguous, reason = True, "no_exclusive_evidence"
     elif margin < ATTRIBUTION_MARGIN:

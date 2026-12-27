@@ -1494,7 +1494,21 @@ def _build_threat_intel(r: Dict, idx: _FindingIndex) -> str:
                           "External corroboration")
     )
 
-    if not available:
+    no_answer = _get(tc, "sources_unavailable") or []
+    if not available and no_answer:
+        html += (
+            f'<div class="dynamic-status-banner">'
+            f'<div class="dynamic-status-title">External Correlation Status</div>'
+            f'<div class="dynamic-status-code">[INTEL-STATUS: SOURCES DID NOT ANSWER]</div>'
+            f'<div class="dynamic-status-detail">'
+            f'{_esc(", ".join(no_answer))} was asked about this sample and gave no '
+            f'usable answer.<br><br>'
+            f'The correlation axis is therefore excluded from the weighting rather '
+            f'than scored as clean. Run the lookup again before treating this '
+            f'sample as unknown to these services.'
+            f'</div></div>'
+        )
+    elif not available:
         sources_str = ", ".join(sources) if sources else "VirusTotal, AlienVault OTX, AbuseIPDB"
         html += (
             f'<div class="dynamic-status-banner">'

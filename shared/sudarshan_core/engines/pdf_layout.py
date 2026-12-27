@@ -1018,6 +1018,10 @@ class ReportPDF:
     def _databases(self) -> List[Flowable]:
         d = self.data
         out = self._title("Threat databases")
+        if d.threat_intel_status.value == "NO_ANSWER":
+            return out + [self._p("The outside databases were asked about this file and did not answer, so this part "
+                                  "was left out of the score. Try the lookup again. That says nothing about the file "
+                                  "either way.")]
         if d.threat_intel_status.value != "AVAILABLE":
             return out + [self._p("No outside database was checked for this case, so this part was left out of the "
                                   "score. That says nothing about the file either way.")]

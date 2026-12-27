@@ -143,7 +143,7 @@ REPORT: Dict[str, Any] = {
             "sha256_detections", "sha256_total", "vt_detection_ratio", "vt_malicious_count",
             "vt_total_engines", "otx_pulse_count", "abuseipdb_score", "threat_score",
         ),
-        **_lists("vt_malicious_vendors", "sources_queried"),
+        **_lists("vt_malicious_vendors", "sources_queried", "sources_unavailable"),
         "ioc_reputation": [_texts("indicator", "type", "reputation", "source")],
     },
     "vide": _VIDE,

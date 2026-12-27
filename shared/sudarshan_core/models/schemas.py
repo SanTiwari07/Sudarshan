@@ -110,6 +110,13 @@ class FRSBreakdown(BaseModel):
     concealed_payload: bool = False
     verdict_floored_for_visibility: bool = False
     verdict_floored_for_evasion: bool = False
+    verdict_floored_for_static_evidence: bool = False
+    verdict_floored_for_incomplete_exercise: bool = False
+
+    # Set when an incomplete sandbox run was not allowed to lower the score.
+    static_floor_applied: bool = False
+    static_floor_score: Optional[float] = None
+    static_floor_reason: Optional[str] = None
 
     # Distinguishes "the sandbox ran and saw nothing" from "the sandbox ran and
     # observed real behaviour" - only the latter is scored.
@@ -181,6 +188,8 @@ class ThreatCorrelationResult(BaseModel):
     campaign: Optional[str] = None
     threat_score: float = 0.0
     sources_queried: List[str] = Field(default_factory=list)
+    # Configured sources that were asked and did not answer.
+    sources_unavailable: List[str] = Field(default_factory=list)
     correlation_confidence: float = 0.0
     suspicious_domains: List[str] = Field(default_factory=list)
     malicious_ips: List[str] = Field(default_factory=list)
@@ -317,6 +326,12 @@ class AnalysisResponse(BaseModel):
     ai_confidence_multiplier: float
     final_risk_score: float
     risk_band: str
+    # The band, or INCOMPLETE_EXERCISE when the sandbox reached none of the
+    # conditions the app waits for. FastAPI drops undeclared keys, so without
+    # these the page after an upload showed less than the same case reopened.
+    verdict: Optional[str] = None
+    execution_assertions: Optional[Dict[str, Any]] = None
+    incomplete_exercise: bool = False
     confidence: float = 70.0
     recommended_action: str = ""
 
@@ -337,6 +352,9 @@ class AnalysisResponse(BaseModel):
     # Obfuscation signals
     obfuscation_score: float = 0.0
     has_reflection: bool = False
+    has_concealed_payload: bool = False
+    concealment_evidence: List[str] = Field(default_factory=list)
+    indian_bank_packages_found: List[str] = Field(default_factory=list)
 
     # Threat Intelligence
     threat_correlation: Optional[ThreatCorrelationResult] = None

@@ -245,7 +245,13 @@ async def get_threat_intelligence(
         has_sms_read_write=rdict.get("has_sms_read_write", False),
         has_system_alert_window=rdict.get("has_system_alert_window", False),
         targets_indian_banks=rdict.get("targets_indian_banks", False),
-        dangerous_apis_found=[],
+        # The rules read these too. Left empty, a Drinik case was shown here as
+        # Xenomorph while its own report said Drinik.
+        dangerous_apis_found=rdict.get("dangerous_apis_found_raw")
+        or rdict.get("dangerous_apis_found") or [],
+        hardcoded_urls_ips=rdict.get("hardcoded_urls_ips") or [],
+        indian_bank_packages_found=rdict.get("indian_bank_packages_found") or [],
+        has_reflection=bool(rdict.get("has_reflection")),
     )
     family_name, family_rule = classify_family(flags)
     if family_name == "Unknown" and rdict.get("family_classification"):

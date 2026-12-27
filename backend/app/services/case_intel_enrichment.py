@@ -37,6 +37,12 @@ def should_recorrelate_threat_intel(tc: Optional[Dict[str, Any]]) -> bool:
         or (otx_key and "AlienVault OTX" not in queried_sources)
         or (abuse_key and "AbuseIPDB" not in queried_sources and not tc.get("abuseipdb_checked_empty"))
         or (not tc.get("available") and not queried_sources)
+        or any(
+            key and name in (tc.get("sources_unavailable") or [])
+            for key, name in (
+                (vt_key, "VirusTotal"), (otx_key, "AlienVault OTX"), (abuse_key, "AbuseIPDB"),
+            )
+        )
     )
 
 

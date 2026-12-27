@@ -551,7 +551,9 @@ def build_report_data(case_data: Dict[str, Any], apk_dir: Optional[Path] = None)
             "None",
         )
     else:
-        ti_status_val = "NOT_CONFIGURED"
+        ti_status_val = (
+            "NO_ANSWER" if get_val(threat_intel_data, "sources_unavailable") else "NOT_CONFIGURED"
+        )
         ti_status_enum = Status.NOT_AVAILABLE
         vt_malicious = 0
         vt_total = 0

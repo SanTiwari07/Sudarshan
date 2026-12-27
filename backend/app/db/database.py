@@ -336,18 +336,37 @@ async def init_db() -> Dict[str, Any]:
 
 # ─── Cases ───────────────────────────────────────────────────────────────────
 
+def _as_json(value: Any) -> Any:
+    """
+    What json.dumps cannot write by itself.
+
+    Models are written as the fields they hold. `str` was used for them, so the
+    findings of a stored case came back as one line of text each and the case
+    page and the reports could not show them.
+    """
+    if hasattr(value, "model_dump"):
+        return value.model_dump()
+    if isinstance(value, (set, frozenset)):
+        return sorted(value, key=str)
+    return str(value)
+
+
 async def save_case(sha256: str, result: Dict[str, Any], analyst_id: Optional[int] = None) -> None:
     """Persist an analysis result to the cases table."""
-    now = datetime.now(timezone.utc).isoformat()
-    frs_json = json.dumps(result.get("frs_breakdown", {}))
-    scenario_json = json.dumps(result.get("threat_scenario_table", []))
-    intel_json = json.dumps(result.get("intelligence_report") or {})
+    # The result says when it was made. A case that is only being updated keeps
+    # its date and its place in the list.
+    created_at = result.get("created_at")
+    if not isinstance(created_at, str) or not created_at:
+        created_at = datetime.now(timezone.utc).isoformat()
+    frs_json = json.dumps(result.get("frs_breakdown", {}), default=_as_json)
+    scenario_json = json.dumps(result.get("threat_scenario_table", []), default=_as_json)
+    intel_json = json.dumps(result.get("intelligence_report") or {}, default=_as_json)
 
     # Full record. Serialised defensively: a value that will not serialise must
     # not take the whole save down - a case row with a summary is far better
     # than no case row at all.
     try:
-        raw_json = json.dumps(result, default=str)
+        raw_json = json.dumps(result, default=_as_json)
     except Exception as exc:
         logger.warning(
             f"[DB] Could not serialise full result for {sha256[:12]}… "
@@ -356,44 +375,37 @@ async def save_case(sha256: str, result: Dict[str, Any], analyst_id: Optional[in
         raw_json = None
 
     async with _connect() as db:
-        if is_postgres():
-            sql = """
-                INSERT INTO cases
-                  (sha256, package_name, app_name, version_name, apk_size, analysis_mode,
-                   family_classification, final_risk_score, risk_band, confidence,
-                   dynamic_available, obfuscation_score, has_reflection, frs_breakdown,
-                   threat_scenario_table, intelligence_report, analyst_id, created_at,
-                   raw_result)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT (sha256) DO UPDATE SET
-                   package_name = EXCLUDED.package_name,
-                   app_name = EXCLUDED.app_name,
-                   version_name = EXCLUDED.version_name,
-                   apk_size = EXCLUDED.apk_size,
-                   analysis_mode = EXCLUDED.analysis_mode,
-                   family_classification = EXCLUDED.family_classification,
-                   final_risk_score = EXCLUDED.final_risk_score,
-                   risk_band = EXCLUDED.risk_band,
-                   confidence = EXCLUDED.confidence,
-                   dynamic_available = EXCLUDED.dynamic_available,
-                   obfuscation_score = EXCLUDED.obfuscation_score,
-                   has_reflection = EXCLUDED.has_reflection,
-                   frs_breakdown = EXCLUDED.frs_breakdown,
-                   threat_scenario_table = EXCLUDED.threat_scenario_table,
-                   intelligence_report = EXCLUDED.intelligence_report,
-                   analyst_id = EXCLUDED.analyst_id,
-                   raw_result = EXCLUDED.raw_result
-            """
-        else:
-            sql = """
-                INSERT OR REPLACE INTO cases
-                  (sha256, package_name, app_name, version_name, apk_size, analysis_mode,
-                   family_classification, final_risk_score, risk_band, confidence,
-                   dynamic_available, obfuscation_score, has_reflection, frs_breakdown,
-                   threat_scenario_table, intelligence_report, analyst_id, created_at,
-                   raw_result)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """
+        # Never INSERT OR REPLACE: that deletes the row first, and with it the
+        # status, the verdict and its reason, and the analyst it is assigned to.
+        # Opening a case was enough, because opening one can save it.
+        sql = """
+            INSERT INTO cases
+              (sha256, package_name, app_name, version_name, apk_size, analysis_mode,
+               family_classification, final_risk_score, risk_band, confidence,
+               dynamic_available, obfuscation_score, has_reflection, frs_breakdown,
+               threat_scenario_table, intelligence_report, analyst_id, created_at,
+               raw_result)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT (sha256) DO UPDATE SET
+               package_name = EXCLUDED.package_name,
+               app_name = EXCLUDED.app_name,
+               version_name = EXCLUDED.version_name,
+               apk_size = EXCLUDED.apk_size,
+               analysis_mode = EXCLUDED.analysis_mode,
+               family_classification = EXCLUDED.family_classification,
+               final_risk_score = EXCLUDED.final_risk_score,
+               risk_band = EXCLUDED.risk_band,
+               confidence = EXCLUDED.confidence,
+               dynamic_available = EXCLUDED.dynamic_available,
+               obfuscation_score = EXCLUDED.obfuscation_score,
+               has_reflection = EXCLUDED.has_reflection,
+               frs_breakdown = EXCLUDED.frs_breakdown,
+               threat_scenario_table = EXCLUDED.threat_scenario_table,
+               intelligence_report = EXCLUDED.intelligence_report,
+               analyst_id = COALESCE(EXCLUDED.analyst_id, cases.analyst_id),
+               created_at = EXCLUDED.created_at,
+               raw_result = EXCLUDED.raw_result
+        """
         await db.execute(sql,
             (
                 sha256,
@@ -413,7 +425,7 @@ async def save_case(sha256: str, result: Dict[str, Any], analyst_id: Optional[in
                 scenario_json,
                 intel_json,
                 analyst_id,
-                now,
+                created_at,
                 raw_json,
             ),
         )
@@ -708,7 +720,7 @@ def _row_to_case(row: Dict) -> Dict[str, Any]:
     raw: Dict[str, Any] = {}
     if row.get("raw_result"):
         try:
-            parsed = json.loads(row["raw_result"])
+            parsed = json.loads(row["raw_result"], parse_constant=lambda _: None)
             if isinstance(parsed, dict):
                 raw = parsed
         except Exception as exc:
@@ -721,7 +733,7 @@ def _row_to_case(row: Dict) -> Dict[str, Any]:
     for field in ("frs_breakdown", "threat_scenario_table", "intelligence_report"):
         if row.get(field):
             try:
-                row[field] = json.loads(row[field])
+                row[field] = json.loads(row[field], parse_constant=lambda _: None)
             except Exception:
                 row[field] = {}
 

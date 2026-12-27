@@ -55,6 +55,11 @@ def cache_report(sha256: str, report: Any) -> None:
         _report_cache.popitem(last=False)
 
 
+def forget_report(sha256: str) -> None:
+    """Drop a cached report whose case has changed; the next export reads the case."""
+    _report_cache.pop(sha256, None)
+
+
 def get_cached_report(sha256: str) -> Optional[Any]:
     return _report_cache.get(sha256)
 

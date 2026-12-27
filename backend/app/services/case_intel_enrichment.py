@@ -90,6 +90,9 @@ async def enrich_case_threat_intel(case: Dict[str, Any]) -> Dict[str, Any]:
 
     if new_tc == tc:
         return case
+    if tc.get("available") and not new_tc.get("available"):
+        # The sources could not be reached this time. What they said is kept.
+        return case
 
     updated = deepcopy(case)
     updated["threat_correlation"] = new_tc

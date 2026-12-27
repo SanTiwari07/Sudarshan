@@ -82,11 +82,13 @@ async def enqueue(
     )
     if queued:
         logger.info(f"[Queue] Queued {fingerprint} for job {job_id}")
-        _wake_event.set()
     else:
         logger.info(f"[Queue] Job {job_id} joins {fingerprint}")
         if added:
             _pending_objects.pop(fingerprint, None)
+    # Also after joining: this write held the run's row for a moment, and a
+    # Postgres worker that looks for work then skips it and goes back to sleep.
+    _wake_event.set()
 
 async def _stored_result(fingerprint: str) -> Optional[Dict[str, Any]]:
     canonical = await get_canonical_analysis(fingerprint)

@@ -28,13 +28,10 @@ SHA = "d" * 64
 
 
 @pytest_asyncio.fixture(loop_scope="session")
-async def service(tmp_path, monkeypatch):
-    monkeypatch.setenv("SUDARSHAN_DB_PATH", str(tmp_path / "queue.db"))
-    monkeypatch.delenv("DATABASE_URL", raising=False)
+async def service(fresh_database, monkeypatch):
     monkeypatch.setattr(queue, "_wake_event", asyncio.Event())
     monkeypatch.setattr(queue, "_last_settled", 0.0)
     queue._pending_objects.clear()
-    await db.init_db()
     runs = []
 
     async def pipeline(**kwargs):

@@ -266,12 +266,12 @@ async def _run_0007_migration(db):
     # add_columns logic handles checking if column exists
     from app.db.pool import is_postgres
     if is_postgres():
-        # Postgres add column
-        try:
-            await db.execute("ALTER TABLE analysis_jobs ADD COLUMN canonical_fingerprint TEXT")
-        except Exception as e:
-            if "already exists" not in str(e):
-                raise
+        # Not "try it and ignore the error": in Postgres the error aborts the
+        # transaction, so every statement after it failed as well. The table is
+        # created with this column, so no new installation could start.
+        await db.execute(
+            "ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS canonical_fingerprint TEXT"
+        )
     else:
         # SQLite
         cur = await db.execute("PRAGMA table_info(analysis_jobs)")

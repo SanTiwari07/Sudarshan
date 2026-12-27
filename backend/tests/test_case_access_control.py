@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+import pytest_asyncio
 
 os.environ.setdefault("JWT_SECRET_KEY", "test_secret_key_for_pytest_minimum_length_32")
 os.environ.setdefault("SUDARSHAN_RATE_LIMIT_DISABLED", "true")
@@ -35,12 +36,9 @@ LEAD = {"role": "soc_lead", "username": "lead"}
 SHA = "ab12cd34" + "0f" * 28
 
 
-@pytest.fixture
-async def as_user(tmp_path, monkeypatch):
-    monkeypatch.setenv("SUDARSHAN_DB_PATH", str(tmp_path / "access.db"))
-    monkeypatch.delenv("DATABASE_URL", raising=False)
+@pytest_asyncio.fixture(loop_scope="session")
+async def as_user(fresh_database):
     report_routes._report_cache.clear()
-    await db.init_db()
     for user in (OWNER, OTHER, LEAD):
         user["id"] = await db.create_user(user["username"], "not-a-hash", role=user["role"])
     await db.save_case(

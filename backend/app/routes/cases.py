@@ -25,6 +25,7 @@ from app.db.database import (
 )
 from app.db.intel import iocs_for_case, shared_indicators
 from app.evidence_loader import load_evidence_records, load_evidence_records_async
+from app.routes.report import forget_report
 from app.services import audit_service
 from app.services.audit_service import Action
 from app.services.case_intel_enrichment import enrich_case_threat_intel
@@ -105,6 +106,7 @@ async def change_case_status(
 
     previous = existing.get("status") or "OPEN"
     await set_case_status(sha256, req.status)
+    forget_report(sha256)
     await audit_service.record(
         Action.CASE_STATUS_CHANGED,
         actor=user,
@@ -146,6 +148,7 @@ async def change_case_verdict(
 
     previous = existing.get("analyst_verdict")
     await set_case_verdict(sha256, req.verdict, req.reason, user["id"])
+    forget_report(sha256)
     await audit_service.record(
         Action.CASE_VERDICT_CHANGED,
         actor=user,
@@ -195,6 +198,7 @@ async def assign_case_endpoint(
         assignee_name = assignee["username"]
 
     await assign_case(sha256, req.assigned_to)
+    forget_report(sha256)
     await audit_service.record(
         Action.CASE_ASSIGNED,
         actor=user,
@@ -497,6 +501,7 @@ async def get_case_detail(
     row = await enrich_case_threat_intel(row)
     if (row.get("threat_correlation") or {}) != prior_tc or row.get("frs_breakdown") != prior_frs:
         await save_case(sha256, row, analyst_id=row.get("analyst_id"))
+        forget_report(sha256)
 
     # Return the merged persistence record (raw_result + summary columns) so
     # fields like `vide` and dynamic artifacts are not dropped by response_model.

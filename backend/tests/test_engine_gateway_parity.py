@@ -133,10 +133,25 @@ BROKEN_MOBSF = {
     "code_analysis": {"findings": [{"severity": "high"}, {"severity": "high", "title": "t", "description": "d"}]},
     "binary_analysis": [{"name": "lib.so", "symbols": None}],
 }
+WRONG_TYPES = {
+    "package_name": ["x"], "app_name": {"error": "failed"}, "version_name": 123, "size": ["10 MB"],
+    "permissions": {"android.permission.INTERNET": "normal"},
+    "activities": [{"name": {"nested": 1}, "exported": True}],
+    "services": [{"name": 5, "exported": "true"}], "receivers": [{"name": "a.B", "exported": True}],
+    "browsable_activities": {"browsable": 123, "activities": "com.a.B"},
+    "urls": [{"url": 12345}, {"url": ["x"]}, 7], "secrets": [{"secret": 1}],
+    "manifest_analysis": {"manifest_findings": [
+        {"severity": 123, "title": ["bad"], "description": {"x": 1}},
+        {"severity": "high", "title": "m", "description": "d"},
+    ]},
+    "code_analysis": {"high": {"r": {"metadata": "str", "files": 99}, "t": {}}},
+    "binary_analysis": [{"name": "lib.so", "symbols": 123}],
+}
 
 
 @pytest.mark.anyio
-async def test_a_broken_mobsf_report_cannot_weaken_the_analysis(monkeypatch, tmp_path):
+@pytest.mark.parametrize("raw", [BROKEN_MOBSF, WRONG_TYPES])
+async def test_a_broken_mobsf_report_cannot_weaken_the_analysis(monkeypatch, tmp_path, raw):
     """MobSF adds evidence. A partial or malformed report must not remove any."""
     from sudarshan_core.models.schemas import AndroguardOutput, StaticAnalysisFlags
     from sudarshan_core.services.mobsf_client import MobSFClient
@@ -148,7 +163,7 @@ async def test_a_broken_mobsf_report_cannot_weaken_the_analysis(monkeypatch, tmp
     for k in ("VIRUSTOTAL_API_KEY", "OTX_API_KEY", "ABUSEIPDB_API_KEY",
               "GEMINI_API_KEY", "GEMINI_PRIMARY_API_KEY", "GEMINI_FALLBACK_API_KEY", "GOOGLE_API_KEY"):
         monkeypatch.setenv(k, "")
-    report = MobSFClient()._parse_report(BROKEN_MOBSF, {}, "0" * 32)
+    report = MobSFClient()._parse_report(raw, "no scorecard", "0" * 32)
     monkeypatch.setattr(MobSFClient, "is_available", AsyncMock(return_value=True))
     monkeypatch.setattr(MobSFClient, "analyze", AsyncMock(return_value=report))
 
@@ -188,7 +203,10 @@ async def test_a_broken_mobsf_report_cannot_weaken_the_analysis(monkeypatch, tmp
         assert result["certificate"] == {"sha256": "ab" * 32}
         assert result["receivers"] == ["a.B"]
         assert result["concealment_evidence"] and result["limited_static_visibility"]
-        assert [f.title for f in result["code_findings"]] == ["t"]
+        assert result["app_name"] == "Loader"
+        for kind in ("code_findings", "manifest_findings"):
+            assert [f.title for f in result[kind]] == [f["title"] for f in engine[kind]]
+        assert "t" in [f.title for f in result["code_findings"]]
         assert result["final_risk_score"] == engine["final_risk_score"]
         upload._build_response(result)
 

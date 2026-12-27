@@ -113,14 +113,12 @@ async def enrich_case_threat_intel(case: Dict[str, Any]) -> Dict[str, Any]:
             all_permissions=updated.get("all_permissions") or [],
             vide_result=updated.get("vide"),
         )
-        updated["frs_breakdown"] = risk.get("frs_breakdown", updated.get("frs_breakdown"))
-        updated["final_risk_score"] = risk.get("final_risk_score", updated.get("final_risk_score"))
-        updated["risk_band"] = risk.get("risk_band", updated.get("risk_band"))
-        updated["confidence"] = risk.get("confidence", updated.get("confidence"))
-        updated["base_score"] = risk.get("base_score", updated.get("base_score"))
-        updated["recommended_action"] = risk.get("recommended_action", updated.get("recommended_action"))
-        updated["risk_explanation"] = risk.get("risk_explanation", updated.get("risk_explanation"))
-        updated["threat_scenario_table"] = risk.get("threat_scenario_table", updated.get("threat_scenario_table"))
+        for field in (
+            "frs_breakdown", "final_risk_score", "risk_band", "verdict", "execution_assertions",
+            "incomplete_exercise", "confidence", "base_score", "recommended_action",
+            "risk_explanation", "threat_scenario_table",
+        ):
+            updated[field] = risk.get(field, updated.get(field))
         updated["ai_confidence_multiplier"] = ai_confidence
 
     logger.info(

@@ -37,6 +37,8 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from sudarshan_core.models.schemas import CodeFinding, ManifestFinding
+
 logger = logging.getLogger(__name__)
 
 # ─── Configuration ───────────────────────────────────────────────────────────
@@ -71,7 +73,7 @@ MOBSF_POLL_INTERVAL_SECONDS: float = float(
 )
 MOBSF_POLL_MAX_SECONDS: float = float(os.getenv("MOBSF_POLL_MAX_SECONDS", "600"))
 
-MOBSF_RESULT_CACHE_VERSION = os.getenv("MOBSF_RESULT_CACHE_VERSION", "2")
+MOBSF_RESULT_CACHE_VERSION = os.getenv("MOBSF_RESULT_CACHE_VERSION", "3")
 MOBSF_RESULT_CACHE_ENABLED = os.getenv("MOBSF_RESULT_CACHE", "true").lower() in (
     "1",
     "true",
@@ -109,12 +111,31 @@ def _without_nulls(value: Any) -> Any:
     return value
 
 
-def _tidy(raw: Dict[str, Any]) -> Dict[str, Any]:
+def _dict(value: Any) -> Dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _list(value: Any) -> List[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _findings(items: List[Any], model: type) -> List[Dict[str, Any]]:
+    """The findings that fit the response model. One bad entry costs only itself."""
+    kept = []
+    for item in items:
+        try:
+            kept.append(model(**item).model_dump())
+        except (TypeError, ValueError):
+            logger.warning("MobSF finding did not match the schema and was dropped")
+    return kept
+
+
+def _tidy(raw: Any) -> Dict[str, Any]:
     """
     Drop the parts of a MobSF report that do not have the expected shape. A
     failed MobSF stage reports null or an error string where its table belongs.
     """
-    raw = _without_nulls(raw)
+    raw = _dict(_without_nulls(raw))
     for fields, kind in ((_DICT_FIELDS, dict), (_LIST_FIELDS, list)):
         for field in fields:
             if not isinstance(raw.get(field, kind()), kind):
@@ -488,17 +509,12 @@ class MobSFClient:
         report["scan_hash"] = scan_hash
 
         # ── Identity ────────────────────────────────────────────────────────────
-        report["package_name"] = raw.get("package_name", "")
-        report["app_name"] = raw.get("app_name", "")
-        report["file_name"] = raw.get("file_name", "")
-        report["size"] = raw.get("size", "")
-        report["md5"] = raw.get("md5", "")
-        report["sha1"] = raw.get("sha1", "")
-        report["sha256"] = raw.get("sha256", "")
-        report["min_sdk"] = raw.get("min_sdk", "")
-        report["target_sdk"] = raw.get("target_sdk", "")
-        report["version_name"] = raw.get("version_name", "")
-        report["version_code"] = raw.get("version_code", "")
+        for field in (
+            "package_name", "app_name", "file_name", "size", "md5", "sha1", "sha256",
+            "min_sdk", "target_sdk", "version_name", "version_code",
+        ):
+            value = raw.get(field, "")
+            report[field] = str(value) if isinstance(value, (str, int, float)) else ""
 
         # ── Permissions ─────────────────────────────────────────────────────────
         # MobSF returns permissions as dict: {perm_name: {status, info, description}}
@@ -531,10 +547,10 @@ class MobSFClient:
         exported_acts: List[str] = []
         browsable = raw.get("browsable_activities", {})
         if isinstance(browsable, dict):
-            for act in browsable.get("browsable", []):
+            for act in _list(browsable.get("browsable")):
                 if isinstance(act, str) and act not in exported_acts:
                     exported_acts.append(act)
-            for act in browsable.get("activities", []):
+            for act in _list(browsable.get("activities")):
                 if isinstance(act, str) and act not in exported_acts:
                     exported_acts.append(act)
         # Also pick up components with explicit exported=true in the raw manifest
@@ -543,7 +559,7 @@ class MobSFClient:
                 name = act.get("name", "")
                 if name and name not in exported_acts:
                     exported_acts.append(name)
-        report["exported_activities"] = exported_acts
+        report["exported_activities"] = _names(exported_acts)
 
         exported_svcs: List[str] = []
         for svc in raw.get("services", []):
@@ -554,7 +570,7 @@ class MobSFClient:
                         exported_svcs.append(name)
             elif isinstance(svc, str) and "exported" in svc.lower():
                 exported_svcs.append(svc)
-        report["exported_services"] = exported_svcs
+        report["exported_services"] = _names(exported_svcs)
 
         exported_rcvs: List[str] = []
         for rcv in raw.get("receivers", []):
@@ -563,7 +579,7 @@ class MobSFClient:
                     name = rcv.get("name", "")
                     if name:
                         exported_rcvs.append(name)
-        report["exported_receivers"] = exported_rcvs
+        report["exported_receivers"] = _names(exported_rcvs)
 
         report["urls"] = raw.get("urls", [])
         report["domains"] = raw.get("domains", {})
@@ -603,7 +619,7 @@ class MobSFClient:
                         })
             else:
                 for severity in ("high", "warning", "info"):
-                    for item in manifest_analysis.get(severity, []):
+                    for item in _list(manifest_analysis.get(severity)):
                         if isinstance(item, dict):
                             comp = item.get("component", "")
                             if isinstance(comp, list):
@@ -614,9 +630,9 @@ class MobSFClient:
                                 "description": item.get("description", item.get("desc", "")),
                                 "component": str(comp)
                             })
-            report["manifest_analysis"] = findings
         elif isinstance(manifest_analysis, list):
-            report["manifest_analysis"] = manifest_analysis
+            findings = manifest_analysis
+        report["manifest_analysis"] = _findings(findings, ManifestFinding)
 
         # ── Binary Analysis ─────────────────────────────────────────────────
         # Normalize MobSF binary_analysis list - each item is a native SO file record
@@ -634,7 +650,7 @@ class MobSFClient:
                         "runpath": item.get("runpath") or item.get("RUNPATH"),
                         "fortify": item.get("fortify"),
                         "stripped": item.get("stripped"),
-                        "symbols": list(item.get("symbols", []))[:10],
+                        "symbols": _list(item.get("symbols"))[:10],
                     })
         report["binary_analysis"] = binary_normalized
 
@@ -646,9 +662,7 @@ class MobSFClient:
             if isinstance(findings_dict, dict) and findings_dict:
                 for rule_id, detail in findings_dict.items():
                     if isinstance(detail, dict):
-                        meta = detail.get("metadata", {})
-                        if not isinstance(meta, dict):
-                            meta = {}
+                        meta = _dict(detail.get("metadata"))
                         files_dict = detail.get("files", {})
                         file_list = list(files_dict.keys())[:5] if isinstance(files_dict, dict) else []
                         code_findings.append({
@@ -672,10 +686,10 @@ class MobSFClient:
                                 code_findings.append({
                                     "severity": severity,
                                     "title": title,
-                                    "description": detail.get("metadata", {}).get("description", ""),
-                                    "files": list(detail.get("files", {}).keys())[:3]
+                                    "description": _dict(detail.get("metadata")).get("description", ""),
+                                    "files": list(_dict(detail.get("files")))[:3]
                                 })
-        report["code_analysis"] = {"findings": code_findings}
+        report["code_analysis"] = {"findings": _findings(code_findings, CodeFinding)}
 
         # ── Network Security ────────────────────────────────────────────────────
         # ── Network Security Config ─────────────────────────────────────────────
@@ -716,8 +730,8 @@ class MobSFClient:
         sec_score = None
         if isinstance(raw.get("appsec"), dict):
             sec_score = raw["appsec"].get("security_score")
-        if sec_score is None and scorecard:
-            sec_score = scorecard.get("security_score")
+        if sec_score is None:
+            sec_score = _dict(scorecard).get("security_score")
         if sec_score is None:
             sec_score = raw.get("security_score") or raw.get("appsec_score")
 
@@ -752,8 +766,8 @@ class MobSFClient:
             if isinstance(item, dict):
                 url = item.get("url", item.get("link", ""))
             else:
-                url = str(item)
-            if url and len(url) < 256:
+                url = item
+            if isinstance(url, str) and 0 < len(url) < 256:
                 hardcoded_urls.append(url)
 
         # Add Firebase URLs

@@ -391,6 +391,11 @@ def test_one_corrupt_signature_block_does_not_hide_the_signer(monkeypatch):
     def corrupt():
         raise ValueError("truncated signing block")
 
+    class NoDates(Cert):
+        def __getitem__(self, _key):
+            raise ValueError("no validity")
+
+    assert apk_analyzer._signer_fields(NoDates())["sha256"] == "ab" * 32
     app = SimpleNamespace(
         get_certificates_v31=corrupt, get_certificates_v3=list,
         get_certificates_v2=lambda: [Cert()], get_certificates_v1=corrupt,

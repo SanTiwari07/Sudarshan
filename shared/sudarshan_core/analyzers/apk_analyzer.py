@@ -372,12 +372,15 @@ def _signer_fields(cert) -> Dict[str, str]:
 
     fingerprint = cert.sha256.hex()
     fields = {"sha256": fingerprint, "certificate_sha256": fingerprint}
-    validity = cert["tbs_certificate"]["validity"]
+
+    def date(which: str) -> str:
+        return str(cert["tbs_certificate"]["validity"][which].native)
+
     for field, read in (
         ("subject", lambda: name(cert.subject)),
         ("issuer", lambda: name(cert.issuer)),
-        ("not_before", lambda: str(validity["not_before"].native)),
-        ("not_after", lambda: str(validity["not_after"].native)),
+        ("not_before", lambda: date("not_before")),
+        ("not_after", lambda: date("not_after")),
     ):
         try:
             fields[field] = read()

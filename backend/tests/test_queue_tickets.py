@@ -206,6 +206,21 @@ async def test_slots_held_by_earlier_versions_are_freed(service):
     assert await status(job) == "done"
 
 
+async def test_a_cancel_just_after_the_claim_stops_the_run(service, monkeypatch):
+    waiting_for_it, job = queue.get_analysis_jobs_by_canonical, await submit()
+
+    async def cancelled_meanwhile(fingerprint):
+        assert await queue.cancel_job(job)
+        return await waiting_for_it(fingerprint)
+
+    monkeypatch.setattr(queue, "get_analysis_jobs_by_canonical", cancelled_meanwhile)
+    service.release.set()
+    await queue.start_workers()
+    await until(lambda: ended(job))
+    await asyncio.sleep(0.2)
+    assert (await status(job), service.runs) == ("cancelled", [])
+
+
 async def test_a_cancel_does_not_stop_the_next_run_of_the_same_app(service, monkeypatch):
     """The second analyst uploads between the two halves of the first one's cancel."""
     await queue.start_workers()

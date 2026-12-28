@@ -188,6 +188,14 @@ _pending_objects: Dict[str, tuple] = {}
 _active_tasks: Dict[tuple, asyncio.Task] = {}
 _active_telemetry: Dict[str, Dict[str, Any]] = {}
 
+async def _still_held(fingerprint: str, worker_id: str) -> bool:
+    try:
+        return await heartbeat_canonical_job(fingerprint, worker_id, LEASE_SECONDS)
+    except Exception as e:  # No answer. The heartbeat of the run asks again.
+        logger.warning(f"[DurableQueue] Could not check {fingerprint} before its start: {e}")
+        return True
+
+
 async def _heartbeat_task(claim: tuple, task: asyncio.Task):
     """Keep the lease of a run, and stop the run once this worker has lost it."""
     fingerprint, worker_id, _ = claim
@@ -282,6 +290,11 @@ async def _worker(worker_id: str):
             job_id = jobs[0].get("job_id") if jobs else fingerprint
 
             from app.routes.upload import _run_analysis_pipeline, _build_response
+            # Cancelled since the claim, when there was no task to stop yet. From
+            # here to `_active_tasks` nothing else gets to run.
+            if not await _still_held(fingerprint, worker_id):
+                logger.info(f"[DurableQueue] {fingerprint} was cancelled before it started")
+                continue
             pipeline_coro = _run_analysis_pipeline(
                 temp_path="",
                 sha256_hash=sha256,

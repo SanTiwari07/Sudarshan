@@ -84,6 +84,12 @@ def convert_qmark_to_dollar(sql: str) -> str:
             out.append(sql[i:end])
             i = end
             continue
+        elif sql.startswith("/*", i) and not in_single_quote and not in_double_quote:
+            end = sql.find("*/", i + 2)
+            end = len(sql) if end < 0 else end + 2
+            out.append(sql[i:end])
+            i = end
+            continue
         elif c == '?' and not in_single_quote and not in_double_quote:
             out.append(f"${param_idx}")
             param_idx += 1

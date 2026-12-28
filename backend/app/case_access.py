@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
@@ -39,11 +40,12 @@ async def authorized_session_id(session_id: str, user: dict) -> str:
     if ref is not None:
         await assert_case_visible(user, ref)
         return ref["sha256"]
+    if re.fullmatch(r"[0-9a-fA-F]{64}", session_id):
+        # Events and trackers are kept under the hash in lower case.
+        session_id = session_id.lower()
     scope = list_scope_analyst_id(user)
     if scope is None or await analyst_started(scope, session_id):
         return session_id
-    if await analyst_started(scope, session_id.lower()):
-        return session_id.lower()
     raise HTTPException(status_code=404, detail="Session not found.")
 
 

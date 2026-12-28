@@ -772,12 +772,12 @@ def _row_to_case(row: Dict) -> Dict[str, Any]:
 
 
 # Lifecycle columns are NULL until an analyst acts, and again after a case is
-# unassigned or reopened. Only the columns say what is true now, so these fields
+# unassigned or reopened. The owner is NULL when nobody started the analysis. Only the columns say what is true now, so these fields
 # are not written to raw_result, and a value that older versions left there is
 # ignored. Always present, explicitly null, so a caller need not guess whether a
 # missing key means "unset" or "not supported".
 _LIFECYCLE_FIELDS = (
-    "status", "assigned_to", "closed_at",
+    "status", "analyst_id", "assigned_to", "closed_at",
     "analyst_verdict", "verdict_reason", "verdict_set_by", "verdict_set_at",
 )
 
@@ -1460,6 +1460,11 @@ async def heartbeat_canonical_job(
 
 # ─── Discovery State ────────────────────────────────────────────────────────
 
+def _time_text(value: Any) -> Any:
+    """The columns hold text, and PostgreSQL does not turn a date into it."""
+    return value.isoformat(" ") if isinstance(value, datetime) else value
+
+
 async def save_discovery_session(session: Dict[str, Any]) -> None:
     async with _connect() as db:
         await db.execute(
@@ -1477,7 +1482,7 @@ async def save_discovery_session(session: Dict[str, Any]) -> None:
             (
                 session["id"], session["target_url"], session["domain"], session["status"],
                 session.get("pages_scanned", 0), session.get("error"),
-                session.get("created_at"), session.get("updated_at"),
+                _time_text(session.get("created_at")), _time_text(session.get("updated_at")),
                 json.dumps(session.get("progress_logs", [])), session.get("created_by"),
             )
         )
@@ -1530,7 +1535,7 @@ async def save_discovery_candidate(candidate: Dict[str, Any]) -> None:
                 candidate["discovery_url"], candidate.get("filename"), candidate["source_type"],
                 candidate.get("package_id"), candidate["download_status"], candidate.get("validation_status"),
                 candidate.get("sha256"), candidate.get("size"), candidate.get("storage_path"),
-                candidate.get("error"), candidate.get("created_at")
+                candidate.get("error"), _time_text(candidate.get("created_at"))
             )
         )
         await db.commit()

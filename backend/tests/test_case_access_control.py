@@ -6,7 +6,9 @@ notes, the assistant and the job routes were not, and a hash lookup took any
 prefix (or a SQL wildcard) and returned the first case it matched.
 """
 
+import itertools
 import os
+import sqlite3
 import sys
 import uuid
 from pathlib import Path
@@ -189,12 +191,13 @@ async def test_live_views_of_an_analysis_belong_to_the_owner(as_user, running, m
     assert (await as_user(OTHER, method, path.format(sha), **body)).status_code == 404
 
 
-async def test_the_owner_follows_a_running_analysis(as_user, running):
+async def test_the_owner_and_the_lead_follow_a_running_analysis(as_user, running):
     await running()
-    for sha in (RUNNING, RUNNING.upper()):
-        assert (await as_user(OWNER, "GET", f"/analysis/{sha}/events")).json()["events"]
-        assert (await as_user(OWNER, "GET", f"/runtime/evidence?case_id={sha}")).json()["evidence"]
-        assert (await as_user(OWNER, "GET", f"/sandbox/debug/{sha}")).status_code == 200
+    for user, sha in itertools.product((OWNER, LEAD), (RUNNING, RUNNING.upper())):
+        assert (await as_user(user, "GET", f"/analysis/{sha}/events")).json()["events"]
+        assert (await as_user(user, "GET", f"/runtime/evidence?case_id={sha}")).json()["evidence"]
+        assert (await as_user(user, "GET", f"/runtime/pipeline?case_id={sha}")).json()["pipelines"]
+        assert (await as_user(user, "GET", f"/sandbox/debug/{sha}")).status_code == 200
     assert (await as_user(OWNER, "GET", "/runtime/hooks")).json()["hooks_with_errors"] == 1
 
 
@@ -226,6 +229,9 @@ async def test_a_discovery_session_belongs_to_who_started_it(as_user, tmp_path, 
 
     apk = tmp_path / "found.apk"
     apk.write_bytes(b"PK")
+    # Without these sqlite3 refuses a date for a text column, as PostgreSQL does.
+    for kind in list(sqlite3.adapters):
+        monkeypatch.delitem(sqlite3.adapters, kind)
     session = DiscoverySession(target_url="https://x.example", domain="x.example", created_by=OWNER["id"])
     await db.save_discovery_session(session.model_dump())
     candidate = DiscoveryCandidate(

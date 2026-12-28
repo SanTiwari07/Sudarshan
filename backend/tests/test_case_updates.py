@@ -68,6 +68,11 @@ async def test_a_save_without_a_date_or_by_someone_else_keeps_both(lead):
     assert (case["created_at"], case["analyst_id"]) == (RESULT["created_at"], lead["id"])
 
 
+async def test_the_owner_is_the_one_in_the_table(lead):
+    await db.save_case(SHA, {**RESULT, "analyst_id": 999}, analyst_id=None)
+    assert (await db.get_case(SHA))["analyst_id"] is None
+
+
 async def test_a_case_can_be_unassigned_and_reopened_after_it_was_saved_again(lead):
     await decided(lead)
     await db.set_case_status(SHA, "CLOSED")
@@ -94,6 +99,7 @@ def test_an_apostrophe_in_a_comment_does_not_hide_a_parameter():
     assert convert_qmark_to_dollar("SELECT 1 -- don't?\nWHERE a = ? AND b = '--?' AND c = ?") == (
         "SELECT 1 -- don't?\nWHERE a = $1 AND b = '--?' AND c = $2"
     )
+    assert convert_qmark_to_dollar("SELECT 1 /* don't ? */ WHERE a = ?") == "SELECT 1 /* don't ? */ WHERE a = $1"
 
 
 async def test_opening_a_case_keeps_the_decision_and_refreshes_the_exports(lead, monkeypatch):

@@ -568,12 +568,14 @@ def keep_earlier_answers(earlier: Any, latest: Dict[str, Any]) -> Dict[str, Any]
     `latest`, with what a source said before wherever it gave no answer now.
 
     An outage is not a new finding: 45 of 60 engines did not become 0 of 0. The
-    source stays in `sources_unavailable`, so it is asked again.
+    source stays in `sources_unavailable`, so it is asked again. A source that is
+    no longer asked, as its key was removed, does not take its answer back either.
     """
     earlier = _dict(earlier)
     silent = _list(latest.get("sources_unavailable"))
     known = [name for name in _list(earlier.get("sources_queried")) if name in _SOURCE_FIELDS]
-    kept = [name for name in known if name in silent]
+    answered = [name for name in _list(latest.get("sources_queried")) if name not in silent]
+    kept = [name for name in known if name not in answered]
     if not kept:
         return latest
     result = {**_empty_result(), **latest}

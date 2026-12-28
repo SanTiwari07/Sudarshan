@@ -204,6 +204,17 @@ def test_an_outage_of_some_services_keeps_what_they_said(sources, monkeypatch, d
             sorted(value) if field == "sources_queried" else value), field
 
 
+def test_an_answer_outlives_the_key_it_was_asked_with(sources, monkeypatch):
+    _, before = _known(sources, monkeypatch)
+    latest = _look_up(["http://8.8.4.4/"])
+    for field, value in tc._empty_result().items():
+        if field.startswith(("vt_", "sha256_")):
+            latest[field] = value
+    latest["sources_queried"].remove("VirusTotal")
+    after = tc.keep_earlier_answers(before, latest)
+    assert (after["sha256_detections"], after["threat_score"]) == (45, before["threat_score"])
+
+
 def test_points_taken_back_are_not_kept_because_another_service_is_down(sources, monkeypatch):
     answers, before = _known(sources, monkeypatch)
     answers["/files/"] = _vt(last_analysis_stats={"malicious": 0, "undetected": 60})

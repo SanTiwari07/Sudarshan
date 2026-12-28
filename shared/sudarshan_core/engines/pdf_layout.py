@@ -827,7 +827,8 @@ class ReportPDF:
                            ("correlation", "Threat databases"), ("banking_impact", "Impact on banks")):
             value, weight = _num(b.get(key)), _num(weights.get(key))
             if key in excluded or (weights and weight <= 0):
-                cells = ("Not checked", "", "Not counted")
+                looked_up = key == "correlation" and _dict(f.raw.get("threat_correlation")).get("available")
+                cells = ("Too little known" if looked_up else "Not checked", "", "Not counted")
             elif weights:
                 cells = (f"{value:.1f}", f"{weight * 100:.0f}%", f"{value * weight:.1f}")
             else:

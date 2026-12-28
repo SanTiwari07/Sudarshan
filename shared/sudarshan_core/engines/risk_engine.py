@@ -1368,6 +1368,12 @@ def _observed_behaviour_score(dynamic: Dict) -> Tuple[float, List[str]]:
 
 # ─── Correlation Score ────────────────────────────────────────────────────────
 
+def _weighted_average(parts: List[Tuple[str, float, float]]) -> float:
+    """The average of (name, weight, score) rows; 0 without any."""
+    total = sum(weight for _, weight, _ in parts)
+    return sum(weight * value for _, weight, value in parts) / total if total else 0.0
+
+
 def _calculate_correlation_score(correlation: Optional[Dict]) -> Tuple[float, List[str]]:
     """Convert threat correlation result to 0–100 score."""
     if not correlation or not correlation.get("available"):
@@ -1555,6 +1561,21 @@ def calculate_risk_score(
     # at instead of both reading as "inconclusive".
     dynamic_coverage_block = _dynamic_coverage_block(dynamic_result)
 
+    # A file VirusTotal has never seen is unknown, not clean: every new sample is
+    # one. What other sources found still counts, but only to raise the score.
+    never_seen = correlation_available and correlation_result.get("vt_hash_in_database") is False
+    static_parts = [("stei", 0.25, stei), ("banking_impact", 0.20, banking_score)]
+    seen_parts = static_parts + ([("dynamic", 0.35, dynamic_score)] if dynamic_conclusive else [])
+    static_correlation = correlation_available
+    if never_seen:
+        static_correlation = correlation_score > _weighted_average(static_parts)
+        correlation_available = correlation_score > _weighted_average(seen_parts)
+        if not correlation_available:
+            corr_evidence.append(
+                "VirusTotal has never seen this file. That does not make it safe, "
+                "so threat intelligence was left out of the score."
+            )
+
     axes = [("stei", 0.25, stei, True)]
     axes.append(("dynamic", 0.35, dynamic_score, dynamic_conclusive))
     axes.append(("correlation", 0.20, correlation_score, correlation_available))
@@ -1562,7 +1583,7 @@ def calculate_risk_score(
 
     live = [(n, w, v) for (n, w, v, ok) in axes if ok]
     total_weight = sum(w for _, w, _ in live)
-    frs = sum(w * v for _, w, v in live) / total_weight if total_weight else 0.0
+    frs = _weighted_average(live)
 
     axes_used = {n: round(w / total_weight, 3) for n, w, _ in live} if total_weight else {}
     axes_excluded = [n for (n, _, _, ok) in axes if not ok]
@@ -1579,15 +1600,9 @@ def calculate_risk_score(
     final_score = min(frs * ai_multiplier, 100.0)
 
     # Compute static baseline score (excluding dynamic axis)
-    static_axes = [
-        ("stei", 0.25, stei),
-        ("correlation", 0.20, correlation_score if correlation_available else 0.0),
-        ("banking_impact", 0.20, banking_score),
-    ]
-    static_live = [(n, w, v) for (n, w, v) in static_axes if (n != "correlation" or correlation_available)]
-    static_total_weight = sum(w for _, w, _ in static_live)
-    static_frs = (sum(w * v for _, w, v in static_live) / static_total_weight) if static_total_weight else 0.0
-    static_score = min(static_frs * ai_multiplier, 100.0)
+    if static_correlation:
+        static_parts.append(("correlation", 0.20, correlation_score))
+    static_score = min(_weighted_average(static_parts) * ai_multiplier, 100.0)
 
     _reported_bfci = _coerce_score((dynamic_result or {}).get("bfci"), "bfci")
     cut_short = _app_cut_the_run_short(dynamic_result)

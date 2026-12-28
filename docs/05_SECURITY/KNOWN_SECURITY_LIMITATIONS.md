@@ -265,6 +265,8 @@ A limitation with an engine response is a managed boundary. A limitation without
 
 **Impact.** Verdicts rest on static and dynamic evidence alone. `axes_excluded` on the case records it.
 
+The axis is also left out when VirusTotal has never seen the file, unless other sources found enough to raise the score. A new sample is unknown, not clean.
+
 ### 4.3 Family classification confirms, it does not discover
 
 **Component.** `shared/sudarshan_core/engines/classification_engine.py`

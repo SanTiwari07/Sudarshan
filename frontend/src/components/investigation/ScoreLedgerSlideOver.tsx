@@ -17,7 +17,12 @@ const PARTS: { key: PartKey; scope: LedgerScope; label: string; skipped: string 
     label: 'What it did when run',
     skipped: 'The app was not run far enough to judge, so this part was left out. That is not a sign the app is safe.',
   },
-  { key: 'correlation', scope: 'correlation', label: 'Threat databases', skipped: 'Nothing was looked up, so this part was left out.' },
+  {
+    key: 'correlation',
+    scope: 'correlation',
+    label: 'Threat databases',
+    skipped: 'Threat databases gave too little to judge by, so this part was left out. That is not a sign the app is safe.',
+  },
   { key: 'banking_impact', scope: 'banking', label: 'Impact on banks', skipped: 'This part was left out.' },
 ];
 

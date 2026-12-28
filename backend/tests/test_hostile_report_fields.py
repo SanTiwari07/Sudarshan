@@ -225,3 +225,16 @@ def test_the_report_given_is_not_changed():
     before = copy.deepcopy(given)
     tidy_report(given)
     assert given == before
+
+
+def test_the_pdf_says_why_threat_databases_did_not_count():
+    from pypdf import PdfReader
+
+    def text(looked_up):
+        case = report()
+        case["frs_breakdown"]["axes_excluded"] = ["correlation"]
+        case["threat_correlation"] = {"available": looked_up, "vt_hash_in_database": False if looked_up else None}
+        return " ".join(page.extract_text() for page in PdfReader(io.BytesIO(build_pdf_report(case))).pages)
+
+    assert "Too little known" in text(True)
+    assert "Too little known" not in text(False)

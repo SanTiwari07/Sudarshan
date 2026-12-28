@@ -64,6 +64,37 @@ def test_the_published_weights_rebuild_the_static_score():
         assert not set(breakdown["stei_weights_used"]) & set(breakdown["stei_axes_excluded"])
 
 
+# ── a file no database knows ──────────────────────────────────────────────────
+
+def _intel(score, seen=False):
+    return {"available": True, "vt_hash_in_database": seen, "threat_score": score, "sources_queried": ["VirusTotal"]}
+
+
+RUNS = [None, {"available": True, "engine": "frida", "bfci": 30.0, "bfci_components": {"network": 30.0}}]
+
+
+@pytest.mark.parametrize("flags", [{}, dict(SIGNALS, **BANK)])
+@pytest.mark.parametrize("run", RUNS)
+def test_a_file_virustotal_never_saw_does_not_score_lower(flags, run):
+    def score(intel):
+        return calculate_risk_score(flags, all_permissions=PERMS, dynamic_result=run, correlation_result=intel)
+    without = score(None)
+    unknown = score(_intel(0))
+    assert unknown["final_risk_score"] == without["final_risk_score"]
+    assert "correlation" in unknown["frs_breakdown"]["axes_excluded"]
+    assert any("never seen" in line for line in unknown["risk_explanation"]["component_evidence"]["correlation"])
+    # What other sources found can only raise it.
+    scores = [score(_intel(points))["final_risk_score"] for points in range(0, 101, 5)]
+    assert scores == sorted(scores) and scores[-1] > scores[0]
+
+
+def test_a_file_virustotal_knows_as_clean_still_counts():
+    flags = dict(SIGNALS, **BANK)
+    known = calculate_risk_score(flags, all_permissions=PERMS, correlation_result=_intel(0, seen=True))
+    assert "correlation" in known["frs_breakdown"]["axes_used"]
+    assert known["final_risk_score"] < calculate_risk_score(flags, all_permissions=PERMS)["final_risk_score"]
+
+
 # ── fighting the sandbox ──────────────────────────────────────────────────────
 
 QUIT = {"hook": "Process.killProcess", "severity": "CRITICAL"}

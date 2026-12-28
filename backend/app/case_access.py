@@ -6,7 +6,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
 
-from app.db.database import find_case_ref, get_case
+from app.db.database import analyst_started, find_case_ref, get_case
 
 
 def list_scope_analyst_id(user: dict) -> Optional[int]:
@@ -19,18 +19,32 @@ async def assert_case_visible(user: dict, case_row: dict) -> None:
     scope = list_scope_analyst_id(user)
     if scope is None:
         return
+    # A case without an owner is not in any analyst's list, so it is not theirs
+    # to open or change by its hash either.
     owner = case_row.get("analyst_id")
-    if owner is None or int(owner) == scope:
+    if owner is not None and int(owner) == scope:
         return
-        
-    sha256 = case_row.get("sha256")
-    from app.db.database import _connect
-    async with _connect() as db:
-        async with db.execute("SELECT 1 FROM analysis_jobs WHERE sha256 = ? AND analyst_id = ? LIMIT 1", (sha256, scope)) as cur:
-            has_job = await cur.fetchone()
-            
-    if not has_job:
+    if not await analyst_started(scope, str(case_row.get("sha256") or "")):
         raise HTTPException(status_code=404, detail="Case not found.")
+
+
+async def authorized_session_id(session_id: str, user: dict) -> str:
+    """
+    The id of a case or of a running analysis this user may see; 404 otherwise.
+
+    A run has no case until it ends, so an unknown id is refused for an analyst
+    rather than taken to be free for all.
+    """
+    ref = await find_case_ref(session_id)
+    if ref is not None:
+        await assert_case_visible(user, ref)
+        return ref["sha256"]
+    scope = list_scope_analyst_id(user)
+    if scope is None or await analyst_started(scope, session_id):
+        return session_id
+    if await analyst_started(scope, session_id.lower()):
+        return session_id.lower()
+    raise HTTPException(status_code=404, detail="Session not found.")
 
 
 async def authorized_case_hash(sha256: str, user: dict) -> str:

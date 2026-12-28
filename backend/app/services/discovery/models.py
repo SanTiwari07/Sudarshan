@@ -44,6 +44,7 @@ class DiscoverySession(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     progress_logs: List[str] = []
+    created_by: Optional[int] = None
 
     def add_log(self, message: str):
         self.progress_logs.append(message)

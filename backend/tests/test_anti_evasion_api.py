@@ -79,12 +79,19 @@ class FakeDevice:
         return True, ""
 
 
+async def _allowed(session_id, user):
+    """Who may open which session is covered by test_case_access_control.py."""
+    return session_id
+
+
 @pytest.fixture
 def sandbox(monkeypatch):
     device = FakeDevice()
     import sudarshan_core.sandbox as sandbox_module
 
     monkeypatch.setattr(sandbox_module, "get_sandbox_provider", lambda *a, **k: device)
+
+    monkeypatch.setattr(resilience, "authorized_session_id", _allowed)
     app.dependency_overrides[require_analyst] = lambda: {
         "username": "tester",
         "role": "analyst",
@@ -189,6 +196,7 @@ def test_no_sandbox_available_is_a_503_not_a_verdict(monkeypatch):
         raise RuntimeError("no devices")
 
     monkeypatch.setattr(sandbox_module, "get_sandbox_provider", _explode)
+    monkeypatch.setattr(resilience, "authorized_session_id", _allowed)
     app.dependency_overrides[require_analyst] = lambda: {"username": "t", "role": "analyst"}
     try:
         resp = _post({"package_name": PACKAGE, "observation_seconds": 0})

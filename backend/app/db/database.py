@@ -177,7 +177,8 @@ CREATE TABLE IF NOT EXISTS discovery_sessions (
     error         TEXT,
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL,
-    progress_logs TEXT  -- JSON list
+    progress_logs TEXT,  -- JSON list
+    created_by    INTEGER
 );
 """
 
@@ -547,6 +548,11 @@ async def find_case_ref(sha256: str) -> Optional[Dict[str, Any]]:
         ) as cur:
             rows = list(await cur.fetchall())
         prefix = str(sha256 or "").lower()
+        if not rows and prefix != sha256:
+            async with db.execute(
+                "SELECT sha256, analyst_id FROM cases WHERE sha256 = ?", (prefix,)
+            ) as cur:
+                rows = list(await cur.fetchall())
         if not rows and _HASH_PREFIX.fullmatch(prefix):
             async with db.execute(
                 "SELECT sha256, analyst_id FROM cases WHERE sha256 LIKE ? LIMIT 2",
@@ -663,6 +669,17 @@ async def list_case_summaries(
         d["has_reflection"] = bool(d.get("has_reflection"))
         out.append(d)
     return total, out
+
+
+async def analyst_started(analyst_id: int, session_id: str) -> bool:
+    """Did this analyst start the analysis with this hash or job id?"""
+    async with _connect() as db:
+        async with db.execute(
+            "SELECT 1 FROM analysis_jobs "
+            "WHERE analyst_id = ? AND (sha256 = ? OR job_id = ?) LIMIT 1",
+            (analyst_id, session_id, session_id),
+        ) as cur:
+            return await cur.fetchone() is not None
 
 
 async def filter_visible_case_ids(
@@ -1414,33 +1431,23 @@ async def heartbeat_canonical_job(fingerprint: str, lease_seconds: int = 900) ->
 
 async def save_discovery_session(session: Dict[str, Any]) -> None:
     async with _connect() as db:
-        if is_postgres():
-            sql = """
-                INSERT INTO discovery_sessions
-                (id, target_url, domain, status, pages_scanned, error, created_at, updated_at, progress_logs)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (id) DO UPDATE SET
-                    target_url = EXCLUDED.target_url,
-                    domain = EXCLUDED.domain,
-                    status = EXCLUDED.status,
-                    pages_scanned = EXCLUDED.pages_scanned,
-                    error = EXCLUDED.error,
-                    created_at = EXCLUDED.created_at,
-                    updated_at = EXCLUDED.updated_at,
-                    progress_logs = EXCLUDED.progress_logs
+        await db.execute(
             """
-        else:
-            sql = """
-                INSERT OR REPLACE INTO discovery_sessions
-                (id, target_url, domain, status, pages_scanned, error, created_at, updated_at, progress_logs)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """
-        await db.execute(sql,
+            INSERT INTO discovery_sessions
+            (id, target_url, domain, status, pages_scanned, error, created_at, updated_at, progress_logs, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (id) DO UPDATE SET
+                status = EXCLUDED.status,
+                pages_scanned = EXCLUDED.pages_scanned,
+                error = EXCLUDED.error,
+                updated_at = EXCLUDED.updated_at,
+                progress_logs = EXCLUDED.progress_logs
+            """,
             (
                 session["id"], session["target_url"], session["domain"], session["status"],
                 session.get("pages_scanned", 0), session.get("error"),
                 session.get("created_at"), session.get("updated_at"),
-                json.dumps(session.get("progress_logs", []))
+                json.dumps(session.get("progress_logs", [])), session.get("created_by"),
             )
         )
         await db.commit()

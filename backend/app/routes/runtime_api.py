@@ -28,8 +28,8 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.auth.auth import get_current_user
-from app.case_access import assert_case_visible, list_scope_analyst_id
-from app.db.database import filter_visible_case_ids, find_case_ref
+from app.case_access import authorized_session_id, list_scope_analyst_id
+from app.db.database import filter_visible_case_ids
 from app.evidence_loader import load_evidence_records_async
 from sudarshan_core.engines.pipeline_state import _ACTIVE_TRACKERS, PipelineStage
 
@@ -56,12 +56,20 @@ async def _filter_events(user: dict, events: list) -> list:
     visible = await filter_visible_case_ids(scope, case_ids)
     return [e for e in events if e.get("case_id") in visible]
 
-async def _check_case_access(user: dict, case_id: str) -> None:
-    if not case_id:
-        return
-    ref = await find_case_ref(case_id)
-    if ref is not None:
-        await assert_case_visible(user, ref)
+async def _check_case_access(user: dict, case_id: Optional[str]) -> Optional[str]:
+    """The id to look the case up by; 404 if this user may not see it."""
+    return await authorized_session_id(case_id, user) if case_id else case_id
+
+
+def _shared_metrics(user: dict) -> Dict[str, Any]:
+    """The counts of every analysis at once, which are not for one analyst."""
+    if list_scope_analyst_id(user) is None:
+        return _pipeline_metrics
+    return {key: None if key.endswith("_ts") else 0 for key in _pipeline_metrics}
+
+
+def _shared_hooks(user: dict) -> Dict[str, Dict[str, Any]]:
+    return _hook_registry if list_scope_analyst_id(user) is None else {}
 
 
 # ─── Shared state singletons (populated by analysis workers) ─────────────────
@@ -323,6 +331,8 @@ async def runtime_health(current_user: dict = Depends(get_current_user)):
     gateway. The equivalent leak on /sandbox/status was closed previously; this
     endpoint reintroduced a subset of it.
     """
+    metrics = _shared_metrics(current_user)
+    hook_registry = _shared_hooks(current_user)
     from sudarshan_core.engines.frida_sandbox import get_sandbox_status
 
     sandbox, evidence_records = await asyncio.gather(
@@ -333,8 +343,8 @@ async def runtime_health(current_user: dict = Depends(get_current_user)):
 
     # Aggregate hook stats from registry and active trackers
     active_trackers = await _filter_trackers(current_user, list(_ACTIVE_TRACKERS.values()))
-    total_installed = sum(t.hook_coverage.total_installed for t in active_trackers) or len(_hook_registry)
-    total_events = sum(t.event_counters.received for t in active_trackers) or _pipeline_metrics["events_total"]
+    total_installed = sum(t.hook_coverage.total_installed for t in active_trackers) or len(hook_registry)
+    total_events = sum(t.event_counters.received for t in active_trackers) or metrics["events_total"]
 
     # Behaviour categories observed, NOT a score.
     #
@@ -351,7 +361,7 @@ async def runtime_health(current_user: dict = Depends(get_current_user)):
     )
 
     errors_list = []
-    for h_name, h_info in _hook_registry.items():
+    for h_name, h_info in hook_registry.items():
         if h_info.get("errors", 0) > 0:
             errors_list.append(f"{h_name}: {h_info['errors']} error(s)")
 
@@ -393,6 +403,8 @@ async def runtime_status(current_user: dict = Depends(get_current_user)):
     Overall pipeline health summary.
     Reports Frida server status, ADB connectivity, hook counts, and event rates.
     """
+    metrics = _shared_metrics(current_user)
+    hook_registry = _shared_hooks(current_user)
     from sudarshan_core.engines.frida_sandbox import get_sandbox_status, _HOOKS_SCRIPT
 
     sandbox = await asyncio.to_thread(get_sandbox_status)
@@ -409,10 +421,10 @@ async def runtime_status(current_user: dict = Depends(get_current_user)):
 
     # If no trackers yet, use the module-level registry
     if not active_trackers:
-        total_hooks_installed = len(_hook_registry)
-        total_hooks_triggered = sum(h["fired"] for h in _hook_registry.values())
-        total_events = _pipeline_metrics["events_total"]
-        total_errors = _pipeline_metrics["hook_errors_total"]
+        total_hooks_installed = len(hook_registry)
+        total_hooks_triggered = sum(h["fired"] for h in hook_registry.values())
+        total_events = metrics["events_total"]
+        total_errors = metrics["hook_errors_total"]
 
     return {
         "status": "ready" if sandbox.get("ready") else "not_ready",
@@ -430,16 +442,16 @@ async def runtime_status(current_user: dict = Depends(get_current_user)):
         "hooks": {
             "script_present": sandbox.get("hooks_script_present"),
             "script_path": sandbox.get("hooks_script_path"),
-            "hooks_installed": total_hooks_installed or len(_hook_registry),
+            "hooks_installed": total_hooks_installed or len(hook_registry),
             "hooks_active": total_hooks_triggered,
         },
         "pipeline": {
             "active_sessions": active_count,
             "events_total": total_events,
-            "events_per_sec": _pipeline_metrics["events_per_sec"],
+            "events_per_sec": metrics["events_per_sec"],
             "hook_errors": total_errors,
-            "dropped_events": _pipeline_metrics["dropped_events"],
-            "last_event_ts": _pipeline_metrics["last_event_ts"],
+            "dropped_events": metrics["dropped_events"],
+            "last_event_ts": metrics["last_event_ts"],
         },
         "connection_info": sandbox.get("connection_info"),
     }
@@ -455,23 +467,19 @@ async def runtime_hooks(
     Returns both the in-process registry and any tracker-level data.
     """
 
-    await _check_case_access(current_user, case_id)
+    case_id = await _check_case_access(current_user, case_id)
     # Merge registry with tracker data
     hooks_out: Dict[str, Any] = {}
-    scope = list_scope_analyst_id(current_user)
-    if scope is None:
-        for name, info in _hook_registry.items():
-            hooks_out[name] = {
-                "installed": info["installed"],
-                "fired": info["fired"],
-                "errors": info["errors"],
-                "last_fired_ts": info.get("last_fired_ts"),
-            }
-
-    # Module registry merged above conditionally
+    for name, info in _shared_hooks(current_user).items():
+        hooks_out[name] = {
+            "installed": info["installed"],
+            "fired": info["fired"],
+            "errors": info["errors"],
+            "last_fired_ts": info.get("last_fired_ts"),
+        }
 
     # From active trackers (richer data)
-    for tracker in _ACTIVE_TRACKERS.values():
+    for tracker in await _filter_trackers(current_user, list(_ACTIVE_TRACKERS.values())):
         if case_id and tracker.case_id != case_id and tracker.package_name != case_id:
             continue
         for exc in tracker.hook_exceptions:
@@ -502,6 +510,7 @@ async def runtime_events(
     Returns the most recent events captured across all sessions.
     """
     events = await _filter_events(current_user, list(reversed(_recent_events)))
+    total = len(events)
 
     if category:
         events = [e for e in events if e.get("category") == category]
@@ -512,7 +521,7 @@ async def runtime_events(
 
     return {
         "timestamp": time.time(),
-        "total_in_buffer": len(_recent_events),
+        "total_in_buffer": total,
         "returned": len(events),
         "events": events,
     }
@@ -527,7 +536,7 @@ async def runtime_pipeline(
     Full pipeline state machine for all active (or filtered) analysis sessions.
     """
 
-    await _check_case_access(current_user, case_id)
+    case_id = await _check_case_access(current_user, case_id)
     trackers = await _filter_trackers(current_user, list(_ACTIVE_TRACKERS.values()))
     if case_id:
         trackers = [t for t in trackers if t.case_id == case_id or t.package_name == case_id]
@@ -559,6 +568,8 @@ async def runtime_metrics(current_user: dict = Depends(get_current_user)):
     """
     Aggregate runtime metrics: throughput, drop rates, error rates.
     """
+    metrics = _shared_metrics(current_user)
+    hook_registry = _shared_hooks(current_user)
     trackers = await _filter_trackers(current_user, list(_ACTIVE_TRACKERS.values()))
     total_generated = sum(t.event_counters.generated for t in trackers)
     total_received = sum(t.event_counters.received for t in trackers)
@@ -567,16 +578,16 @@ async def runtime_metrics(current_user: dict = Depends(get_current_user)):
     return {
         "timestamp": time.time(),
         "events": {
-            "generated": total_generated or _pipeline_metrics["events_total"],
-            "received": total_received or _pipeline_metrics["events_total"],
+            "generated": total_generated or metrics["events_total"],
+            "received": total_received or metrics["events_total"],
             "stored": total_stored,
-            "per_second": _pipeline_metrics["events_per_sec"],
-            "dropped": _pipeline_metrics["dropped_events"],
-            "buffer_size": len(_recent_events),
+            "per_second": metrics["events_per_sec"],
+            "dropped": metrics["dropped_events"],
+            "buffer_size": len(await _filter_events(current_user, _recent_events)),
         },
         "hooks": {
-            "total_registered": len(_hook_registry),
-            "errors": _pipeline_metrics["hook_errors_total"],
+            "total_registered": len(hook_registry),
+            "errors": metrics["hook_errors_total"],
         },
         "sessions": {
             "active": len([t for t in trackers if t.current_stage not in (
@@ -584,7 +595,7 @@ async def runtime_metrics(current_user: dict = Depends(get_current_user)):
             )]),
             "total": len(trackers),
         },
-        "last_event_ts": _pipeline_metrics["last_event_ts"],
+        "last_event_ts": metrics["last_event_ts"],
     }
 
 
@@ -605,7 +616,7 @@ async def runtime_evidence(
     safe default when several analysts are working concurrently.
     """
 
-    await _check_case_access(current_user, case_id)
+    case_id = await _check_case_access(current_user, case_id)
     records = await load_evidence_records_async(case_id=case_id)
 
     if severity:
@@ -630,8 +641,10 @@ async def runtime_diagnostics(
     Comprehensive Runtime Analysis Diagnostics Mode.
     Answers all 15 operational pipeline health questions end-to-end.
     """
+    metrics = _shared_metrics(current_user)
+    hook_registry = _shared_hooks(current_user)
 
-    await _check_case_access(current_user, case_id)
+    case_id = await _check_case_access(current_user, case_id)
     from sudarshan_core.engines.frida_sandbox import get_sandbox_status
 
     sandbox_status, evidence_records = await asyncio.gather(
@@ -651,10 +664,10 @@ async def runtime_diagnostics(
     if not active_tracker and trackers:
         active_tracker = trackers[-1]
 
-    registered_hooks_count = len(_hook_registry)
-    triggered_hooks_count = sum(1 for h in _hook_registry.values() if h.get("fired", 0) > 0)
+    registered_hooks_count = len(hook_registry)
+    triggered_hooks_count = sum(1 for h in hook_registry.values() if h.get("fired", 0) > 0)
 
-    raw_events_received = _pipeline_metrics.get("events_total", 0)
+    raw_events_received = metrics.get("events_total", 0)
     evidence_stored_count = len(evidence_records)
 
     return {
@@ -672,7 +685,7 @@ async def runtime_diagnostics(
             "hooks_registered_total": registered_hooks_count,
             "hooks_triggered_total": triggered_hooks_count,
             "raw_events_received": raw_events_received,
-            "events_per_sec": _pipeline_metrics.get("events_per_sec", 0.0),
+            "events_per_sec": metrics.get("events_per_sec", 0.0),
             "evidence_records_stored": evidence_stored_count,
             "active_sessions_count": len(trackers),
             "active_session_detail": active_tracker.to_dict() if active_tracker else None,

@@ -23,7 +23,7 @@ sys.path.insert(0, str(BACKEND))
 
 from httpx import ASGITransport, AsyncClient  # noqa: E402
 
-from app.auth.auth import require_analyst, require_soc_lead  # noqa: E402
+from app.auth.auth import get_current_user, require_analyst, require_soc_lead  # noqa: E402
 from app.db import database as db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.routes import report as report_routes  # noqa: E402
@@ -57,11 +57,14 @@ async def as_user(fresh_database):
 
     async def call(user, method, path, **kwargs):
         app.dependency_overrides[require_analyst] = lambda: user
+        app.dependency_overrides[get_current_user] = lambda: user
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            return await client.request(method, f"/api/v1{path}", **kwargs)
+            prefix = "/api" if path.startswith("/runtime/") else "/api/v1"
+            return await client.request(method, prefix + path, **kwargs)
 
     yield call
     app.dependency_overrides.pop(require_analyst, None)
+    app.dependency_overrides.pop(get_current_user, None)
     app.dependency_overrides.pop(require_soc_lead, None)
     report_routes._report_cache.clear()
 
@@ -130,3 +133,113 @@ async def test_jobs_belong_to_the_analyst_who_started_them(as_user):
     assert (await as_user(OTHER, "POST", f"/analyze/cancel/{job}")).status_code == 404
     assert (await as_user(OWNER, "GET", f"/status/{job}")).status_code == 200
     assert (await as_user(LEAD, "GET", f"/status/{job}")).status_code == 200
+
+
+RUNNING = "d" * 64
+
+
+@pytest.fixture
+def running(monkeypatch):
+    """The owner's app is being analysed, so there is no case for it yet."""
+    from app.routes import runtime_api
+    from app.services.resilience_events import EVT_EXECUTION_ASSERTION_UPDATED, hub
+    from sudarshan_core.engines import pipeline_state
+
+    async def start():
+        await db.upsert_analysis_job({
+            "job_id": "job-owner", "status": "processing", "sha256": RUNNING,
+            "analyst_id": OWNER["id"], "queued_at": "2026-01-01T00:00:00+00:00",
+        })
+        await hub.publish(EVT_EXECUTION_ASSERTION_UPDATED, RUNNING, {"secret": 1})
+
+    async def evidence(case_id=None, **_):
+        return [{"severity": "HIGH", "case": case_id}] if case_id else []
+
+    hub._history.clear()
+    monkeypatch.setattr(pipeline_state, "_ACTIVE_TRACKERS", {})
+    monkeypatch.setattr(runtime_api, "_ACTIVE_TRACKERS", pipeline_state._ACTIVE_TRACKERS)
+    monkeypatch.setattr(runtime_api, "_recent_events", [{"case_id": RUNNING, "category": "sms"}])
+    monkeypatch.setattr(runtime_api, "_hook_registry", {"sendSMS": {"installed": True, "fired": 3, "errors": 1}})
+    monkeypatch.setitem(runtime_api._pipeline_metrics, "events_total", 7)
+    monkeypatch.setattr(runtime_api, "load_evidence_records_async", evidence)
+    pipeline_state.get_tracker(RUNNING, "com.example.running").hook_exceptions.append({"hook": "sendSMS"})
+    yield start
+    hub._history.clear()
+
+
+@pytest.mark.parametrize("sha", [SHA, RUNNING, RUNNING.upper()])
+@pytest.mark.parametrize("method, path", [
+    ("GET", "/analysis/{}/events"),
+    ("GET", "/analysis/{}/checkpoint"),
+    ("POST", "/analysis/{}/checkpoint/restore"),
+    ("POST", "/analysis/{}/assertions"),
+    ("POST", "/analysis/{}/time-warp"),
+    ("POST", "/analysis/{}/seed-persona"),
+    ("POST", "/analysis/{}/autonomous-anti-evasion"),
+    ("GET", "/sandbox/debug/{}"),
+    ("GET", "/runtime/evidence?case_id={}"),
+    ("GET", "/runtime/hooks?case_id={}"),
+    ("GET", "/runtime/pipeline?case_id={}"),
+    ("GET", "/runtime/diagnostics?case_id={}"),
+])
+async def test_live_views_of_an_analysis_belong_to_the_owner(as_user, running, method, path, sha):
+    await running()
+    body = {"json": {}} if method == "POST" else {}
+    assert (await as_user(OTHER, method, path.format(sha), **body)).status_code == 404
+
+
+async def test_the_owner_follows_a_running_analysis(as_user, running):
+    await running()
+    for sha in (RUNNING, RUNNING.upper()):
+        assert (await as_user(OWNER, "GET", f"/analysis/{sha}/events")).json()["events"]
+        assert (await as_user(OWNER, "GET", f"/runtime/evidence?case_id={sha}")).json()["evidence"]
+        assert (await as_user(OWNER, "GET", f"/sandbox/debug/{sha}")).status_code == 200
+    assert (await as_user(OWNER, "GET", "/runtime/hooks")).json()["hooks_with_errors"] == 1
+
+
+async def test_shared_counters_are_for_the_lead_only(as_user, running):
+    await running()
+    hooks = (await as_user(OTHER, "GET", "/runtime/hooks")).json()
+    metrics = (await as_user(OTHER, "GET", "/runtime/metrics")).json()
+    events = (await as_user(OTHER, "GET", "/runtime/events")).json()
+    assert hooks["hooks"] == {}
+    assert metrics["events"]["generated"] == metrics["hooks"]["total_registered"] == 0
+    assert metrics["events"]["buffer_size"] == events["total_in_buffer"] == 0
+    assert (await as_user(LEAD, "GET", "/runtime/metrics")).json()["events"]["generated"] == 7
+
+
+async def test_a_case_nobody_owns_is_for_the_lead_only(as_user):
+    sha = "e" * 64
+    await db.save_case(sha, {"package_name": "com.example.orphan"}, analyst_id=None)
+    assert (await as_user(OTHER, "GET", f"/cases/{sha}")).status_code == 404
+    assert (await as_user(LEAD, "GET", f"/cases/{sha}")).status_code == 200
+
+
+async def test_a_hash_in_capitals_names_the_same_case(as_user):
+    assert (await as_user(OWNER, "GET", f"/cases/{SHA.upper()}")).status_code == 200
+    assert (await as_user(OTHER, "GET", f"/cases/{SHA.upper()}")).status_code == 404
+
+
+async def test_a_discovery_session_belongs_to_who_started_it(as_user, tmp_path):
+    from app.services.discovery.models import CandidateStatus, DiscoveryCandidate, DiscoverySession
+
+    apk = tmp_path / "found.apk"
+    apk.write_bytes(b"PK")
+    session = DiscoverySession(target_url="https://x.example", domain="x.example", created_by=OWNER["id"])
+    await db.save_discovery_session(session.model_dump())
+    candidate = DiscoveryCandidate(
+        session_id=session.id, source_url="https://x.example", discovery_url="https://x.example/a.apk",
+        source_type="html", validation_status=CandidateStatus.VALID_APK, sha256=SHA, storage_path=str(apk),
+    )
+    await db.save_discovery_candidate(candidate.model_dump())
+    session.add_log("saved again")
+    await db.save_discovery_session(session.model_dump())
+
+    base = f"/discovery/{session.id}"
+    analyze = {"json": {"candidate_id": candidate.id}}
+    assert (await as_user(OTHER, "GET", f"{base}/status")).status_code == 404
+    assert (await as_user(OTHER, "GET", f"{base}/results")).status_code == 404
+    assert (await as_user(OTHER, "POST", f"{base}/analyze", **analyze)).status_code == 404
+    assert (await as_user(OTHER, "GET", f"/cases/{SHA}")).status_code == 404
+    assert (await as_user(OWNER, "GET", f"{base}/status")).json()["progress_logs"] == ["saved again"]
+    assert len((await as_user(LEAD, "GET", f"{base}/results")).json()["candidates"]) == 1

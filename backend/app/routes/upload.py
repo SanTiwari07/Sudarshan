@@ -26,7 +26,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, Request
 from app.ai.gemini_client import analyze_with_llm
 from sudarshan_core.analyzers.apk_analyzer import analyze_apk
 from app.auth.auth import get_current_user, require_analyst
-from app.case_access import assert_job_visible
+from app.case_access import assert_job_visible, authorized_session_id
 from app.db.database import save_case
 from app.services.run_recorder import record_run
 from sudarshan_core.engines.classification_engine import classify_family
@@ -1703,6 +1703,7 @@ async def sandbox_debug(case_id: str, user: dict = Depends(require_analyst)):
     reachable with any analyst token. Look the tracker up; do not mint one.
     """
     from sudarshan_core.engines.pipeline_state import peek_tracker
+    case_id = await authorized_session_id(case_id, user)
     tracker = peek_tracker(case_id)
     if tracker is None:
         raise HTTPException(

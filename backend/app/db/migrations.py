@@ -237,6 +237,11 @@ MIGRATIONS: List[Migration] = [
             ("apk_size", "TEXT"),
         ]),
     ),
+    Migration(
+        "0011_discovery_owner",
+        "Record who started a discovery session, so others cannot open it",
+        add_columns("discovery_sessions", [("created_by", "INTEGER")]),
+    ),
 ]
 
 async def _run_0008_migration(db):

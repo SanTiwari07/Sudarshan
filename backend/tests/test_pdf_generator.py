@@ -358,7 +358,7 @@ class TestPDFExportAPI:
 
         cache_report(sample_case_data["sha256"], sample_case_data)
 
-        headers = await auth_headers("testanalyst", "analyst")
+        headers = await auth_headers("testlead", "soc_lead")
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             response = await client.get(f"/api/v1/report/pdf/{sample_case_data['sha256']}", headers=headers)

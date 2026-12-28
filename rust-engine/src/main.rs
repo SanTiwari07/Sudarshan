@@ -68,7 +68,9 @@ fn analyze(bytes: &[u8], full: bool, dir: Option<&Path>, packages: &[String]) ->
             .as_str()
             .and_then(|s| s.parse().ok())
             .unwrap_or(1);
-        manifest["resources"] = json!(decode::decode(path, &files, &res, &xml, min_sdk)?);
+        let (facts, unreadable) = decode::decode(path, &files, &res, &xml, min_sdk)?;
+        manifest["resources"] = json!(facts);
+        manifest["resources"]["unreadable_files"] = json!(unreadable);
     }
     drop((res, raw, xml));
     if full {

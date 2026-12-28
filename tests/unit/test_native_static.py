@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from sudarshan_core.analyzers import apk_analyzer, native_static
-from sudarshan_core.engines.apktool_engine import resource_facts
+from sudarshan_core.engines.apktool_engine import ApktoolEngine, resource_facts
 from sudarshan_core.engines.jadx_engine import JadxEngine, _FRAUD_PATTERNS
 from sudarshan_core.engines.vide.signer_registry import extract_signer_sha256, is_debug_signed
 from sudarshan_core.models.schemas import AndroguardOutput, StaticAnalysisFlags
@@ -353,6 +353,7 @@ def test_decode_reports_what_the_unwritten_files_say(tmp_path):
     facts = native_static.decode(apk, tmp_path / "decoded")
     with zipfile.ZipFile(apk) as z:
         z.extractall(tmp_path / "all")
+    assert facts.pop("unreadable_files") == 0
     assert facts == resource_facts(tmp_path / "all")
     assert "HTTP://pay.example.xyz" in facts["suspicious_strings"]
     written = {p.relative_to(tmp_path / "decoded").parts[1] for p in (tmp_path / "decoded/res").rglob("*.*")}
@@ -445,11 +446,11 @@ def test_small_files_cannot_expand_past_the_decode_limit(tmp_path):
     layout = _binary_xml(3, b"Enter MPIN")
     native_static.decode(_apk_with(tmp_path / "a.apk", {"res/layout/a.xml": layout}), tmp_path / "a")
     assert "Enter MPIN" in (tmp_path / "a/res/layout/a.xml").read_text()
-    bomb = _binary_xml(500, b"x" * 30_000)
-    apk = _apk_with(tmp_path / "b.apk", {f"res/xml/{i}.xml": bomb for i in range(20)})
+    bomb = _binary_xml(30, b"x" * 30_000)
+    apk = _apk_with(tmp_path / "b.apk", {f"res/xml/{i}.xml": bomb for i in range(400)})
     assert apk.stat().st_size < 200_000
-    with pytest.raises(native_static.NativeError, match="decode limit"):
-        native_static.decode(apk, tmp_path / "b")
+    # 400 MB of text. What is past the limit is left out, and that is said.
+    assert 100 < native_static.decode(apk, tmp_path / "b")["unreadable_files"] < 400
 
 
 def _pool(strings):
@@ -622,9 +623,44 @@ def test_strings_sharing_their_bytes_still_use_memory(tmp_path):
     pool = struct.pack("<HHIIIIII", 1, 28, start + len(data), count, 0, 0, start, 0) + b"\0" * 4 * count + data
     bomb = struct.pack("<HHI", 3, 8, 8 + len(pool)) + pool
     apk = _apk_with(tmp_path / "a.apk", {"res/xml/a.xml": bomb})
-    with pytest.raises(native_static.NativeError, match="string pool too large"):
-        native_static.decode(apk, tmp_path / "a")
-    assert not (tmp_path / "a").exists()
+    assert native_static.decode(apk, tmp_path / "a")["unreadable_files"] == 1
+
+
+@native
+def test_a_few_huge_files_do_not_hide_the_others(tmp_path):
+    files = {f"assets/{i}.html": b" " * 120_000_000 for i in range(3)}
+    files |= {f"res/xml/{i}.xml": _binary_xml(500, b"x" * 30_000) for i in range(20)}
+    apk = _apk_with(tmp_path / "a.apk", {**files, "res/layout/z.xml": _binary_xml(3, b"Enter MPIN")})
+    facts = native_static.decode(apk, tmp_path / "a")
+    assert facts["unreadable_files"] == 22
+    assert "Enter MPIN" in _screens(tmp_path / "a")
+
+
+def _nested(depth, text):
+    words = ["TextView", ANDROID, "layout_width", "text", "1", "FrameLayout", text]
+    screen = _element(words, "TextView", [(ANDROID, "layout_width", "1"), (ANDROID, "text", text)])
+    return _document(_pool(words), _element(words, "FrameLayout", closed=False) * depth, screen, _end(words, "FrameLayout") * depth)
+
+
+@native
+def test_one_unreadable_file_does_not_hide_the_others(tmp_path):
+    screen = _nested(250, "Enter MPIN")
+    apk = _apk_with(tmp_path / "a.apk", {
+        "res/layout/login.xml": screen, "res/layout/deep.xml": _nested(400, "decoy"),
+        "res/layout/cut.xml": screen[:-30], "res/xml/cut.xml": screen[:60],
+        "assets/index.html": "<h1>YONO SBI</h1>", "assets/bad.html": "BAD PAGE " * 50, "res/raw/bad.txt": "BAD TEXT " * 50,
+    })
+    data = bytearray(apk.read_bytes())
+    with zipfile.ZipFile(apk) as z:
+        for name in ("assets/bad.html", "res/raw/bad.txt"):
+            info = z.getinfo(name)
+            at = info.header_offset + 30 + len(name)
+            data[at:at + info.compress_size] = b"\xff" * info.compress_size
+    apk.write_bytes(data)
+    result = ApktoolEngine().analyze(str(apk))
+    assert result.available and result.apktool_version == "sudarshan-static"
+    assert result.error.startswith("5 file(s)")
+    assert {"Enter MPIN", "YONO SBI"} <= set(result.ui_profile["strings"])
 
 
 @pytest.mark.parametrize("msg", [

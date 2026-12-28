@@ -191,6 +191,9 @@ class ApktoolEngine:
         result.obfuscated_resource_count = facts["obfuscated_count"]
         result.suspicious_resources = facts["suspicious_files"]
         result.resource_strings = facts["suspicious_strings"]
+        if unreadable := facts.get("unreadable_files"):
+            result.error = f"{unreadable} file(s) in the app are damaged or too large and were left out"
+            logger.warning("[APKTool] %s", result.error)
 
         try:
             from sudarshan_core.engines.vide.static_profile import build_static_ui_profile

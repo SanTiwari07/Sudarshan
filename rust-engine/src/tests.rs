@@ -89,7 +89,7 @@ fn xml_depth_limit() {
     node[4] = 36;
     node[24] = 20;
     node[26] = 20;
-    for _ in 0..129 {
+    for _ in 0..301 {
         xml.extend(&node)
     }
     let n = xml.len() as u32;

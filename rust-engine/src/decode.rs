@@ -106,9 +106,11 @@ fn page_scripts<'a>(files: &[Entry<'a>]) -> Result<HashSet<&'a str>> {
     let mut scripts = HashSet::new();
     // One at a time: a small app may hold hundreds of megabytes of pages.
     for page in files.iter().filter(|e| is_page(e.name)) {
-        sources(&page.read()?, |name| {
-            scripts.extend(assets.get(name));
-        });
+        if let Ok(data) = page.read() {
+            sources(&data, |name| {
+                scripts.extend(assets.get(name));
+            });
+        }
     }
     Ok(scripts)
 }
@@ -230,13 +232,16 @@ fn free_place(file: &mut Pick, picked: &HashMap<String, Pick>) -> String {
     }
 }
 
+///
+/// One file that cannot be read must not hide the others, so it is left out and
+/// counted. The count is the second value.
 pub fn decode(
     dir: &Path,
     files: &[Entry],
     res: &Resources,
     manifest: &str,
     min_sdk: usize,
-) -> Result<facts::Facts> {
+) -> Result<(facts::Facts, usize)> {
     // Never follow existing symlinks in a previous decode.
     fs::create_dir(dir).context("decode directory must be new")?;
     let total = AtomicUsize::new(manifest.len() + res.size());
@@ -250,9 +255,24 @@ pub fn decode(
     charge(0)?;
     write(dir, "AndroidManifest.xml", manifest.as_bytes())?;
     let mut found = res.write(dir)?;
-    let read = |e: &Entry| -> Result<Vec<u8>> {
+    let unreadable = AtomicUsize::new(0);
+    let skip = || {
+        unreadable.fetch_add(1, Ordering::Relaxed);
+        charge(MB / 4) // It cost time to find out.
+    };
+    let read = |e: &Entry| -> Result<Option<Vec<u8>>> {
+        // The smallest files come first, so a few huge ones cannot use up what
+        // the others need.
+        if total.load(Ordering::Relaxed) + e.size > 192 * MB {
+            unreadable.fetch_add(1, Ordering::Relaxed);
+            return Ok(None);
+        }
         charge(e.size)?;
-        e.read()
+        let data = e.read().ok();
+        if data.is_none() {
+            skip()?;
+        }
+        Ok(data)
     };
     let picked = pick(files, res, min_sdk);
     let scripts = page_scripts(files)?;
@@ -265,14 +285,19 @@ pub fn decode(
         }
         path
     };
-    let files = picked
-        .par_iter()
-        .map(|(_, file)| -> Result<Option<facts::File>> {
+    let mut by_size: Vec<_> = picked.values().collect();
+    by_size.sort_by_key(|file| file.entry.size);
+    let files = by_size
+        .into_iter()
+        .par_bridge() // Keeps the order in which files are started.
+        .map(|file| -> Result<Option<facts::File>> {
             let (path, e) = (&*file.path, file.entry);
             if is_dex(e.name) {
                 // The constant pool is the last source of labels.
-                if !res.has_label {
-                    write(dir, path, &read(e)?)?;
+                if !res.has_label
+                    && let Some(data) = read(e)?
+                {
+                    write(dir, path, &data)?;
                 }
                 return Ok(None);
             }
@@ -284,7 +309,9 @@ pub fn decode(
                 let script =
                     scripts.contains(name) && !matches!(ext.as_str(), "js" | "mjs" | "json");
                 if web || script {
-                    let data = read(e)?;
+                    let Some(data) = read(e)? else {
+                        return Ok(None);
+                    };
                     if web {
                         write(dir, &file.disk, &data)?;
                     }
@@ -303,7 +330,7 @@ pub fn decode(
             // Only these are opened again. The rest is inspected in memory.
             let image = matches!(ext.as_str(), "png" | "webp" | "jpg");
             let layout = folder == "res/layout" || folder.starts_with("res/layout-");
-            let keep = if image {
+            let mut keep = if image {
                 matches!(
                     folder,
                     "res/drawable" | "res/drawable-hdpi" | "res/mipmap-hdpi"
@@ -316,9 +343,11 @@ pub fn decode(
             let readable = resource && facts::has_text(&ext);
             let mut data = vec![];
             if keep || readable || binary {
-                data = read(e)?;
+                let found = read(e)?;
+                keep &= found.is_some();
+                data = found.unwrap_or_default();
                 let plain = ext == "xml" && data.starts_with(&[3, 0]);
-                if plain || binary {
+                if plain || binary && !data.is_empty() {
                     match xml::decode(&data, res, false) {
                         Ok((text, _)) => {
                             data = text.into_bytes();
@@ -329,7 +358,11 @@ pub fn decode(
                                 write(dir, &unused(place, file.index, "xml"), &data)?;
                             }
                         }
-                        Err(e) if readable => return Err(e),
+                        Err(_) if readable => {
+                            skip()?;
+                            keep = false;
+                            data.clear();
+                        }
                         Err(_) => {}
                     }
                 } else if path.ends_with(".9.png")
@@ -352,7 +385,7 @@ pub fn decode(
         })
         .collect::<Result<Vec<_>>>()?;
     found.extend(files.into_iter().flatten());
-    Ok(facts::combine(found))
+    Ok((facts::combine(found), unreadable.into_inner()))
 }
 
 /// The resource type may have any name, so go by what is inside: only a layout

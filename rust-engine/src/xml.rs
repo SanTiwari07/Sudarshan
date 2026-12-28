@@ -215,6 +215,7 @@ pub fn decode(bytes: &[u8], res: &Resources, manifest: bool) -> Result<(String, 
     let mut ids: &[u8] = &[];
     // Text read, which may be more than what is written: some is not allowed.
     let mut text = 0;
+    let most = if manifest { 16 * MB } else { 2 * MB };
     let mut xml = String::new();
     let mut stack: Vec<String> = vec![];
     let mut info = Manifest::default();
@@ -239,7 +240,8 @@ pub fn decode(bytes: &[u8], res: &Resources, manifest: bool) -> Result<(String, 
             }
             0x180 if xml.is_empty() => ids = node.get(h..).unwrap_or(&[]),
             0x102 => {
-                ensure!(stack.len() < 128, "XML depth limit");
+                // Android itself shows a screen nested over a hundred deep.
+                ensure!(stack.len() < 300, "XML depth limit");
                 let tag = strings.get(int(node, h + 4)?)?;
                 let tag = if valid(tag) { tag } else { "unknown" };
                 xml.push('<');
@@ -280,9 +282,9 @@ pub fn decode(bytes: &[u8], res: &Resources, manifest: bool) -> Result<(String, 
                     };
                     ensure!(value.len() <= 256 * 1024, "XML value limit");
                     text += value.len();
-                    ensure!(text <= 16 * MB, "XML expansion limit");
+                    ensure!(text <= most, "XML expansion limit");
                     xml.push_str(&format!(" {prefix}{key}=\"{}\"", escape(&value)));
-                    ensure!(xml.len() <= 16 * MB, "XML expansion limit");
+                    ensure!(xml.len() <= most, "XML expansion limit");
                     if !manifest || ranks.get(key).is_some_and(|&old| old >= rank) {
                         continue;
                     }
@@ -317,12 +319,12 @@ pub fn decode(bytes: &[u8], res: &Resources, manifest: bool) -> Result<(String, 
                 let value = strings.get(int(node, h)?)?;
                 ensure!(value.len() <= 256 * 1024, "XML value limit");
                 text += value.len();
-                ensure!(text <= 16 * MB, "XML expansion limit");
+                ensure!(text <= most, "XML expansion limit");
                 xml.push_str(&escape(value))
             }
             _ => {}
         }
-        ensure!(xml.len() <= 16 * MB, "XML expansion limit");
+        ensure!(xml.len() <= most, "XML expansion limit");
     }
     ensure!(stack.is_empty() && !xml.is_empty(), "incomplete XML");
     let result = if manifest {

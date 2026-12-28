@@ -371,10 +371,12 @@ def test_the_constant_pool_is_kept_only_when_it_is_needed(tmp_path):
 @native
 def test_scripts_are_kept_whatever_they_are_called(tmp_path):
     page = "<script type=module src='./js/main.dat?v=1'></script>"
-    files = {"assets/www/i.html": page, "assets/www/js/main.dat": "a", "assets/other.dat": "b", "assets/en.json": "{}"}
+    page += "<!-- <script x=\" --><script src=\"b.dat\"></script><img src=c.gif><img src=d.svg>"
+    files = {"assets/www/i.html": page, "assets/www/js/main.dat": "a", "assets/other.dat": "b", "assets/en.json": "{}",
+             "assets/b.dat": "b", "assets/c.gif": b"GIF89a\1\0\1\0", "assets/d.svg": "<svg/>"}
     native_static.decode(_apk_with(tmp_path / "a.apk", files), tmp_path / "a")
     kept = {p.name for p in (tmp_path / "a/assets").rglob("*.*")}
-    assert kept == {"i.html", "main.dat.js", "en.json"}
+    assert kept == {"i.html", "main.dat.js", "b.dat.js", "en.json"}
 
 
 def test_one_corrupt_signature_block_does_not_hide_the_signer(monkeypatch):
@@ -454,7 +456,7 @@ def _pool(strings):
     data, offsets = b"", []
     for s in strings:
         offsets.append(len(data))
-        data += bytes([len(s), len(s)]) + s.encode() + b"\0"
+        data += bytes([0x80 | len(s) >> 8, len(s) & 255]) * 2 + s.encode() + b"\0"
     data += b"\0" * (-len(data) % 4)
     start = 28 + 4 * len(strings)
     head = struct.pack("<HHIIIIII", 1, 28, start + len(data), len(strings), 0, 256, start, 0)
@@ -501,6 +503,106 @@ def test_the_resource_table_decides_what_is_a_layout(tmp_path):
     assert "YONO SBI" in strings and "Harmless" not in strings
     shown = " ".join(p.read_text() for p in (tmp_path / "a/res/layout").glob("*.xml"))
     assert all(t in shown for t in ("at the root", "no extension", "two kinds", "decoy", "Enter MPIN"))
+
+
+def _screens(folder):
+    return " ".join(p.read_text() for p in (folder / "res/layout").glob("*.xml"))
+
+
+@native
+def test_no_stored_name_hides_a_layout(tmp_path):
+    places = ["res/dex/a.dex", "res/layout/b.png", "res/layout/c", "res/layout/d.bin", "e", "res/layout/con.xml",
+              "res/layout/" + "f" * 300 + ".xml", "res/layout/g?.xml", "x/" * 200 + "h.xml"]
+    names = ["x/login", "con", "a\\b", "login?", "n" * 200, "login", "Login", "LOGIN", "../../up"]
+    table = _resource_table([("layout", n, p) for n, p in zip(names, places, strict=True)])
+    files = {p: _binary_xml(1, b"screen %d." % i) for i, p in enumerate(places)}
+    # Nothing in the table points at these, so they must not replace what is.
+    files |= {"res/layout-v1/login.xml": _binary_xml(1, b"decoy"), "res/layout/login.xml.5.xml": _binary_xml(1, b"odd")}
+    native_static.decode(_apk_with(tmp_path / "a.apk", {"resources.arsc": table, **files}), tmp_path / "a")
+    shown = _screens(tmp_path / "a")
+    assert [i for i in range(len(places)) if f"screen {i}." not in shown] == []
+    assert "odd" in shown
+    assert {p.name for p in tmp_path.iterdir()} == {"a", "a.apk"}
+
+
+def _element(pool, tag, attributes=(), closed=True):
+    """``attributes``: (namespace, name, value), all in ``pool``; no namespace is None."""
+    at = pool.index
+    rows = b"".join(
+        struct.pack("<iiiHBBI", -1 if ns is None else at(ns), at(name), 0, 8, 0, 3, at(value))
+        for ns, name, value in attributes
+    )
+    start = struct.pack("<HHIIiiiHHHHHH", 0x102, 16, 36 + len(rows), 1, -1, -1, at(tag), 20, 20, len(attributes), 0, 0, 0)
+    return start + rows + (_end(pool, tag) if closed else b"")
+
+
+def _end(pool, tag):
+    return struct.pack("<HHIIiii", 0x103, 16, 24, 1, -1, -1, pool.index(tag))
+
+
+def _document(*parts):
+    body = b"".join(parts)
+    return struct.pack("<HHI", 3, 8, 8 + len(body)) + body
+
+
+ANDROID, APP = "http://schemas.android.com/apk/res/android", "http://schemas.android.com/apk/res-auto"
+
+
+@native
+def test_a_layout_is_known_by_what_is_inside(tmp_path):
+    words = ["TextView", ANDROID, APP, "layout_width", "text", "1", "Enter MPIN", "other"]
+    screen = _document(_pool(words), _element(words, "TextView", [
+        (ANDROID, "layout_width", "1"), (APP, "text", "other"), (ANDROID, "text", "Enter MPIN")]))
+    table = _resource_table([("aa", "login", "r/a.xml"), ("bb", "label", "State Bank"), ("raw", "x", "r/b")])
+    apk = _apk_with(tmp_path / "a.apk", {"resources.arsc": table, "r/a.xml": screen, "r/b": screen, "assets/c": screen})
+    native_static.decode(apk, tmp_path / "a")
+    assert _screens(tmp_path / "a").count('android:text="Enter MPIN"') == 3
+    assert "State Bank" in (tmp_path / "a/res/values/strings.xml").read_text()
+
+
+def _with_manifest(path, manifest, files=()):
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("AndroidManifest.xml", manifest)
+        for name, data in dict(files).items():
+            z.writestr(name, data)
+    return path
+
+
+@native
+def test_the_manifest_is_read_the_way_android_reads_it(tmp_path):
+    words = ["manifest", "application", "package", "com.a.b", ANDROID, APP, "label", "Fake", "YONO SBI", "versionName",
+             "9.9", "1.0", "late"]
+    table = _pool(words)
+    late = [w.replace("YONO SBI", "Calculator") for w in words]
+    manifest = _document(
+        _pool(late), table,
+        _element(words, "manifest", [(APP, "versionName", "9.9"), (ANDROID, "versionName", "1.0"),
+                                     (None, "package", "com.a.b"), (ANDROID, "package", "Fake")], closed=False),
+        _element(words, "application", [(APP, "label", "Fake"), (ANDROID, "label", "YONO SBI")], closed=False),
+        _pool(late), _element(words, "application", [(ANDROID, "label", "Fake")]), _end(words, "application"),
+        _element(words, "application", [(ANDROID, "label", "Fake")]), _end(words, "manifest"),
+    )
+    facts = native_static.read_manifest(_with_manifest(tmp_path / "a.apk", manifest))
+    assert (facts.app_label, facts.version_name, facts.package_name) == ("YONO SBI", "1.0", "com.a.b")
+
+
+@native
+def test_many_string_pools_share_one_limit(tmp_path):
+    words = ["manifest", "package", "com.a.b", "x" * 100]
+    start = _element(words, "manifest", [(None, "package", "com.a.b")])
+    many = struct.pack("<HHIIIIII", 1, 28, 28 + 4 * 90_000 + 104, 90_000, 0, 256, 28 + 4 * 90_000, 0)
+    many += b"\0" * 4 * 90_000 + b"dd" + b"x" * 100 + b"\0\0"
+    apk = _with_manifest(tmp_path / "a.apk", _document(*[many] * 40, _pool(words), start))
+    with pytest.raises(native_static.NativeError, match="string pool too large"):
+        native_static.decode(apk, tmp_path / "a")
+
+
+@native
+def test_a_file_named_like_a_folder_stops_nothing(tmp_path):
+    files = {"assets/www": "<p>a", "assets/www/a.js": "'YONO SBI'", "assets/www/a.js/b.js": "'Login'", "assets/www/A.JS": "'MPIN'"}
+    native_static.decode(_apk_with(tmp_path / "a.apk", files), tmp_path / "a")
+    text = " ".join(p.read_text() for p in (tmp_path / "a/assets").rglob("*") if p.is_file())
+    assert all(word in text for word in ("YONO SBI", "Login", "MPIN"))
 
 
 @native

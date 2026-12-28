@@ -17,18 +17,36 @@ fn names_cannot_escape() {
     let dir = std::env::temp_dir().join(format!("sudarshan-test-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let root = dir.join("new");
+    let long = format!("assets/{}.js", "x".repeat(300));
+    let deep = "d/".repeat(500) + "a.js";
     for bad in [
         "../outside",
         "res/../../outside",
         "assets/..\\..\\outside",
         "res/c:outside",
         "res/CON",
-        "res/../outside",
+        "/outside",
+        &long,
+        &deep,
     ] {
         write(&root, bad, b"x").unwrap();
+        assert_eq!(fs::read(root.join(local_path(bad))).unwrap(), b"x");
     }
-    assert!(!dir.join("outside").exists() && !root.exists());
-    fs::remove_dir(dir).unwrap();
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn local_names_stay_apart_and_stay_put() {
+    assert_eq!(
+        local_path("res/layout-v21/Login 1.xml"),
+        "res/layout-v21/Login 1.xml"
+    );
+    let odd = ["a?.js", "a*.js", "nul.js", "\u{905}.js", "", "..", "a."];
+    let names: HashSet<_> = odd.map(local_path).into();
+    assert_eq!(names.len(), odd.len());
+    for name in names {
+        assert_eq!(local_path(&name), name);
+    }
 }
 #[test]
 fn size_limits() {
@@ -37,7 +55,7 @@ fn size_limits() {
     data[2] = 28;
     data[4] = 32;
     data[8..12].copy_from_slice(&500_001u32.to_le_bytes());
-    assert!(resources::pool(&data).is_err());
+    assert!(resources::Pool::parse(&data, &mut (48 * MB)).is_err());
     let mut zip = [0; 22];
     zip[0..4].copy_from_slice(b"PK\x05\x06");
     zip[10..12].copy_from_slice(&50_001u16.to_le_bytes());
@@ -118,6 +136,17 @@ fn classes_sharing_a_long_name_are_charged_for_every_copy() {
 }
 
 #[test]
+fn a_value_for_newer_phones_replaces_the_default() {
+    let config = |sdk: u8, language: u8| {
+        let mut c = [0; 56];
+        (c[0], c[8], c[24]) = (56, language, sdk);
+        resources::fit(&c)
+    };
+    assert!(config(21, 0) > config(1, 0) && config(1, 0) > config(0, 0));
+    assert!(config(0, 0) > config(0, b'h') && config(21, b'h') == 0 && config(99, 0) == 0);
+}
+
+#[test]
 fn escaped_text_is_always_valid_xml() {
     assert_eq!(
         resources::escape("a\u{1}\u{ffff}\u{fffe}<é>\n"),
@@ -127,6 +156,11 @@ fn escaped_text_is_always_valid_xml() {
 
 #[test]
 fn a_script_is_found_however_its_address_is_written() {
+    let sources = |page: &str| {
+        let mut found = vec![];
+        decode::sources(page.as_bytes(), |name| found.push(name.to_owned()));
+        found
+    };
     for (tag, name) in [
         (r#"<script src="/assets/app.js">"#, "app.js"),
         ("<SCRIPT defer SRC = 'a/b.dat?v=1#x'>", "b.dat"),
@@ -142,10 +176,18 @@ fn a_script_is_found_however_its_address_is_written() {
         (r#"<script src=" /a/my app.dat ">"#, "my app.dat"),
         ("<script\n  data-x='<'\n  src\n=\napp.dat\n>", "app.dat"),
     ] {
-        assert_eq!(script_sources(tag), [name], "{tag}");
+        assert_eq!(sources(tag), [name], "{tag}");
     }
-    assert!(script_sources("<script>src='a.js'</script><scripts src=b.js><img src=c>").is_empty());
-    let many = script_sources(&"<script src=a.js></script><script src=\"b".repeat(100_000));
+    // Decoys that move the start of the tag or of the quoted value.
+    for decoy in [
+        "<!-- <script x=\" -->",
+        "<!-- src=\" -->",
+        "<a title='<script x=\"'>",
+    ] {
+        let found = sources(&format!("{decoy}<script src=\"a.dat\"></script>"));
+        assert!(found.contains(&"a.dat".into()), "{decoy}");
+    }
+    let many = sources(&"<script src=a.js></script><script src=\"b".repeat(100_000));
     assert!(!many.is_empty());
-    script_sources(&"<script a=\"".repeat(200_000));
+    sources(&"src=\"src='src=".repeat(200_000));
 }

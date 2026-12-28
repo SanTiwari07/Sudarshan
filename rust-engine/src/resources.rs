@@ -3,7 +3,7 @@ use crate::archive::*;
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
 };
 use sudarshan_vide::resources::{File, inspect};
@@ -35,44 +35,56 @@ fn length(b: &[u8], i: &mut usize, wide: bool) -> Result<usize> {
     })
 }
 
-pub fn pool(b: &[u8]) -> Result<Vec<String>> {
-    let (ty, h, b) = chunk(b, 0)?;
-    ensure!(ty == 1, "missing string pool");
-    let n = int(b, 8)?;
-    ensure!(n <= 500_000, "string count exceeded");
-    let wide = int(b, 16)? & 256 == 0;
-    let start = int(b, 20)?;
-    // Offsets may all point at one string, and each copy needs memory of its own.
-    let mut budget = 48 * MB;
-    let mut out = Vec::new();
-    for j in 0..n {
-        let mut i = start + int(b, h + j * 4)?;
-        let len = length(b, &mut i, wide)?;
-        let bytes = if wide {
-            len * 2
-        } else {
-            length(b, &mut i, false)?
-        };
-        ensure!(bytes <= budget, "string pool too large");
-        let data = part(b, i, bytes)?;
-        let text = if wide {
-            String::from_utf16_lossy(
-                &data
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|p| u16::from_le_bytes([p[0], p[1]]))
-                    .collect::<Vec<_>>(),
-            )
-        } else {
-            String::from_utf8_lossy(data).into_owned()
-        };
-        budget = budget
-            .checked_sub(text.len() + 48)
-            .context("string pool too large")?;
-        out.push(text);
+/// The strings of a pool, one after the other.
+#[derive(Default)]
+pub struct Pool {
+    text: String,
+    ends: Vec<u32>,
+}
+
+impl Pool {
+    /// Offsets may all point at one string, and a file may hold many pools, so
+    /// what is decoded comes off `budget`.
+    pub fn parse(b: &[u8], budget: &mut usize) -> Result<Self> {
+        let (ty, h, b) = chunk(b, 0)?;
+        ensure!(ty == 1, "missing string pool");
+        let n = int(b, 8)?;
+        ensure!(n <= 500_000, "string count exceeded");
+        let wide = int(b, 16)? & 256 == 0;
+        let start = int(b, 20)?;
+        let mut pool = Self::default();
+        for j in 0..n {
+            let mut i = start + int(b, h + j * 4)?;
+            let len = length(b, &mut i, wide)?;
+            let bytes = if wide {
+                len * 2
+            } else {
+                length(b, &mut i, false)?
+            };
+            ensure!(bytes <= *budget, "string pool too large");
+            let data = part(b, i, bytes)?;
+            let before = pool.text.len();
+            if wide {
+                let units = data.as_chunks::<2>().0;
+                pool.text.extend(
+                    char::decode_utf16(units.iter().map(|&u| u16::from_le_bytes(u)))
+                        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)),
+                );
+            } else {
+                pool.text.push_str(&String::from_utf8_lossy(data));
+            }
+            *budget = budget
+                .checked_sub(pool.text.len() - before + 8)
+                .context("string pool too large")?;
+            pool.ends.push(u32::try_from(pool.text.len())?);
+        }
+        Ok(pool)
     }
-    Ok(out)
+    pub fn get(&self, id: usize) -> Result<&str> {
+        let end = *self.ends.get(id).context("invalid string id")? as usize;
+        let start = id.checked_sub(1).map_or(0, |i| self.ends[i] as usize);
+        Ok(&self.text[start..end])
+    }
 }
 pub fn get(strings: &[String], id: usize) -> Result<&str> {
     strings
@@ -81,11 +93,18 @@ pub fn get(strings: &[String], id: usize) -> Result<&str> {
         .context("invalid string id")
 }
 pub fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace(|c| !allowed(c), "")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            c if allowed(c) => out.push(c),
+            _ => {}
+        }
+    }
+    out
 }
 /// Whether XML may contain this. One that is not makes the file unreadable.
 fn allowed(c: char) -> bool {
@@ -94,7 +113,8 @@ fn allowed(c: char) -> bool {
 #[derive(Default)]
 pub struct Resources {
     names: HashMap<usize, String>,
-    values: HashMap<usize, String>,
+    /// How well the configuration fits any phone, and the value.
+    values: HashMap<usize, (usize, String)>,
     /// Values that point at another resource.
     links: HashMap<usize, usize>,
     pub files: HashMap<String, String>,
@@ -105,22 +125,32 @@ pub struct Resources {
     entries: usize,
 }
 impl Resources {
-    pub fn parse(bytes: &[u8], decode: bool) -> Result<Self> {
+    /// `stored` has the name of every file in the app. `decode` also collects
+    /// what `write` needs.
+    pub fn parse(bytes: &[u8], stored: &HashSet<&str>, decode: bool) -> Result<Self> {
         let mut r = Self {
             budget: 64 * MB,
             ..Self::default()
         };
         let (_, mut pos, b) = chunk(bytes, 0)?;
-        let mut global = Vec::new();
+        let mut global = None;
+        // For all string pools together.
+        let mut room = 48 * MB;
         while pos < b.len() {
             let (t, h, c) = chunk(b, pos)?;
             pos += c.len();
             match t {
-                1 => global = pool(c)?,
+                // Android ignores any pool after the first.
+                1 if global.is_none() => global = Some(Pool::parse(c, &mut room)?),
                 512 => {
                     let pkg = int(c, 8)?;
-                    let types = pool(c.get(int(c, 268)?..).context("type pool")?)?;
-                    let keys = pool(c.get(int(c, 276)?..).context("key pool")?)?;
+                    let mut pool = |at| {
+                        let start = c.get(int(c, at)?..).context("missing pool")?;
+                        Pool::parse(start, &mut room)
+                    };
+                    let (types, keys) = (pool(268)?, pool(276)?);
+                    let none = Pool::default();
+                    let strings = global.as_ref().unwrap_or(&none);
                     let mut p = h;
                     while p < c.len() {
                         let (kind, header, ty) = chunk(c, p)?;
@@ -129,9 +159,9 @@ impl Resources {
                             continue;
                         }
                         let idx = part(ty, 8, 1)?[0] as usize;
-                        let name = get(&types, idx.checked_sub(1).context("type")?)?;
+                        let name = types.get(idx.checked_sub(1).context("type")?)?;
                         let id = (pkg << 24) | (idx << 16);
-                        r.read_type(ty, header, id, name, (&global, &keys), decode)?;
+                        r.read_type(ty, header, id, name, (strings, &keys), stored, decode)?;
                     }
                 }
                 _ => {}
@@ -139,13 +169,15 @@ impl Resources {
         }
         Ok(r)
     }
+    #[allow(clippy::too_many_arguments)]
     fn read_type(
         &mut self,
         b: &[u8],
         header: usize,
         id: usize,
         kind: &str,
-        pools: (&[String], &[String]),
+        pools: (&Pool, &Pool),
+        stored: &HashSet<&str>,
         decode: bool,
     ) -> Result<()> {
         let (strings, keys) = pools;
@@ -153,12 +185,8 @@ impl Resources {
         let count = int(b, 12)?;
         let start = int(b, 16)?;
         let config = part(b, 20, int(b, 20)?)?;
-        let default = config
-            .get(4..)
-            .context("bad config")?
-            .iter()
-            .all(|&v| v == 0);
         let suffix = qualifier(config);
+        let fit = fit(config);
         self.entries += count;
         ensure!(self.entries <= 4_000_000, "resource count exceeded");
         for i in 0..count {
@@ -185,12 +213,12 @@ impl Resources {
             } else {
                 int(b, pos + 4)?
             };
-            let name = get(keys, k)?;
-            self.charge(name.len() + kind.len() + 32)?;
-            self.names
-                .entry(id | key)
-                .or_insert_with(|| format!("{kind}/{name}"));
-            if ef & 1 != 0 || !(decode || kind == "string") {
+            let name = keys.get(k)?;
+            if !self.names.contains_key(&(id | key)) {
+                self.charge(name.len() + kind.len() + 64)?;
+                self.names.insert(id | key, format!("{kind}/{name}"));
+            }
+            if ef & 1 != 0 {
                 continue;
             }
             let (ty, data) = if compact {
@@ -199,13 +227,18 @@ impl Resources {
                 let p = pos + word(b, pos)?;
                 (part(b, p + 3, 1)?[0] as usize, int(b, p + 4)?)
             };
+            // The type may have any name: only its number matters to Android.
+            if ty == 0 || !(decode || matches!(ty, 1 | 3)) {
+                continue;
+            }
             if ty == 3 {
-                self.charge(get(strings, data)?.len())?
+                self.charge(strings.get(data)?.len())?
             }
             let val = self.value(ty, data, strings)?;
-            self.charge(val.len())?;
-            if default || !self.values.contains_key(&(id | key)) {
-                self.values.insert(id | key, val.clone());
+            let old = self.values.get(&(id | key)).map(|v| v.0);
+            if old.is_none_or(|old| fit > 0 && fit >= old) {
+                self.charge(val.len() + if old.is_none() { 64 } else { 0 })?;
+                self.values.insert(id | key, (fit, val.clone()));
                 if ty == 1 {
                     self.links.insert(id | key, data);
                 } else {
@@ -215,26 +248,36 @@ impl Resources {
             if !decode {
                 continue;
             }
-            if kind == "layout" && ty == 3 {
+            let file = ty == 3 && (stored.contains(&*val) || val.starts_with("res/"));
+            if file {
                 // Stored anywhere, under any name, and perhaps under other kinds too.
-                self.files
-                    .insert(val.clone(), format!("res/layout{suffix}/{name}.xml"));
-            } else if kind != "string" && ty == 3 && val.contains('/') {
-                if let Some((_, ext)) = val.rsplit_once('.') {
-                    let nine = if val.ends_with(".9.png") { ".9" } else { "" };
+                let folder = format!("res/{}{suffix}", component(kind));
+                let last = val.rsplit('/').next().unwrap_or("");
+                let nine = if val.ends_with(".9.png") { ".9" } else { "" };
+                let ext = last.rsplit_once('.').map_or("", |(_, ext)| ext);
+                self.charge(val.len() + folder.len() + name.len() + 64)?;
+                if kind == "layout" {
+                    let path = format!("{folder}/{}", component(&format!("{name}.xml")));
+                    self.files.insert(val.clone(), path);
+                } else {
+                    let path = component(&format!("{name}{nine}.{ext}")).into_owned();
                     self.files
                         .entry(val.clone())
-                        .or_insert_with(|| format!("res/{kind}{suffix}/{name}{nine}.{ext}"));
+                        .or_insert_with(|| format!("{folder}/{path}"));
                 }
-            } else if matches!(kind, "string" | "color") {
+            }
+            let path = file && val.contains(['/', '.']);
+            if kind == "string" || !path && (kind == "color" || ty == 3 && !val.is_empty()) {
+                let kind = if kind == "color" { kind } else { "string" };
                 let file = format!("res/values{suffix}/{kind}s.xml");
+                let quoted = val.bytes().filter(|b| b"&<>\"".contains(b)).count();
+                self.charge(val.len() + quoted * 5 + name.len() + 32)?;
                 let line = format!(
                     "<{kind} name=\"{}\">{}</{kind}>\n",
                     escape(name),
                     escape(&val)
                 );
-                self.charge(line.len())?;
-                self.has_label |= default
+                self.has_label |= fit > 0
                     && kind == "string"
                     && (3..=64).contains(&val.trim().chars().filter(|&c| allowed(c)).count());
                 self.xml
@@ -249,8 +292,9 @@ impl Resources {
         self.budget = self.budget.checked_sub(n).context("resource size limit")?;
         Ok(())
     }
-    pub fn defines(&self, path: &str) -> bool {
-        self.xml.contains_key(path)
+    /// The files that `write` makes, in lower case.
+    pub fn paths(&self) -> HashSet<String> {
+        self.xml.keys().map(|p| p.to_ascii_lowercase()).collect()
     }
     /// What `write` puts on the disk, at least.
     pub fn size(&self) -> usize {
@@ -269,17 +313,17 @@ impl Resources {
     }
     /// The value of a resource, through any others it points at.
     pub fn resolve(&self, mut id: usize) -> Option<&str> {
-        for _ in 0..12 {
+        for _ in 0..20 {
             match self.links.get(&id) {
                 Some(next) if self.values.contains_key(next) => id = *next,
                 _ => break,
             }
         }
-        self.values.get(&id).map(String::as_str)
+        self.values.get(&id).map(|v| v.1.as_str())
     }
-    pub fn value(&self, ty: usize, data: usize, strings: &[String]) -> Result<String> {
+    pub fn value(&self, ty: usize, data: usize, strings: &Pool) -> Result<String> {
         Ok(match ty {
-            3 => get(strings, data)?.into(),
+            3 => strings.get(data)?.into(),
             1 | 2 => {
                 let prefix = if ty == 1 { '@' } else { '?' };
                 if let Some(name) = self.names.get(&data) {
@@ -301,6 +345,17 @@ impl Resources {
     }
 }
 
+/// 0 for a configuration that only some phones use. Otherwise a value with a
+/// higher number replaces one with a lower number, as on a current phone.
+pub fn fit(config: &[u8]) -> usize {
+    let sdk = word(config, 24).unwrap_or(0);
+    let other = config.iter().enumerate().skip(4);
+    let any_phone = other
+        .filter(|(i, _)| !(24..26).contains(i))
+        .all(|(_, &v)| v == 0);
+    if any_phone && sdk <= 36 { 1 + sdk } else { 0 }
+}
+
 fn qualifier(c: &[u8]) -> String {
     let mut s = String::new();
     for (i, pre) in [(8, "-"), (10, "-r")] {
@@ -309,7 +364,13 @@ fn qualifier(c: &[u8]) -> String {
             .filter(|x| x.iter().all(u8::is_ascii_alphabetic))
         {
             s.push_str(pre);
-            s.push_str(&String::from_utf8_lossy(v));
+            let v = String::from_utf8_lossy(v);
+            // One folder, however the letters are written.
+            s.push_str(&if i == 8 {
+                v.to_ascii_lowercase()
+            } else {
+                v.to_ascii_uppercase()
+            });
         }
     }
     if c.get(12) == Some(&2) {

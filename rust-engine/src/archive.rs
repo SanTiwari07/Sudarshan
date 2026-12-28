@@ -1,7 +1,8 @@
 //! APK central directory reader. Local flags and sizes are not authoritative.
 use anyhow::{Context, Result, bail, ensure};
 use flate2::read::DeflateDecoder;
-use std::{collections::HashSet, fs, io::Read, path::Path};
+use sha1::{Digest, Sha1};
+use std::{borrow::Cow, collections::HashSet, fs, io::Read, path::Path};
 
 pub const MB: usize = 1024 * 1024;
 pub fn part(b: &[u8], i: usize, n: usize) -> Result<&[u8]> {
@@ -22,6 +23,24 @@ pub struct Entry<'a> {
     data: &'a [u8],
 }
 impl Entry<'_> {
+    /// Whether this is compiled XML, whatever it is called. Android does not look
+    /// at the type in the first two bytes, only at the sizes after it.
+    pub fn is_binary_xml(&self) -> bool {
+        let mut head = [0; 8];
+        if self.method != 8 && self.data.len() == self.size {
+            let Some(start) = self.data.get(..8) else {
+                return false;
+            };
+            head.copy_from_slice(start);
+        } else if DeflateDecoder::new(self.data)
+            .read_exact(&mut head)
+            .is_err()
+        {
+            return false;
+        }
+        let size = int(&head, 4).unwrap_or(0);
+        head[2..4] == [8, 0] && size > 8 && size <= self.size
+    }
     pub fn read(&self) -> Result<Vec<u8>> {
         let raw = self.data;
         if self.method != 8 && raw.len() == self.size {
@@ -89,29 +108,56 @@ pub fn entries(b: &[u8]) -> Result<(usize, Vec<Entry<'_>>)> {
     Ok((start, files))
 }
 
-// Only write into a newly created tree. Disallow device names, alternate
-// streams, absolute names, backslashes, empty and relative components.
-pub fn write(root: &Path, name: &str, data: &[u8]) -> Result<()> {
-    if name.split('/').any(|s| {
-        let stem = s
-            .split('.')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_uppercase();
-        s.is_empty()
-            || s.ends_with(['.', ' '])
-            || s.contains(['\\', ':', '\0'])
-            || matches!(
-                stem.as_str(),
-                "AUX" | "CON" | "PRN" | "NUL" | "CONIN$" | "CONOUT$"
-            )
-            || stem.starts_with("COM") && stem.len() == 4
-            || stem.starts_with("LPT") && stem.len() == 4
-    }) {
-        return Ok(());
+/// Whether Android runs this file as the app's code.
+pub fn is_dex(name: &str) -> bool {
+    name.starts_with("classes") && !name.contains('/') && name.ends_with(".dex")
+}
+
+/// One part of a path, changed when it cannot be a file name on every system.
+pub fn component(s: &str) -> Cow<'_, str> {
+    let stem = s.split('.').next().unwrap_or("").trim();
+    let stem = stem.to_ascii_uppercase();
+    let device = matches!(
+        stem.as_str(),
+        "AUX" | "CON" | "PRN" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT"));
+    let plain = |c: u8| (c.is_ascii_graphic() || c == b' ') && !b"\\/:*?\"<>|".contains(&c);
+    if !s.is_empty()
+        && s.len() <= 100
+        && !s.ends_with(['.', ' '])
+        && !device
+        && s.bytes().all(plain)
+    {
+        return s.into();
     }
-    let path = root.join(name);
+    // The digest keeps two different names apart.
+    let mut name = format!("_{:.12}", format!("{:x}", Sha1::digest(s)));
+    if let Some((_, ext)) = s.rsplit_once('.')
+        && (1..=8).contains(&ext.len())
+        && ext.bytes().all(|c| c.is_ascii_alphanumeric())
+    {
+        name = format!("{name}.{ext}");
+    }
+    name.into()
+}
+
+/// Where a file goes below the output folder. The path never leaves that folder.
+pub fn local_path(name: &str) -> String {
+    const DEPTH: usize = 10;
+    let mut parts: Vec<_> = name.splitn(DEPTH, '/').collect();
+    // Too many folders to create: the last part names the rest.
+    let last = parts.pop().unwrap_or("");
+    let mut path = String::new();
+    for part in parts {
+        path.push_str(&component(part));
+        path.push('/');
+    }
+    path + &component(last)
+}
+
+/// Only write into a newly created tree.
+pub fn write(root: &Path, name: &str, data: &[u8]) -> Result<()> {
+    let path = root.join(local_path(name));
     fs::create_dir_all(path.parent().context("no parent")?)?;
     fs::write(path, data)?;
     Ok(())

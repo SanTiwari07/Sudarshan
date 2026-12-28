@@ -2,7 +2,10 @@ use crate::{archive::*, resources::*};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashSet},
+};
 
 #[derive(Default, Serialize)]
 struct Filter {
@@ -30,6 +33,8 @@ struct Manifest {
     app_label: String,
     permissions: Vec<String>,
     components: Vec<Component>,
+    #[serde(skip)]
+    has_application: bool,
     uri_schemes: Vec<String>,
     has_accessibility_abuse: bool,
 }
@@ -50,7 +55,11 @@ impl Manifest {
                 self.version_name = version;
                 self.version_code = a.get("versionCode").cloned();
             }
-            "application" => self.app_label = label.unwrap_or_default(),
+            // Android reads the first one only.
+            "application" if parent == "manifest" && !self.has_application => {
+                self.has_application = true;
+                self.app_label = label.unwrap_or_default();
+            }
             "uses-sdk" => {
                 self.min_sdk = a.get("minSdkVersion").cloned();
                 self.target_sdk = a.get("targetSdkVersion").cloned();
@@ -178,9 +187,34 @@ fn valid(s: &str) -> bool {
     !s.is_empty() && s.len() < 512 && s.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c))
 }
 
+/// Android goes by the number of an attribute, not by its name.
+fn known_attribute(id: usize) -> Option<&'static str> {
+    Some(match id {
+        0x0101_0001 => "label",
+        0x0101_0003 => "name",
+        0x0101_0006 => "permission",
+        0x0101_000e => "enabled",
+        0x0101_0010 => "exported",
+        0x0101_0027 => "scheme",
+        0x0101_014f => "text",
+        0x0101_0150 => "hint",
+        0x0101_020c => "minSdkVersion",
+        0x0101_0220 => "inputType",
+        0x0101_021b => "versionCode",
+        0x0101_021c => "versionName",
+        0x0101_0270 => "targetSdkVersion",
+        _ => return None,
+    })
+}
+
 pub fn decode(bytes: &[u8], res: &Resources, manifest: bool) -> Result<(String, Value)> {
     let (_, mut p, b) = chunk(bytes, 0)?;
-    let mut pool_data = vec![];
+    let mut strings = Pool::default();
+    let mut room = 16 * MB;
+    // The number of each attribute name, for the first strings of the pool.
+    let mut ids: &[u8] = &[];
+    // Text read, which may be more than what is written: some is not allowed.
+    let mut text = 0;
     let mut xml = String::new();
     let mut stack: Vec<String> = vec![];
     let mut info = Manifest::default();
@@ -198,14 +232,15 @@ pub fn decode(bytes: &[u8], res: &Resources, manifest: bool) -> Result<(String, 
         count += 1;
         ensure!(count < 150_000, "XML node limit");
         match kind {
-            1 => {
-                pool_data.clear();
-                pool_data.shrink_to_fit();
-                pool_data = pool(node)?
+            // Android takes the last ones before the first element.
+            1 if xml.is_empty() => {
+                drop(std::mem::take(&mut strings));
+                strings = Pool::parse(node, &mut room)?
             }
+            0x180 if xml.is_empty() => ids = node.get(h..).unwrap_or(&[]),
             0x102 => {
                 ensure!(stack.len() < 128, "XML depth limit");
-                let tag = get(&pool_data, int(node, h + 4)?)?;
+                let tag = strings.get(int(node, h + 4)?)?;
                 let tag = if valid(tag) { tag } else { "unknown" };
                 xml.push('<');
                 xml.push_str(tag);
@@ -217,29 +252,49 @@ pub fn decode(bytes: &[u8], res: &Resources, manifest: bool) -> Result<(String, 
                 let n = word(node, h + 12)?;
                 ensure!(n <= 1024 && stride >= 20, "bad XML attributes");
                 let mut attrs = BTreeMap::new();
+                let mut ranks = BTreeMap::new();
+                let mut seen = HashSet::new();
                 let mut texts = [None, None];
                 for j in 0..n {
                     let a = part(node, base + j * stride, 20)?;
-                    let ns = get(&pool_data, int(a, 0)?).unwrap_or_default();
-                    let key = get(&pool_data, int(a, 4)?)?.trim_start_matches("android:");
-                    if !valid(key) || attrs.contains_key(key) {
+                    let ns = strings.get(int(a, 0)?).unwrap_or_default();
+                    let index = int(a, 4)?;
+                    let known = int(ids, index * 4).ok().and_then(known_attribute);
+                    let key = strings.get(index)?;
+                    let key = known.unwrap_or(key.strip_prefix("android:").unwrap_or(key));
+                    // Of two with one name, the manifest means Android's own.
+                    let (prefix, rank) = match ns {
+                        _ if known.is_some() => ("android:", 3),
+                        "http://schemas.android.com/apk/res/android" => ("android:", 2),
+                        "" => ("", if key == "package" { 4 } else { 1 }),
+                        _ => ("app:", 0),
+                    };
+                    if !valid(key) || !seen.insert((prefix, key)) {
                         continue;
                     }
-                    let prefix = match ns {
-                        "" => "",
-                        "http://schemas.android.com/apk/res/android" => "android:",
-                        _ => "app:",
+                    let (kind, data) = (a[15] as usize, int(a, 16)?);
+                    let value = if kind == 3 {
+                        Cow::Borrowed(strings.get(data)?)
+                    } else {
+                        res.value(kind, data, &strings)?.into()
                     };
-                    let value = res.value(a[15] as usize, int(a, 16)?, &pool_data)?;
                     ensure!(value.len() <= 256 * 1024, "XML value limit");
+                    text += value.len();
+                    ensure!(text <= 16 * MB, "XML expansion limit");
                     xml.push_str(&format!(" {prefix}{key}=\"{}\"", escape(&value)));
                     ensure!(xml.len() <= 16 * MB, "XML expansion limit");
-                    let text = ["versionName", "label"].iter().position(|&k| k == key);
-                    if let Some(i) = text.filter(|_| manifest) {
-                        let linked = res.resolve(int(a, 16)?).filter(|_| a[15] == 1);
-                        texts[i] = Some(linked.unwrap_or(&value).to_owned());
+                    if !manifest || ranks.get(key).is_some_and(|&old| old >= rank) {
+                        continue;
                     }
-                    attrs.insert(key.to_string(), value);
+                    if let Some(i) = ["versionName", "label"].iter().position(|&k| k == key) {
+                        let shown = res.resolve(data).filter(|_| kind == 1);
+                        let shown = shown.unwrap_or(&value);
+                        ensure!(shown.len() <= 256 * 1024, "XML value limit");
+                        text += shown.len();
+                        texts[i] = Some(shown.to_owned());
+                    }
+                    ranks.insert(key, rank);
+                    attrs.insert(key.to_string(), value.into_owned());
                 }
                 if manifest {
                     if tag == "manifest" {
@@ -258,7 +313,13 @@ pub fn decode(bytes: &[u8], res: &Resources, manifest: bool) -> Result<(String, 
                 let name = stack.pop().context("unbalanced XML")?;
                 xml.push_str(&format!("</{name}>\n"))
             }
-            0x104 => xml.push_str(&escape(get(&pool_data, int(node, h)?)?)),
+            0x104 => {
+                let value = strings.get(int(node, h)?)?;
+                ensure!(value.len() <= 256 * 1024, "XML value limit");
+                text += value.len();
+                ensure!(text <= 16 * MB, "XML expansion limit");
+                xml.push_str(&escape(value))
+            }
             _ => {}
         }
         ensure!(xml.len() <= 16 * MB, "XML expansion limit");

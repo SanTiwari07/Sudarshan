@@ -65,7 +65,6 @@ _MOSTLY_WORDS = re.compile(r"^[A-Za-z0-9 &?!.,'’()/₹%+-]{2,60}$")
 
 #: Translations are bundled as JSON, whose strings are written the same way.
 SCRIPT_SUFFIXES = (".js", ".mjs", ".json")
-_SCRIPT_END = re.compile(r"</script", re.IGNORECASE)
 
 MAX_BUNDLE_CHARS = 16_000_000
 _MAX_STRINGS = 200_000
@@ -130,46 +129,62 @@ def plain_script(script: str) -> str:
     return as_displayed(_JS_ESCAPE.sub(_unescape, script) if "\\" in script else script)
 
 
-_MARKUP_START = re.compile(r"<!--|<script\b", re.IGNORECASE)
+_MARKUP_START = re.compile(r"<!--|</?([a-zA-Z][^\s/>]*)")
 _COMMENT_END = re.compile(r"--!?>")
-_TAG_END = re.compile(r">|=\s*([\"'])")
-
-
-def _after_tag(html: str, index: int) -> int:
-    """Where the start tag ends. A quoted value may contain ">"."""
-    while found := _TAG_END.search(html, index):
-        index = found.end()
-        if not found[1]:
-            return index
-        close = html.find(found[1], index)
-        if close < 0:
-            break
-        index = close + 1
-    return len(html)
+_SPACE = r"[ \t\n\f\r]"
+#: The rest of a start tag, attribute by attribute: a quote is a quote only
+#: straight after "=", and what it quotes may contain ">".
+_TAG_REST = re.compile(
+    rf"(?:{_SPACE}|/|[^\s/>][^\s/>=]*+"
+    rf"(?:{_SPACE}*+={_SPACE}*+(?:\"[^\"]*+\"|'[^']*+'|(?=>)|[^\s\"'>][^\s>]*+))?+)*+>"
+)
+#: Whatever is in these is text up to their end tag, even if it looks like a tag.
+_RAW_TEXT = frozenset({"script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes"})
+#: Text and tags that need no care, which is nearly all of a page.
+_PLAIN_MARKUP = re.compile(
+    rf"(?:[^<]++|</?(?!(?:{'|'.join(sorted(_RAW_TEXT))})[\s/>])[a-zA-Z]"
+    rf"(?:[^<>\"'=]++|={_SPACE}*+(?:\"[^\"<>]*+\"|'[^'<>]*+'|[^\s\"'<>=]++))*+>)*+",
+    re.IGNORECASE,
+)
+_RAW_END = {name: re.compile(rf"</{name}(?=[\s/>])", re.IGNORECASE) for name in _RAW_TEXT}
 
 
 def split_scripts(html: str) -> Tuple[str, str]:
     """
     A page's markup, without comments, and the scripts written in it.
 
-    The scripts may be the whole app. A comment is not shown, and `<script>` in
-    one does not start a script.
+    The scripts may be the whole app. The page is read as a browser reads it: a
+    comment is not shown, and `<script>` in one, or in an attribute, does not
+    start a script. In the markup every "<" and ">" belongs to a tag.
     """
     markup: List[str] = []
     scripts: List[str] = []
-    end = 0
-    while tag := _MARKUP_START.search(html, end):
+    end, length = 0, len(html)
+
+    def escaped(text: str) -> str:
+        return text.replace("<", "&lt;").replace(">", "&gt;")
+
+    while tag := _MARKUP_START.search(html, _PLAIN_MARKUP.match(html, end).end()):
         markup.append(html[end:tag.start()])
         if tag[0] == "<!--":
             close = _COMMENT_END.search(html, tag.end() - 2)  # "<!-->" is a whole one
-            end = close.end() if close else len(html)
+            end = close.end() if close else length
             continue
-        start = _after_tag(html, tag.end())
-        close = _SCRIPT_END.search(html, start)
-        # Without its tag, the text before and after a script would run together.
-        markup.append("<script>")
-        end = close.start() if close else len(html)
-        scripts.append(html[start:end])
+        rest = _TAG_REST.match(html, tag.end())
+        if not rest:  # A tag that never ends is not shown, nor is what follows.
+            end = length
+            break
+        end = rest.end()
+        markup.append(f"<{escaped(html[tag.start() + 1:end - 1])}>")
+        name = tag[1].lower()
+        if name not in _RAW_TEXT or tag[0][1] == "/":
+            continue
+        close = _RAW_END[name].search(html, end)
+        start, end = end, close.start() if close else length
+        if name == "script":
+            scripts.append(html[start:end])
+        else:
+            markup.append(escaped(html[start:end]))
     markup.append(html[end:])
     return "".join(markup), "\n".join(scripts)
 
@@ -217,7 +232,7 @@ def iter_string_literals(text: str) -> Iterator[str]:
         while cursor < length:
             char = text[cursor]
             if char == "\\":
-                cursor += 2
+                cursor += 3 if text.startswith("\r\n", cursor + 1) else 2
                 continue
             if char == quote:
                 break
@@ -300,7 +315,9 @@ def iter_code_literals(text: str) -> Iterator[str]:
         elif char in "\"'":
             cursor = index + 1
             while cursor < length and text[cursor] not in (char, "\n"):
-                cursor += 2 if text[cursor] == "\\" else 1
+                if text[cursor] == "\\":
+                    cursor += 2 if text.startswith("\r\n", cursor + 1) else 1
+                cursor += 1
             if text[cursor:cursor + 1] == char:
                 yield text[index + 1:cursor]
             index, regex_next = cursor, False

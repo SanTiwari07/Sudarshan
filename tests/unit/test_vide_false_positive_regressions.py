@@ -369,6 +369,37 @@ def _web_app(tmp_path, files):
     return extract_from_decode_dir(tmp_path).strings
 
 
+_TEN_BANKS = (
+    "State Bank of India", "HDFC Bank", "ICICI Bank", "Axis Bank", "Bank of Baroda", "Punjab National Bank",
+    "Bank of India", "Kotak Mahindra Bank", "IndusInd Bank", "Union Bank of India",
+)
+_LOGIN_LABELS = (
+    "Login", "User ID", "Password", "Enter OTP", "Mobile Number", "Forgot Password?", "Enter 6-Digit MPIN",
+    "Available Balance", "Fund Transfer",
+)
+
+
+@pytest.mark.parametrize("services, colour", [
+    (["HDFC Bank Customer Care", "HDFC Bank NetBanking"], "#004c8f"),
+    (["HDFC Bank UPI", "HDFC Bank Alerts"], "#004c8f"),
+    (["SBI UPI", "SBI NetBanking"], "#280071"),
+    (["HDFC Bank Pay", "HDFC Bank NetBanking"], "#004c8f"),
+])
+def test_an_app_that_lists_banks_may_offer_their_services(services, colour):
+    profile = UIProfile(source="t", strings=[*_LOGIN_LABELS, *_TEN_BANKS, *services], colors=[colour])
+    assert run_vide_analysis(suspect_profile=profile)["findings"] == []
+
+
+@pytest.mark.parametrize("names, bank", [
+    (["SBI YONO", "SBI Login", "HDFC Bank"], "BASE-01-SBI"),
+    (["HDFC Bank", "HDFC Bank Login", "SBI"], "BASE-02-HDFC"),
+    (["SBI YONO", "SBI Login", "HDFC Bank", "ICICI Bank", "Axis Bank", "Bank of Baroda"], "BASE-01-SBI"),
+])
+def test_the_name_of_another_bank_does_not_hide_a_fake_login(names, bank):
+    result = run_vide_analysis(suspect_profile=UIProfile(source="t", strings=[*names, *_LOGIN_LABELS]))
+    assert [f["institution_id"] for f in result["findings"]] == [bank]
+
+
 def test_empty_files_and_folders_do_not_hide_the_web_app(tmp_path):
     (tmp_path / "assets/public").mkdir(parents=True)
     dummies = {f"app/{i:03}.css": "" for i in range(100)}

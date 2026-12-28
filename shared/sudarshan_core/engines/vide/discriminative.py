@@ -170,6 +170,8 @@ class IdentityPhrase:
     #: How many of those are a title rather than a sentence (see
     #: :func:`is_title`).
     titles: int = 0
+    #: How many of the titles speak as the bank: "SBI Login", not "SBI UPI".
+    greetings: int = 0
 
     @property
     def token_count(self) -> int:
@@ -363,6 +365,7 @@ class CorpusDiscriminators:
 
         counts: Dict[str, Dict[str, int]] = {}
         titles: Dict[str, Dict[str, int]] = {}
+        greetings: Dict[str, Dict[str, int]] = {}
         found: Dict[str, Dict[str, IdentityPhrase]] = {}
         for value in suspect_strings:
             haystack = _phrase_key(value)
@@ -375,10 +378,11 @@ class CorpusDiscriminators:
                 counts[institution][phrase.key] = (
                     counts[institution].get(phrase.key, 0) + 1
                 )
-                of_bank = titles.setdefault(institution, {})
-                of_bank[phrase.key] = of_bank.get(phrase.key, 0) + is_title(
-                    phrase.key, haystack, own_words[institution]
-                )
+                title = is_title(phrase.key, haystack, own_words[institution])
+                greeting = title and is_greeting(phrase.key, haystack, own_words[institution])
+                for tally, counted in (titles, title), (greetings, greeting):
+                    of_bank = tally.setdefault(institution, {})
+                    of_bank[phrase.key] = of_bank.get(phrase.key, 0) + counted
                 found.setdefault(institution, {})[phrase.key] = phrase
                 # A string names one bank. Stop at the longest phrase it carries.
                 break
@@ -393,6 +397,7 @@ class CorpusDiscriminators:
                     weight=phrase.weight,
                     mentions=counts[institution][key],
                     titles=titles[institution][key],
+                    greetings=greetings[institution][key],
                 )
                 for key, phrase in sorted(phrases.items())
             ]
@@ -531,6 +536,26 @@ def is_title(key: str, text: str, own_words: FrozenSet[str] = frozenset()) -> bo
         return False
     return all(
         word in _TITLE_WORDS or word in own_words or word.strip("v").isdigit()
+        for word in rest
+    )
+
+
+#: Words that a bank's own app says next to its name. Any app can offer a bank's
+#: UPI, net banking or customer care.
+_GREETING_WORDS = frozenset(
+    {
+        "hello", "kyc", "log", "login", "official", "portal", "secure", "sign",
+        "signin", "verification", "verify", "welcome", "your",
+    }
+)
+
+
+def is_greeting(key: str, text: str, own_words: FrozenSet[str] = frozenset()) -> bool:
+    """Does the title ``text`` speak as the bank rather than about it?"""
+    rest = f" {text} ".replace(f" {key} ", " ", 1).split()
+    return any(
+        word in _GREETING_WORDS
+        or word in own_words and word not in _TITLE_WORDS and not word.isdigit()
         for word in rest
     )
 

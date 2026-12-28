@@ -33,13 +33,29 @@ def ui_strings(request, monkeypatch):
         '// it\'s "\nx="SBI Login"',
         'r=/["\'`]/;x="SBI Login"',
         'x=`a${b("SBI Login")}c`',
+        'x="SBI \\\r\nLogin"',
+        '/*"`\'*/x="SBI \\\r\nLogin"',
     ],
 )
 def test_label_in_a_script(ui_strings, script):
     assert "SBI Login" in ui_strings(script)
 
 
-@pytest.mark.parametrize("html", ["<p>YO<!-- -->NO SBI</p>", "<p><span>YO</span>NO SBI</p>"])
+@pytest.mark.parametrize("html", [
+    "<p>YO<!-- -->NO SBI</p>",
+    "<p><span>YO</span>NO SBI</p>",
+    "<p><cite>YO</cite><x-y>NO</x-y> SBI</p>",
+    '<p><span title=">">YO</span>NO SBI</p>',
+    "<p><span title='<'>YO</span>NO SBI</p>",
+    '<div title=">">YONO SBI</div>',
+    '<p a==">YONO SBI</p><p b=">',
+    '<p a=b=">YONO SBI</p><p b=">',
+    '<p ">YONO SBI</p><p ">',
+    '<meta content="<script>"><h1>YONO SBI</h1>',
+    '<meta content="<!--"><h1>YONO SBI</h1>',
+    '<style><p title="</style><h1>YONO SBI</h1><p class="">',
+    "<img alt=x><b>YONO SBI</b><img alt=y>",
+])
 def test_label_split_by_markup_that_does_not_show(html):
     page = f"<html><body>{html}</body></html>"
     assert "YONO SBI" in extract_html_strings(js_bundle.split_scripts(page)[0])

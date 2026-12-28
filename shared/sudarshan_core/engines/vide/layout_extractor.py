@@ -77,15 +77,20 @@ _MAX_WEB_BYTES = 256 * 1024 * 1024
 _MAX_LAYOUT_FILES = 400
 
 _HTML_TAG = re.compile(r"<[^<>]+>")
-#: Tags that change how text looks and not where it stands: "S<b>B</b>I" is "SBI".
+#: Any tag but these leaves the text around it on one line: "S<b>B</b>I" is "SBI".
 _INLINE_TAG = re.compile(
-    r"</?(?:a|abbr|b|big|bdi|bdo|em|font|i|ins|mark|small|span|strong|sub|sup|u|wbr)\b[^<>]*>",
+    r"</?(?!(?:address|article|aside|audio|blockquote|body|br|button|canvas|center|dd|details|"
+    r"dialog|dir|div|dl|dt|embed|fieldset|figcaption|figure|footer|form|frame|frameset|"
+    r"h[1-6]|head|header|hgroup|hr|html|iframe|img|input|legend|li|link|main|menu|meta|nav|"
+    r"object|ol|optgroup|option|p|picture|pre|script|search|section|select|style|summary|svg|"
+    r"table|tbody|td|textarea|tfoot|th|thead|title|tr|ul|video|xmp)[\s/>])[a-z][^<>]*>",
     re.IGNORECASE,
 )
 # Visible text a WebView renders that is not a text node: placeholders, labels
 # and submit captions all read as UI copy to a victim.
 _HTML_TEXT_ATTR = re.compile(
-    r"\b(?:placeholder|title|alt|aria-label|value|label)\s*=\s*[\"']([^\"']{3,80})[\"']",
+    r"\b(?:placeholder|title|alt|aria-label|value|label)\s*=\s*"
+    r"(?:\"([^\"]{3,80})\"|'([^']{3,80})'|([^\s\"'<>]{3,80}))",
     re.IGNORECASE,
 )
 _WS = re.compile(r"\s+")
@@ -229,7 +234,7 @@ def extract_html_strings(html: str) -> List[str]:
             found.append(text)
 
     for match in _HTML_TEXT_ATTR.finditer(html):
-        _add(match.group(1))
+        _add(next(filter(None, match.groups())))
     for text in dict.fromkeys((html, _INLINE_TAG.sub("", html))):
         for chunk in dict.fromkeys(_HTML_TAG.split(text)):
             _add(chunk)

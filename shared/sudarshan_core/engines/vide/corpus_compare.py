@@ -122,6 +122,9 @@ FULL_COPY_THRESHOLD = 0.80
 # SBI", not "10% off with SBI". There must be that many more of them than for
 # any other bank, or it is a list of banks.
 MIN_NAME_MENTIONS = 2
+
+#: An app that names this many other banks lets its user choose one.
+BANK_LIST = 3
 # Minimum evidence that this is a banking UI at all, independent of which bank.
 #
 # This is the gate that keeps a calculator app out of the report, and it does
@@ -447,6 +450,15 @@ def _attribution_score(match: Optional[CorpusMatch]) -> float:
     return match.attribution_score
 
 
+def _speaks_as(identity_hits: Dict[str, List[IdentityPhrase]]) -> str:
+    """The one bank whose name stands in greetings, when it has two titles."""
+    greeting = [bank for bank, names in identity_hits.items() if any(p.greetings for p in names)]
+    if len(greeting) != 1:
+        return ""
+    titles = sum(p.titles for p in identity_hits[greeting[0]])
+    return greeting[0] if titles >= MIN_NAME_MENTIONS else ""
+
+
 def _conflicting_evidence(
     best: CorpusMatch,
     runner_up: Optional[CorpusMatch],
@@ -571,6 +583,13 @@ def compare_against_corpus(
         key=lambda m: (round(_attribution_score(m), 6), m.institution_id),
         reverse=True,
     )
+    # The name of another bank, added once, must not take the place of the bank
+    # that the screen speaks as. A near copy shows whose app it is by itself.
+    speaker = _speaks_as(identity_hits)
+    if speaker and ranked[0].confidence < UNATTRIBUTED_THRESHOLD:
+        ranked.sort(key=lambda m: m.institution_id != speaker)
+    else:
+        speaker = ""
     best = ranked[0]
     best_attr = _attribution_score(best)
     runner_up = ranked[1] if len(ranked) > 1 else None
@@ -580,7 +599,7 @@ def compare_against_corpus(
     elif runner_up is None:
         margin = 1.0
     else:
-        margin = (best_attr - _attribution_score(runner_up)) / best_attr
+        margin = max(0.0, (best_attr - _attribution_score(runner_up)) / best_attr)
 
     # ── Decision ───────────────────────────────────────────────────────────
     # Two independent conditions. The margin asks whether this bank leads; the
@@ -594,7 +613,7 @@ def compare_against_corpus(
     )
     if best_attr <= 0.0 or not has_exclusive:
         ambiguous, reason = True, "no_exclusive_evidence"
-    elif margin < ATTRIBUTION_MARGIN:
+    elif margin < ATTRIBUTION_MARGIN and not speaker:
         ambiguous, reason = True, "margin"
     else:
         ambiguous, reason = False, ""
@@ -621,7 +640,10 @@ def compare_against_corpus(
     else:
         titles = {bank: sum(p.titles for p in names) for bank, names in identity_hits.items()}
         own_titles = titles.pop(best.institution_id, 0)
-        wears_name = own_titles - max(titles.values(), default=0) >= MIN_NAME_MENTIONS
+        lead = own_titles - max(titles.values(), default=0)
+        # An app that lists many banks offers their services too.
+        speaks = len(titles) < BANK_LIST or any(p.greetings for p in own_names)
+        wears_name = bool(speaker) or lead >= MIN_NAME_MENTIONS and speaks
     # HDFC's app has the label "HDFC Bank". Any app may show that name, so it is
     # copied text only when nearly everything else is copied too.
     names = {p.key for p in own_names}

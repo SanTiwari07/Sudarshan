@@ -216,7 +216,14 @@ fn code_literals<'a>(text: &'a str, mut emit: impl FnMut(&'a str)) {
             b'"' | b'\'' => {
                 let mut j = i + 1;
                 while j < b.len() && b[j] != c && b[j] != b'\n' {
-                    j += if b[j] == b'\\' { 2 } else { 1 };
+                    if b[j] == b'\\' {
+                        j += if b[j + 1..].starts_with(b"\r\n") {
+                            2
+                        } else {
+                            1
+                        };
+                    }
+                    j += 1;
                 }
                 if b.get(j) == Some(&c) {
                     emit(&text[i + 1..j]);
@@ -276,6 +283,7 @@ fn literals(text: &str) -> impl Iterator<Item = &str> {
             while cursor < b.len() {
                 match b[cursor] {
                     // Skips one character, which may be longer than a byte.
+                    b'\\' if b[cursor + 1..].starts_with(b"\r\n") => cursor += 3,
                     b'\\' => {
                         cursor += 1 + text[cursor + 1..].chars().next().map_or(1, char::len_utf8)
                     }
@@ -427,12 +435,16 @@ mod tests {
             "x=(a)/2;`'${b?\"\":`\"`}`;",
             "x=1/2/3;",
             "/* open */x=/[/*]\"/;",
+            "/*\"`'*/x=\"a \\\r\nb\";",
         ] {
             let script = format!("{start}t={{a:\"SBI Login\",b:`Enter MPIN`,c:'User ID'}}");
             let found = ui_strings(&script);
             for wanted in ["SBI Login", "Enter MPIN", "User ID"] {
                 assert!(found.iter().any(|f| f == wanted), "{start} {found:?}");
             }
+        }
+        for script in ["x=\"SBI \\\r\nLogin\"", "/*\"`'*/x='SBI \\\r\nLogin'"] {
+            assert_eq!(ui_strings(script), ["SBI Login"], "{script}");
         }
         assert_eq!(
             ui_strings("`Welcome ${n?`to SBI`:\"Sign In\"} Again`"),

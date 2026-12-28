@@ -204,6 +204,18 @@ def test_an_outage_of_some_services_keeps_what_they_said(sources, monkeypatch, d
             sorted(value) if field == "sources_queried" else value), field
 
 
+def test_points_taken_back_are_not_kept_because_another_service_is_down(sources, monkeypatch):
+    answers, before = _known(sources, monkeypatch)
+    answers["/files/"] = _vt(last_analysis_stats={"malicious": 0, "undetected": 60})
+    answers["/file/"] = httpx.ConnectTimeout("down")
+    tc._MEM_CACHE.clear()
+    after = tc.keep_earlier_answers(before, _look_up(["http://8.8.4.4/"]))
+    assert after["threat_score"] == before["threat_score"] - 30
+    # A record from before the details were stored still counts for what it says.
+    old = {"threat_score": 80, "sources_queried": ["AlienVault OTX"]}
+    assert tc.keep_earlier_answers(old, _look_up(["http://8.8.4.4/"]))["threat_score"] == 80
+
+
 @pytest.mark.parametrize("pulses", [[None], [{"tags": None}], [{"tags": [123]}], "x"])
 def test_an_odd_cached_answer_is_survivable(sources, monkeypatch, pulses):
     async def cached(_indicator, kind):

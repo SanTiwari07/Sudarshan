@@ -598,8 +598,15 @@ def keep_earlier_answers(earlier: Any, latest: Dict[str, Any]) -> Dict[str, Any]
     result["sources_queried"] = _distinct(_list(latest.get("sources_queried")) + kept)
     result["available"] = True
     _add_up(result)
-    # Older records have the score of a source without its details.
-    result["threat_score"] = max(result["threat_score"], _number(earlier.get("threat_score")))
+    # Older records have points without the details they came from. Points with
+    # details are counted above, and may have been taken back since.
+    explained = {field: earlier.get(field) for field in (
+        "vt_detection_ratio", "otx_pulse_count", "ioc_reputation", "sources_queried",
+    )}
+    before = {**_empty_result(), **{k: v for k, v in explained.items() if v is not None}}
+    _add_up(before)
+    if _number(earlier.get("threat_score")) > before["threat_score"] + 0.05:
+        result["threat_score"] = max(result["threat_score"], _number(earlier.get("threat_score")))
     return result
 
 

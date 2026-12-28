@@ -1261,6 +1261,26 @@ async def _release_reserved_job(job_id: str, reason: str) -> None:
         logger.error("[Upload] Could not release reserved job %s: %s", job_id, exc)
 
 
+async def store_apk(path: str, sha256: str, size: int) -> str:
+    """Copy an APK to the durable storage the workers read from; returns its key."""
+    from app.db.artifact_metadata import record_artifact
+    from sudarshan_core.storage.artifact_storage import get_storage
+
+    content_type = "application/vnd.android.package-archive"
+    object_key = f"apks/{sha256}.apk"
+    await get_storage().put_file(path, object_key, content_type=content_type)
+    await record_artifact(
+        artifact_id=f"apk_{sha256}",
+        artifact_type="original_apk",
+        object_key=object_key,
+        status="VERIFIED",
+        size_bytes=size,
+        sha256=sha256,
+        content_type=content_type,
+    )
+    return object_key
+
+
 async def _receive_apk_for_job(file: UploadFile, job_id: str) -> tuple[str, str]:
     """_receive_apk, releasing the reserved job slot if the upload is rejected."""
     try:
@@ -1339,22 +1359,8 @@ async def _receive_apk(file: UploadFile) -> tuple[str, str]:
         if str(Path(__file__).resolve().parents[2]) not in sys.path:
             sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
         
-        from sudarshan_core.storage.artifact_storage import get_storage
-        storage = get_storage()
-        object_key = f"apks/{sha256}.apk"
-        await storage.put_file(temp_path, object_key, content_type="application/vnd.android.package-archive")
+        object_key = await store_apk(temp_path, sha256, total)
 
-        from app.db.artifact_metadata import record_artifact
-        await record_artifact(
-            artifact_id=f"apk_{sha256}",
-            artifact_type="original_apk",
-            object_key=object_key,
-            status="VERIFIED",
-            size_bytes=total,
-            sha256=sha256,
-            content_type="application/vnd.android.package-archive"
-        )
-        
         # Remove the temporary spooled file since it is now in durable storage
         if temp_path:
             try:
@@ -1605,15 +1611,19 @@ async def analyze_upload_async(
 
         object_key, sha256_hash = await _receive_apk_for_job(file, job_id)
         # Use the job_id we atomically reserved
-        await enqueue(
-            job_id,
-            object_key,
-            file.filename,
-            sha256_hash,
-            analyst_id=user.get("id"),
-            skip_dynamic=skip_dynamic,
-            force=True,
-        )
+        try:
+            await enqueue(
+                job_id,
+                object_key,
+                file.filename,
+                sha256_hash,
+                analyst_id=user.get("id"),
+                skip_dynamic=skip_dynamic,
+                force=True,
+            )
+        except Exception as exc:
+            await _release_reserved_job(job_id, f"could not be queued: {type(exc).__name__}")
+            raise
 
         return AsyncJobResponse(
             job_id=job_id,

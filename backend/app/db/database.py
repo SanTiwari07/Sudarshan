@@ -358,7 +358,8 @@ async def save_case(sha256: str, result: Dict[str, Any], analyst_id: Optional[in
     # its date and its place in the list.
     created_at = result.get("created_at")
     if not isinstance(created_at, str) or not created_at:
-        created_at = datetime.now(timezone.utc).isoformat()
+        created_at = None
+    now = datetime.now(timezone.utc).isoformat()
     frs_json = json.dumps(result.get("frs_breakdown", {}), default=_as_json)
     scenario_json = json.dumps(result.get("threat_scenario_table", []), default=_as_json)
     intel_json = json.dumps(result.get("intelligence_report") or {}, default=_as_json)
@@ -367,7 +368,9 @@ async def save_case(sha256: str, result: Dict[str, Any], analyst_id: Optional[in
     # not take the whole save down - a case row with a summary is far better
     # than no case row at all.
     try:
-        raw_json = json.dumps(result, default=_as_json)
+        raw_json = json.dumps(
+            {k: v for k, v in result.items() if k not in _LIFECYCLE_FIELDS}, default=_as_json
+        )
     except Exception as exc:
         logger.warning(
             f"[DB] Could not serialise full result for {sha256[:12]}… "
@@ -403,8 +406,9 @@ async def save_case(sha256: str, result: Dict[str, Any], analyst_id: Optional[in
                frs_breakdown = EXCLUDED.frs_breakdown,
                threat_scenario_table = EXCLUDED.threat_scenario_table,
                intelligence_report = EXCLUDED.intelligence_report,
-               analyst_id = COALESCE(EXCLUDED.analyst_id, cases.analyst_id),
-               created_at = EXCLUDED.created_at,
+               -- Whoever submits the app again sees the case through their job.
+               analyst_id = COALESCE(cases.analyst_id, EXCLUDED.analyst_id),
+               created_at = COALESCE(?, cases.created_at),
                raw_result = EXCLUDED.raw_result
         """
         await db.execute(sql,
@@ -426,8 +430,9 @@ async def save_case(sha256: str, result: Dict[str, Any], analyst_id: Optional[in
                 scenario_json,
                 intel_json,
                 analyst_id,
-                created_at,
+                created_at or now,
                 raw_json,
+                created_at,
             ),
         )
         await db.commit()
@@ -762,16 +767,15 @@ def _row_to_case(row: Dict) -> Dict[str, Any]:
 
     merged = dict(raw)
     # Summary columns win: they are the indexed, queryable truth.
-    merged.update({k: v for k, v in row.items() if v is not None})
+    merged.update({k: v for k, v in row.items() if v is not None or k in _LIFECYCLE_FIELDS})
     return _with_lifecycle_defaults(merged)
 
 
-# Lifecycle columns are NULL until an analyst acts, and the merge above drops
-# NULLs so that an unset column cannot blank a value carried in raw_result.
-# These fields never appear in raw_result - the engine does not produce them -
-# so there is nothing to protect, and dropping them instead makes a caller
-# guess whether a missing key means "unset" or "not supported". Always present,
-# explicitly null.
+# Lifecycle columns are NULL until an analyst acts, and again after a case is
+# unassigned or reopened. Only the columns say what is true now, so these fields
+# are not written to raw_result, and a value that older versions left there is
+# ignored. Always present, explicitly null, so a caller need not guess whether a
+# missing key means "unset" or "not supported".
 _LIFECYCLE_FIELDS = (
     "status", "assigned_to", "closed_at",
     "analyst_verdict", "verdict_reason", "verdict_set_by", "verdict_set_at",
@@ -780,7 +784,8 @@ _LIFECYCLE_FIELDS = (
 
 def _with_lifecycle_defaults(case: Dict[str, Any]) -> Dict[str, Any]:
     for field in _LIFECYCLE_FIELDS:
-        case.setdefault(field, "OPEN" if field == "status" else None)
+        if case.get(field) is None:
+            case[field] = "OPEN" if field == "status" else None
     return case
 
 
@@ -1033,7 +1038,7 @@ async def load_analysis_job(job_id: str) -> Optional[Dict[str, Any]]:
     result = None
     if data.get("result_json"):
         try:
-            result = json.loads(data["result_json"])
+            result = json.loads(data["result_json"], parse_constant=lambda _: None)
         except json.JSONDecodeError:
             logger.warning("[DB] analysis_jobs.result_json corrupt for %s", job_id[:8])
     # This function had no return statement: it decoded result_json and then fell
@@ -1078,7 +1083,7 @@ async def get_canonical_analysis(
     data = dict(row)
     if data.get("result_json"):
         try:
-            data["result"] = json.loads(data["result_json"])
+            data["result"] = json.loads(data["result_json"], parse_constant=lambda _: None)
         except json.JSONDecodeError:
             pass
         data.pop("result_json", None)
@@ -1164,8 +1169,8 @@ async def queue_analysis(job: Dict[str, Any], force: bool = True) -> bool:
     where another worker ran it a second time.
     """
     async with _connect() as db:
-        await db.execute(
-            """
+        cur = await db.execute(
+            f"""
             INSERT INTO analysis_jobs
                 (job_id, status, sha256, analyst_id, queued_at, canonical_fingerprint)
             VALUES (?, ?, ?, ?, ?, ?)
@@ -1174,12 +1179,17 @@ async def queue_analysis(job: Dict[str, Any], force: bool = True) -> bool:
                 sha256=excluded.sha256,
                 analyst_id=excluded.analyst_id,
                 canonical_fingerprint=excluded.canonical_fingerprint
+            WHERE analysis_jobs.status NOT IN ({_SETTLED_SQL})
             """,
             (
                 job["job_id"], job["status"], job["sha256"], job.get("analyst_id"),
                 job["queued_at"], job["canonical_fingerprint"],
             ),
         )
+        if cur.rowcount == 0:
+            # Cancelled while the file was still being uploaded.
+            await db.rollback()
+            return False
         # The last result stays until the new run replaces it: earlier tickets
         # for the same app still show it.
         busy = "'QUEUED', 'PROCESSING', 'RETRYING'" + ("" if force else ", 'COMPLETED'")
@@ -1193,8 +1203,15 @@ async def queue_analysis(job: Dict[str, Any], force: bool = True) -> bool:
                 attempt_count=0, claimed_by=NULL, claimed_at=NULL,
                 lease_expires_at=NULL, last_heartbeat_at=NULL
             WHERE canonical_analyses.status NOT IN ({busy})
+               -- Nothing runs this one any more: its last worker died on the last attempt.
+               OR (canonical_analyses.status = 'PROCESSING'
+                   AND canonical_analyses.lease_expires_at < ?
+                   AND canonical_analyses.attempt_count >= canonical_analyses.max_attempts)
             """,
-            (job["canonical_fingerprint"], job["sha256"]),
+            (
+                job["canonical_fingerprint"], job["sha256"],
+                datetime.now(timezone.utc).isoformat(),
+            ),
         )
         queued = cur.rowcount > 0
         if not queued and not force:
@@ -1252,21 +1269,24 @@ async def finish_canonical_analysis(
     return ended
 
 
-async def requeue_canonical_analysis(fingerprint: str, claimed_by: str) -> None:
-    """Put back a run this worker cannot finish because the service is stopping."""
+async def requeue_runs_of_worker(claimed_by: str) -> None:
+    """Put back whatever this worker holds, because the service is stopping."""
     async with _connect() as db:
         await db.execute(
             "UPDATE canonical_analyses SET status='QUEUED', claimed_by=NULL, claimed_at=NULL, "
             "lease_expires_at=NULL, attempt_count=CASE WHEN attempt_count > 0 THEN attempt_count - 1 ELSE 0 END "
-            "WHERE fingerprint=? AND claimed_by=? AND status='PROCESSING'",
-            (fingerprint, claimed_by),
+            "WHERE claimed_by=? AND status='PROCESSING'",
+            (claimed_by,),
         )
         await db.commit()
 
 
-async def cancel_analysis_ticket(job_id: str) -> Tuple[bool, Optional[str]]:
+async def cancel_analysis_ticket(job_id: str) -> Tuple[bool, Optional[Tuple[str, str, str]]]:
     """
-    Cancel one ticket. Returns (cancelled, fingerprint of a run to stop).
+    Cancel one ticket. Returns (cancelled, the claim of a run to stop).
+
+    A claim is the fingerprint, the worker and when it took the run. The
+    fingerprint alone may name a new run of the same app a moment later.
 
     The run is stopped only when nobody else is waiting on it. Cancelling used
     to stop the shared run, so one analyst could end another's analysis.
@@ -1286,7 +1306,7 @@ async def cancel_analysis_ticket(job_id: str) -> Tuple[bool, Optional[str]]:
         ) as found:
             row = await found.fetchone()
         fingerprint = row[0] if row else None
-        stopped = 0
+        claim = None
         if fingerprint:
             cur = await db.execute(
                 "UPDATE canonical_analyses SET status='CANCELLED' WHERE fingerprint=? "
@@ -1295,9 +1315,16 @@ async def cancel_analysis_ticket(job_id: str) -> Tuple[bool, Optional[str]]:
                 f"AND status NOT IN ({_SETTLED_SQL}))",
                 (fingerprint, fingerprint),
             )
-            stopped = cur.rowcount
+            if cur.rowcount > 0:
+                async with db.execute(
+                    "SELECT fingerprint, claimed_by, claimed_at FROM canonical_analyses "
+                    "WHERE fingerprint=? AND claimed_by IS NOT NULL",
+                    (fingerprint,),
+                ) as found:
+                    row = await found.fetchone()
+                claim = (row[0], row[1], row[2]) if row else None
         await db.commit()
-    return True, fingerprint if stopped else None
+    return True, claim
 
 
 async def settle_abandoned_jobs(upload_hours: int = 6) -> int:
@@ -1412,18 +1439,22 @@ async def claim_next_canonical_job(worker_id: str, lease_seconds: int = 900) -> 
                 await db.rollback()
                 raise
 
-async def heartbeat_canonical_job(fingerprint: str, lease_seconds: int = 900) -> None:
+async def heartbeat_canonical_job(
+    fingerprint: str, claimed_by: str, lease_seconds: int = 900
+) -> bool:
+    """Extend the lease. False when this worker does not hold the run any more."""
     from datetime import timedelta
     now = datetime.now(timezone.utc)
     lease_expires = (now + timedelta(seconds=lease_seconds)).isoformat()
     now_iso = now.isoformat()
     async with _connect() as db:
-        await db.execute("""
+        cur = await db.execute("""
             UPDATE canonical_analyses
             SET last_heartbeat_at = ?, lease_expires_at = ?
-            WHERE fingerprint = ? AND status = 'PROCESSING'
-        """, (now_iso, lease_expires, fingerprint))
+            WHERE fingerprint = ? AND status = 'PROCESSING' AND claimed_by = ?
+        """, (now_iso, lease_expires, fingerprint, claimed_by))
         await db.commit()
+    return cur.rowcount > 0
 
 
 

@@ -60,6 +60,42 @@ async def test_a_second_save_keeps_the_analysts_decision(lead):
     assert (await db.get_case(SHA))["created_at"] == "2026-02-02T00:00:00+00:00"
 
 
+async def test_a_save_without_a_date_or_by_someone_else_keeps_both(lead):
+    await decided(lead)
+    other = await db.create_user("second", "x", role="analyst")
+    await db.save_case(SHA, {k: v for k, v in RESULT.items() if k != "created_at"}, analyst_id=other)
+    case = await db.get_case(SHA)
+    assert (case["created_at"], case["analyst_id"]) == (RESULT["created_at"], lead["id"])
+
+
+async def test_a_case_can_be_unassigned_and_reopened_after_it_was_saved_again(lead):
+    await decided(lead)
+    await db.set_case_status(SHA, "CLOSED")
+    case = await db.get_case(SHA)
+    assert case["closed_at"]
+    await db.save_case(SHA, case)
+    await db.assign_case(SHA, None)
+    await db.set_case_status(SHA, "OPEN")
+    case = await db.get_case(SHA)
+    assert (case["status"], case["assigned_to"], case["closed_at"]) == ("OPEN", None, None)
+
+
+async def test_a_case_can_be_assigned_by_its_shortened_hash(lead):
+    await db.save_case(SHA, RESULT, analyst_id=lead["id"])
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        answer = await client.patch(f"/api/v1/cases/{SHA[:12]}/assign", json={"assigned_to": lead["id"]})
+    assert answer.json()["sha256"] == SHA
+    assert (await db.get_case(SHA))["assigned_to"] == lead["id"]
+
+
+def test_an_apostrophe_in_a_comment_does_not_hide_a_parameter():
+    from app.db.pool import convert_qmark_to_dollar
+
+    assert convert_qmark_to_dollar("SELECT 1 -- don't?\nWHERE a = ? AND b = '--?' AND c = ?") == (
+        "SELECT 1 -- don't?\nWHERE a = $1 AND b = '--?' AND c = $2"
+    )
+
+
 async def test_opening_a_case_keeps_the_decision_and_refreshes_the_exports(lead, monkeypatch):
     await decided(lead)
     report.cache_report(SHA, dict(RESULT))

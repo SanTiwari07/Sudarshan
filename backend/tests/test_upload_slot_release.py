@@ -77,6 +77,25 @@ async def test_oversized_upload_releases_slot(client, monkeypatch):
     assert await _uploading_rows() == before
 
 
+async def test_an_upload_that_cannot_be_queued_releases_slot(client, monkeypatch, tmp_path):
+    await init_db()
+
+    async def stored(*_):
+        return "apks/x.apk"
+
+    async def broken(*_, **__):
+        raise RuntimeError("queue is down")
+
+    monkeypatch.setattr(upload, "store_apk", stored)
+    monkeypatch.setattr(upload, "enqueue", broken)
+    before = await _uploading_rows()
+    with pytest.raises(RuntimeError, match="queue is down"):
+        async with client as c:
+            await c.post("/api/v1/analyze/async",
+                         files={"file": ("a.apk", b"PK\x03\x04" + b"x" * 64, "application/octet-stream")})
+    assert await _uploading_rows() == before
+
+
 def test_dynamic_exception_becomes_structured_failure():
     out = upload._dynamic_failure_result(TimeoutError("device lock wait exceeded"))
     assert out["available"] is False

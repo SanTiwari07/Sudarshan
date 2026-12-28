@@ -189,6 +189,7 @@ async def assign_case_endpoint(
     existing = await get_case(sha256)
     if not existing:
         raise HTTPException(status_code=404, detail="Case not found")
+    sha256 = existing["sha256"]  # the address may hold a shortened hash
 
     assignee_name = None
     if req.assigned_to is not None:

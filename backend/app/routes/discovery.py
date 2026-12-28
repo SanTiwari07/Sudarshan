@@ -181,9 +181,12 @@ async def analyze_candidate(session_id: str, req: AnalyzeCandidateRequest, user:
          raise HTTPException(status_code=404, detail="Candidate file was deleted or lost.")
 
     # Reuse the exact same async analysis entrypoint contract as upload.py
+    from app.routes.upload import store_apk
+
+    object_key = await store_apk(storage_path, sha256_hash, os.path.getsize(storage_path))
     job_id = create_job(sha256_hash=sha256_hash, analyst_id=user.get("id"))
     await persist_job(job_id)
-    await enqueue(job_id, storage_path, filename, sha256_hash, analyst_id=user.get("id"))
+    await enqueue(job_id, object_key, filename, sha256_hash, analyst_id=user.get("id"))
 
     return {
         "job_id": job_id,

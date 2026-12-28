@@ -27,6 +27,7 @@ from app.auth.auth import get_current_user, require_analyst, require_soc_lead  #
 from app.db import database as db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.routes import report as report_routes  # noqa: E402
+from app.routes import upload as upload_routes  # noqa: E402
 
 # Ids are filled in by the fixture: a case may only name an existing user.
 OWNER = {"role": "analyst", "username": "owner"}
@@ -220,7 +221,7 @@ async def test_a_hash_in_capitals_names_the_same_case(as_user):
     assert (await as_user(OTHER, "GET", f"/cases/{SHA.upper()}")).status_code == 404
 
 
-async def test_a_discovery_session_belongs_to_who_started_it(as_user, tmp_path):
+async def test_a_discovery_session_belongs_to_who_started_it(as_user, tmp_path, monkeypatch):
     from app.services.discovery.models import CandidateStatus, DiscoveryCandidate, DiscoverySession
 
     apk = tmp_path / "found.apk"
@@ -243,3 +244,14 @@ async def test_a_discovery_session_belongs_to_who_started_it(as_user, tmp_path):
     assert (await as_user(OTHER, "GET", f"/cases/{SHA}")).status_code == 404
     assert (await as_user(OWNER, "GET", f"{base}/status")).json()["progress_logs"] == ["saved again"]
     assert len((await as_user(LEAD, "GET", f"{base}/results")).json()["candidates"]) == 1
+
+    # The workers read the app from the shared storage, not from this machine.
+    stored = []
+
+    async def store(path, sha256, size):
+        stored.append((path, sha256, size))
+        return f"apks/{sha256}.apk"
+
+    monkeypatch.setattr(upload_routes, "store_apk", store)
+    assert (await as_user(OWNER, "POST", f"{base}/analyze", **analyze)).status_code == 200
+    assert stored == [(str(apk), SHA, 2)]

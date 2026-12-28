@@ -206,6 +206,141 @@ async def test_slots_held_by_earlier_versions_are_freed(service):
     assert await status(job) == "done"
 
 
+async def test_a_cancel_does_not_stop_the_next_run_of_the_same_app(service, monkeypatch):
+    """The second analyst uploads between the two halves of the first one's cancel."""
+    await queue.start_workers()
+    mine = await submit()
+    await until(lambda: asyncio.sleep(0, len(service.runs) == 1))
+    cancel_ticket, theirs = queue.cancel_analysis_ticket, []
+
+    async def slow_cancel(job):
+        answer = await cancel_ticket(job)
+        theirs.append(await submit())
+        await until(lambda: asyncio.sleep(0, len(service.runs) == 2))
+        return answer
+
+    monkeypatch.setattr(queue, "cancel_analysis_ticket", slow_cancel)
+    assert await queue.cancel_job(mine)
+    service.release.set()
+    await until(lambda: ended(theirs[0]))
+    assert await status(theirs[0]) == "done"
+    assert await status(mine) == "cancelled"
+
+
+async def test_only_the_worker_that_holds_a_run_extends_its_lease(service):
+    await submit()
+    fingerprint = queue.get_analysis_fingerprint(SHA)
+    await db.claim_next_canonical_job("zombie", lease_seconds=-1)
+    await db.claim_next_canonical_job("live", lease_seconds=5)
+    before = (await db.get_canonical_analysis(fingerprint))["lease_expires_at"]
+    assert not await db.heartbeat_canonical_job(fingerprint, "zombie", 900)
+    assert (await db.get_canonical_analysis(fingerprint))["lease_expires_at"] == before
+    assert await db.heartbeat_canonical_job(fingerprint, "live", 900)
+
+
+async def test_a_database_that_stops_answering_does_not_cancel_the_job(service, monkeypatch):
+    async def broken(*_):
+        raise RuntimeError("connection dropped")
+
+    monkeypatch.setattr(queue, "LEASE_SECONDS", 2)
+    monkeypatch.setattr(queue, "HEARTBEAT_SECONDS", 1)
+    monkeypatch.setattr(queue, "heartbeat_canonical_job", broken)
+    await queue.start_workers()
+    job = await submit()
+    await until(lambda: asyncio.sleep(0, len(service.runs) == 1))
+    await until(lambda: asyncio.sleep(0, not queue._active_tasks))
+    assert await status(job) == "processing"
+    assert await db.count_pending_jobs() == 1
+
+
+async def test_a_run_cancelled_on_another_node_stops_here(service, monkeypatch):
+    monkeypatch.setattr(queue, "HEARTBEAT_SECONDS", 0.05)
+    await queue.start_workers()
+    job = await submit()
+    await until(lambda: asyncio.sleep(0, len(service.runs) == 1))
+    assert (await db.cancel_analysis_ticket(job))[0]
+    await until(lambda: asyncio.sleep(0, not queue._active_tasks))
+    assert await status(job) == "cancelled"
+
+
+async def test_uploading_again_after_the_last_crash_starts_over(service):
+    await submit()
+    for _ in range(3):
+        await db.claim_next_canonical_job("w", lease_seconds=-1)
+    again = await submit()
+    assert await db.settle_abandoned_jobs() == 0
+    service.release.set()
+    await queue.start_workers()
+    await until(lambda: ended(again))
+    assert await status(again) == "done"
+
+
+async def test_joining_a_run_that_is_not_claimed_yet_keeps_its_file(service, monkeypatch):
+    """Two uploads at once: the one that came first is stored last."""
+    async def missing(_):
+        return None
+
+    monkeypatch.setattr(artifact_metadata, "get_artifact", missing)
+    queue_analysis, second = queue.queue_analysis, []
+
+    async def slow(job, force=True):
+        if not second:
+            second.append(None)
+            second[0] = await submit()
+        return await queue_analysis(job, force=force)
+
+    monkeypatch.setattr(queue, "queue_analysis", slow)
+    first = await submit()
+    service.release.set()
+    await queue.start_workers()
+    for job in (first, second[0]):
+        await until(lambda job=job: ended(job))
+        assert await status(job) == "done"
+
+
+async def test_stopping_right_after_a_claim_puts_the_run_back(service, monkeypatch):
+    claimed = asyncio.Event()
+
+    async def stuck(_):
+        claimed.set()
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(queue, "get_analysis_jobs_by_canonical", stuck)
+    await queue.start_workers()
+    await submit()
+    await asyncio.wait_for(claimed.wait(), 10)
+    await asyncio.wait_for(queue.stop_workers(), 10)
+    found = await db.claim_next_canonical_job("restarted", lease_seconds=60)
+    assert found["attempt_count"] == 1
+
+
+async def test_a_job_cancelled_during_the_upload_stays_cancelled(service):
+    await db.reserve_job_slot_atomically("uploading", 1, 100, 100)
+    assert await queue.cancel_job("uploading")
+    await queue.enqueue("uploading", f"apks/{SHA}.apk", "a.apk", SHA, analyst_id=1)
+    assert (await db.load_analysis_job("uploading"))["status"] == "cancelled"
+    assert await db.claim_next_canonical_job("w") is None
+
+
+async def test_a_result_with_nan_can_be_polled(service):
+    job = await submit()
+    await db.finish_canonical_analysis(
+        queue.get_analysis_fingerprint(SHA), "COMPLETED", result={"score": float("nan")}
+    )
+    assert (await queue.get_job(job))["result"] == {"score": None}
+
+
+async def test_a_running_job_keeps_its_own_id(service):
+    job = await submit()
+    fingerprint = queue.get_analysis_fingerprint(SHA)
+    queue._active_telemetry[fingerprint] = {"job_id": fingerprint, "progress_pct": 40}
+    try:
+        found = await queue.get_job(job)
+        assert (found["job_id"], found["progress_pct"]) == (job, 40)
+    finally:
+        queue._active_telemetry.clear()
+
+
 async def test_a_static_only_request_stays_static_after_a_restart(service):
     job = await submit(skip_dynamic=True)
     queue._pending_objects.clear()  # what a restart does

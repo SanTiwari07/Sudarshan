@@ -20,6 +20,7 @@ import logging
 import time
 import os
 import re
+from itertools import zip_longest
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -179,17 +180,65 @@ def _empty_result() -> Dict[str, Any]:
         "suspicious_domains": [],
         "malicious_ips": [],
         "otx_pulses": [],
+        "otx_pulse_count": 0,
         "correlation_confidence": 0.0,
         "sources_queried": [],
+        # Sources with a key that were asked and gave no usable answer.
+        "sources_unavailable": [],
         "vt_hash_in_database": None,
     }
+
+
+def _dict(value: Any) -> Dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _list(value: Any) -> List[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _number(value: Any) -> float:
+    """A score a source sent, which may be text; 0 for anything else."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return min(max(number, 0.0), 100.0) if number == number else 0.0
+
+
+def _distinct(values) -> List[Any]:
+    return list(dict.fromkeys(values))
+
+
+def _vt_counts(stats: Any) -> tuple:
+    """
+    (malicious, engines that gave a verdict) from VirusTotal's statistics.
+
+    Engines that timed out, failed or cannot read this kind of file are listed
+    there too. They have no opinion, so counting them waters the ratio down.
+    """
+    counts = {
+        name: n for name, n in _dict(stats).items()
+        if isinstance(n, int) and not isinstance(n, bool) and n > 0
+    }
+    verdicts = sum(counts.get(k, 0) for k in ("malicious", "suspicious", "undetected", "harmless"))
+    return counts.get("malicious", 0), verdicts
+
+
+def _pulse_families(raw: Any) -> List[str]:
+    """OTX gives a family as text or as {"id": ..., "display_name": ...}."""
+    names = [
+        (f.get("display_name") or f.get("id")) if isinstance(f, dict) else f
+        for f in _list(raw)
+    ]
+    return _distinct(n.strip() for n in names if isinstance(n, str) and n.strip())
 
 # ─── VirusTotal ───────────────────────────────────────────────────────────────
 
 async def _vt_check_hash(sha256: str) -> Dict[str, Any]:
     """Query VirusTotal for a SHA256 hash (24h cached)."""
     vt_key = _get_vt_key()
-    if not vt_key:
+    if not vt_key or not sha256:  # live network events have no file to look up
         return {}
     cached = await _cached_lookup(sha256, "vt_hash")
     if cached is not None:
@@ -206,17 +255,17 @@ async def _vt_check_hash(sha256: str) -> Dict[str, Any]:
                 return result
             r.raise_for_status()
             data = r.json()
-            attrs = data.get("data", {}).get("attributes", {})
-            stats = attrs.get("last_analysis_stats", {})
-            results = attrs.get("last_analysis_results", {})
+            # Any of these can be null. Reading them as if they were always there
+            # raised, and the detections in the same answer were thrown away.
+            attrs = _dict(_dict(_dict(data).get("data")).get("attributes"))
+            results = _dict(attrs.get("last_analysis_results"))
 
             malicious_vendors = [
                 vendor for vendor, result in results.items()
-                if result.get("category") == "malicious"
+                if _dict(result).get("category") == "malicious"
             ]
 
-            total = sum(stats.values()) or 1
-            malicious = stats.get("malicious", 0)
+            malicious, total = _vt_counts(attrs.get("last_analysis_stats"))
 
             # Malware family - VirusTotal's OWN classification, or nothing.
             #
@@ -236,16 +285,14 @@ async def _vt_check_hash(sha256: str) -> Dict[str, Any]:
             #
             # No label means no known family. Absence of classification is not a
             # classification.
-            family = (
-                attrs.get("popular_threat_classification", {})
-                .get("suggested_threat_label")
-            )
+            family = _dict(attrs.get("popular_threat_classification")).get("suggested_threat_label")
+            family = family if isinstance(family, str) and family.strip() else None
 
             result = {
                 "found": True,
                 "malicious": malicious,
                 "total": total,
-                "ratio": malicious / total,
+                "ratio": malicious / total if total else 0.0,
                 "family": family,
                 "malicious_vendors": malicious_vendors[:5],
                 "reputation": attrs.get("reputation", 0),
@@ -277,17 +324,18 @@ async def _vt_check_url(url: str) -> Dict[str, Any]:
                 await _cache_store(url, "vt_url", result)
                 return result
             r.raise_for_status()
-            attrs = r.json().get("data", {}).get("attributes", {})
-            stats = attrs.get("last_analysis_stats", {})
-            total = sum(stats.values()) or 1
-            malicious = stats.get("malicious", 0)
+            attrs = _dict(_dict(_dict(r.json()).get("data")).get("attributes"))
+            malicious, total = _vt_counts(attrs.get("last_analysis_stats"))
             result = {
                 "found": True,
                 "url": url,
                 "malicious": malicious,
                 "total": total,
-                "ratio": malicious / total,
-                "reputation": "malicious" if malicious > 2 else "suspicious" if malicious > 0 else "clean",
+                "ratio": malicious / total if total else 0.0,
+                "reputation": (
+                    "malicious" if malicious > 2 else "suspicious" if malicious > 0
+                    else "clean" if total else "unknown"
+                ),
             }
             await _cache_store(url, "vt_url", result)
             return result
@@ -300,7 +348,7 @@ async def _vt_check_url(url: str) -> Dict[str, Any]:
 async def _otx_check_hash(sha256: str) -> Dict[str, Any]:
     """Query AlienVault OTX for file hash."""
     otx_key = _get_otx_key()
-    if not otx_key:
+    if not otx_key or not sha256:
         return {}
     cached = await _cached_lookup(sha256, "otx_hash")
     if cached is not None:
@@ -317,15 +365,16 @@ async def _otx_check_hash(sha256: str) -> Dict[str, Any]:
                 return result
             r.raise_for_status()
             data = r.json()
-            pulses = data.get("pulse_info", {}).get("pulses", [])
+            pulses = [p for p in _list(_dict(_dict(data).get("pulse_info")).get("pulses"))
+                      if isinstance(p, dict)]
             result = {
                 "found": True,
                 "pulse_count": len(pulses),
                 "pulses": [
                     {
-                        "name": p.get("name", ""),
-                        "tags": p.get("tags", [])[:3],
-                        "malware_families": p.get("malware_families", []),
+                        "name": p.get("name") or "",
+                        "tags": [t for t in _list(p.get("tags")) if isinstance(t, str)][:3],
+                        "malware_families": _pulse_families(p.get("malware_families")),
                     }
                     for p in pulses[:3]
                 ],
@@ -356,7 +405,7 @@ async def _otx_check_domain(domain: str) -> Dict[str, Any]:
                 return result
             r.raise_for_status()
             data = r.json()
-            pulses = data.get("pulse_info", {}).get("pulses", [])
+            pulses = _list(_dict(_dict(data).get("pulse_info")).get("pulses"))
             result = {
                 "found": True,
                 "domain": domain,
@@ -389,8 +438,8 @@ async def _abuseipdb_check_ip(ip: str) -> Dict[str, Any]:
                 params={"ipAddress": ip, "maxAgeInDays": 90},
             )
             r.raise_for_status()
-            d = r.json().get("data", {})
-            score = d.get("abuseConfidenceScore", 0)
+            d = _dict(_dict(r.json()).get("data"))
+            score = int(_number(d.get("abuseConfidenceScore")))
             result = {
                 "ip": ip,
                 "found": True,
@@ -448,7 +497,7 @@ def _indicator_from_string(value: str) -> Optional[str]:
     those sentences were sent to VirusTotal verbatim, burning URL quota on
     lookups that can never match and leaking arbitrary app text.
     """
-    if not value:
+    if not isinstance(value, str) or not value:
         return None
     m = _URL_TOKEN_RE.search(value)
     if m:
@@ -467,6 +516,100 @@ def _indicators(values: List[str]) -> List[str]:
         if ind and ind not in out:
             out.append(ind)
     return out
+
+
+def _add_up(result: Dict[str, Any]) -> None:
+    """Set the threat score, and what it is made of, from the answers in `result`."""
+    lines: List[str] = []
+    score = 0.0
+
+    if result["vt_detection_ratio"] > 0:
+        points = min(result["vt_detection_ratio"] * 40, 40.0)
+        score += points
+        lines.append(f"VT detection: {result['vt_detection_ratio']:.0%} (+{points:.1f})")
+
+    if result["otx_pulse_count"] > 0:
+        # Only the first three pulses are kept, so counting those capped this at 15.
+        points = min(result["otx_pulse_count"] * 5, 20.0)
+        score += points
+        lines.append(f"OTX pulses: {result['otx_pulse_count']} (+{points:.1f})")
+
+    malicious = sum(1 for ioc in result["ioc_reputation"] if ioc.get("reputation") == "malicious")
+    if malicious > 0:
+        points = min(malicious * 10, 20.0)
+        score += points
+        lines.append(f"Malicious network addresses: {malicious} (+{points:.1f})")
+
+    result["threat_score"] = min(score, 100.0)
+    if result["available"] and not lines:
+        if result.get("vt_hash_in_database") is False:
+            lines.append("VT: SHA-256 not present in VirusTotal database")
+        elif result["sha256_total"] > 0 and result["sha256_detections"] == 0:
+            lines.append(f"VT: 0/{int(result['sha256_total'])} detections (clean reputation)")
+        elif result["sources_queried"]:
+            lines.append("Threat intelligence queried — no malicious indicators matched")
+    result["threat_score_sources"] = lines
+    result["correlation_confidence"] = min(len(result["sources_queried"]) / 3, 1.0)
+
+
+#: What each source says about the file itself.
+_SOURCE_FIELDS = {
+    "VirusTotal": (
+        "vt_hash_in_database", "sha256_detections", "sha256_total", "vt_detection_ratio",
+        "vt_family", "vt_malicious_vendors",
+    ),
+    "AlienVault OTX": ("otx_pulses", "otx_pulse_count", "campaign"),
+    "AbuseIPDB": (),
+}
+
+
+def keep_earlier_answers(earlier: Any, latest: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    `latest`, with what a source said before wherever it gave no answer now.
+
+    An outage is not a new finding: 45 of 60 engines did not become 0 of 0. The
+    source stays in `sources_unavailable`, so it is asked again. A source that is
+    no longer asked, as its key was removed, does not take its answer back either.
+    """
+    earlier = _dict(earlier)
+    silent = _list(latest.get("sources_unavailable"))
+    known = [name for name in _list(earlier.get("sources_queried")) if name in _SOURCE_FIELDS]
+    answered = [name for name in _list(latest.get("sources_queried")) if name not in silent]
+    kept = [name for name in known if name not in answered]
+    if not kept:
+        return latest
+    result = {**_empty_result(), **latest}
+    for name in kept:
+        for field in _SOURCE_FIELDS[name]:
+            if earlier.get(field) is not None:
+                result[field] = earlier[field]
+    asked = {(ioc.get("source"), ioc.get("indicator")) for ioc in result["ioc_reputation"]}
+    result["ioc_reputation"] = result["ioc_reputation"] + [
+        ioc for ioc in _list(earlier.get("ioc_reputation"))
+        if isinstance(ioc, dict) and ioc.get("source") in kept
+        and (ioc.get("source"), ioc.get("indicator")) not in asked
+    ]
+    for field in ("suspicious_domains", "malicious_ips"):
+        shown = {ioc.get("indicator") for ioc in result["ioc_reputation"]}
+        result[field] = _distinct(
+            result[field] + [v for v in _list(earlier.get(field)) if v in shown]
+        )
+    result["known_family"] = (
+        result["vt_family"] or latest.get("known_family") or earlier.get("known_family")
+    )
+    result["sources_queried"] = _distinct(_list(latest.get("sources_queried")) + kept)
+    result["available"] = True
+    _add_up(result)
+    # Older records have points without the details they came from. Points with
+    # details are counted above, and may have been taken back since.
+    explained = {field: earlier.get(field) for field in (
+        "vt_detection_ratio", "otx_pulse_count", "ioc_reputation", "sources_queried",
+    )}
+    before = {**_empty_result(), **{k: v for k, v in explained.items() if v is not None}}
+    _add_up(before)
+    if _number(earlier.get("threat_score")) > before["threat_score"] + 0.05:
+        result["threat_score"] = max(result["threat_score"], _number(earlier.get("threat_score")))
+    return result
 
 
 async def correlate(
@@ -490,12 +633,12 @@ async def correlate(
     result = _empty_result()
 
     # Combine static and dynamic URLs, tracking origin
-    urls = _indicators(urls)
-    all_urls = list(urls)
-    dyn_set = set(_indicators(list(dynamic_urls or [])))
-    for d_url in dyn_set:
-        if d_url not in all_urls:
-            all_urls.append(d_url)
+    # Taken in turn, starting with what the app really contacted. The lists below
+    # are cut short to respect rate limits, and with the static ones first an app
+    # with three links in its code never had its live server looked up.
+    all_urls = _distinct(
+        u for pair in zip_longest(_indicators(dynamic_urls), _indicators(urls)) for u in pair if u
+    )
 
     # Extract domains and IPs from URLs
     domains: List[str] = []
@@ -511,6 +654,8 @@ async def correlate(
                 domains.append(host)
         except Exception:
             pass
+    # Ten links to one server are one lookup, not ten.
+    domains, ips = _distinct(domains), _distinct(ips)
 
     sources_queried: List[str] = []
     tasks = []
@@ -520,7 +665,7 @@ async def correlate(
     hash_otx_task = asyncio.create_task(_otx_check_hash(sha256))
 
     # URL VT checks (cap at 3 to stay within free tier rate limits)
-    url_vt_tasks = [asyncio.create_task(_vt_check_url(u)) for u in urls[:3]]
+    url_vt_tasks = [asyncio.create_task(_vt_check_url(u)) for u in all_urls[:3]]
 
     # Domain OTX checks
     domain_otx_tasks = [asyncio.create_task(_otx_check_domain(d)) for d in domains[:5]]
@@ -556,14 +701,16 @@ async def correlate(
         sources_queried.append("AlienVault OTX")
     if otx_hash.get("found") and otx_hash.get("pulse_count", 0) > 0:
         result["available"] = True
-        result["otx_pulses"] = otx_hash.get("pulses", [])
+        result["otx_pulses"] = [p for p in _list(otx_hash.get("pulses")) if isinstance(p, dict)]
+        result["otx_pulse_count"] = otx_hash["pulse_count"]
         # Extract family from pulses
-        for pulse in otx_hash.get("pulses", []):
-            families = pulse.get("malware_families", [])
+        # An answer in the cache can be from before this was checked on arrival.
+        for pulse in filter(lambda p: isinstance(p, dict), _list(otx_hash.get("pulses"))):
+            families = _pulse_families(pulse.get("malware_families"))
             if families and not result["known_family"]:
                 result["known_family"] = families[0]
-            for tag in pulse.get("tags", []):
-                if any(f in tag.lower() for f in ["xenomorph", "cerberus", "anubis", "drinik", "joker", "spynote"]):
+            for tag in _list(pulse.get("tags")):
+                if isinstance(tag, str) and any(f in tag.lower() for f in ["xenomorph", "cerberus", "anubis", "drinik", "joker", "spynote"]):
                     result["campaign"] = tag
 
     # ── Process URL reputation ─────────────────────────────────────────────────
@@ -613,6 +760,18 @@ async def correlate(
     if _get_abuseipdb_key() and not ips:
         result["abuseipdb_checked_empty"] = True
 
+    # An answer about a link counts as having asked, even if the file lookup failed.
+    # The file lookup is still listed as unanswered, so that it is tried again.
+    answered = set(sources_queried)
+    sources_queried = _distinct(sources_queried + [ioc["source"] for ioc in ioc_rep])
+    result["sources_unavailable"] = [
+        name for name, asked in (
+            ("VirusTotal", _get_vt_key()),
+            ("AlienVault OTX", _get_otx_key()),
+            ("AbuseIPDB", _get_abuseipdb_key() and ips),
+        ) if asked and name not in answered
+    ]
+
     result["ioc_reputation"] = ioc_rep
     if ioc_rep:
         result["available"] = True
@@ -622,39 +781,8 @@ async def correlate(
     if sources_queried:
         result["available"] = True
 
-    # ── Threat Score Calculation ───────────────────────────────────────────────
-    score_components: List[str] = []
-    threat_score = 0.0
-
-    if result["vt_detection_ratio"] > 0:
-        vt_contribution = min(result["vt_detection_ratio"] * 40, 40.0)
-        threat_score += vt_contribution
-        score_components.append(f"VT detection: {result['vt_detection_ratio']:.0%} (+{vt_contribution:.1f})")
-
-    if result["otx_pulses"]:
-        otx_contribution = min(len(result["otx_pulses"]) * 5, 20.0)
-        threat_score += otx_contribution
-        score_components.append(f"OTX pulses: {len(result['otx_pulses'])} (+{otx_contribution:.1f})")
-
-    malicious_urls = sum(1 for ioc in ioc_rep if ioc.get("reputation") == "malicious")
-    if malicious_urls > 0:
-        url_contribution = min(malicious_urls * 10, 20.0)
-        threat_score += url_contribution
-        score_components.append(f"Malicious URLs: {malicious_urls} (+{url_contribution:.1f})")
-
-    result["threat_score"] = min(threat_score, 100.0)
-    if result["available"] and not score_components:
-        if result.get("vt_hash_in_database") is False:
-            score_components.append("VT: SHA-256 not present in VirusTotal database")
-        elif result.get("sha256_total", 0) > 0 and result.get("sha256_detections", 0) == 0:
-            score_components.append(
-                f"VT: 0/{int(result['sha256_total'])} detections (clean reputation)"
-            )
-        elif sources_queried:
-            score_components.append("Threat intelligence queried — no malicious indicators matched")
-    result["threat_score_sources"] = score_components
-    result["correlation_confidence"] = min(len(sources_queried) / 3, 1.0)
-    result["sources_queried"] = list(set(sources_queried))
+    result["sources_queried"] = sources_queried
+    _add_up(result)
 
     logger.info(
         f"Threat correlation complete: score={result['threat_score']:.1f} "

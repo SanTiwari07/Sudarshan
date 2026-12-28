@@ -5,8 +5,16 @@ import pytest
 from app.services.case_intel_enrichment import should_recorrelate_threat_intel
 
 
-def test_should_recorrelate_when_unavailable_and_never_queried():
-    assert should_recorrelate_threat_intel({"available": False, "sources_queried": []}) is True
+KEYS = ("_get_vt_key", "_get_otx_key", "_get_abuseipdb_key")
+
+
+@pytest.mark.parametrize("key", [*KEYS, None])
+def test_a_case_nobody_was_asked_about_is_looked_up_once_there_is_a_key(monkeypatch, key):
+    """Without any key there is nobody to ask, and each opening saved the case again."""
+    for name in KEYS:
+        monkeypatch.setattr(f"app.services.case_intel_enrichment.{name}", lambda name=name: name == key and "k")
+    never = {"available": False, "sources_queried": []}
+    assert should_recorrelate_threat_intel(never) is (key is not None)
 
 
 def test_should_not_recorrelate_when_available(monkeypatch):
@@ -49,6 +57,7 @@ def test_enrich_case_backfills_correlation(monkeypatch):
         }
 
     monkeypatch.setattr(mod, "correlate", _fake_correlate)
+    monkeypatch.setattr(mod, "_get_vt_key", lambda: "k")
 
     updated = asyncio.run(mod.enrich_case_threat_intel(case))
     assert updated["threat_correlation"]["available"] is True

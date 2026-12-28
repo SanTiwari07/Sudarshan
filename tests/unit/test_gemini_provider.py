@@ -194,9 +194,10 @@ def test_cooldown_skips_primary_until_expiry():
 def test_legacy_env_is_primary_only(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "legacy-key")
     monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-flash")
-    monkeypatch.delenv("GEMINI_PRIMARY_API_KEY", raising=False)
-    monkeypatch.delenv("GEMINI_PRIMARY_MODEL", raising=False)
-    monkeypatch.delenv("GEMINI_FALLBACK_API_KEY", raising=False)
+    # Empty, not unset: the settings loader fills unset keys from a local .env.
+    monkeypatch.setenv("GEMINI_PRIMARY_API_KEY", "")
+    monkeypatch.setenv("GEMINI_PRIMARY_MODEL", "")
+    monkeypatch.setenv("GEMINI_FALLBACK_API_KEY", "")
     from sudarshan_core.ai.gemini_settings import load_gemini_settings
 
     settings = load_gemini_settings()

@@ -12,6 +12,16 @@ permissions:
 jobs:
   static-checks:
     runs-on: ubuntu-latest
+    services:
+      # What docker-compose.yml runs the service on.
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -36,14 +46,15 @@ jobs:
       - name: Build and test the Rust static engine
         working-directory: rust-engine
         run: |
-          cargo test --release --locked
-          cargo build --release --locked
+          cargo test --release --locked --workspace
+          cargo build --release --locked --workspace
 
       # Exclude dynamic analysis tests which require Android emulator/Frida
       - name: Run Unit Tests
         env:
           PYTHONPATH: "backend:shared"
           JWT_SECRET_KEY: "ci_secret_key"
+          SUDARSHAN_TEST_POSTGRES_URL: "postgresql://postgres:ci@localhost:5432/postgres"
           # Default is /app/uploads (the container path); the runner can't create /app.
           UPLOADS_DIR: ${{ runner.temp }}/uploads
         run: |

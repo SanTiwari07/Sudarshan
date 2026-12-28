@@ -17,7 +17,7 @@ export default function LookalikePanel({ data }: { data: FraudCardData }) {
     <Panel
       title={`Compared with the real ${copy.app}`}
       aside={
-        <Link to={`/case/${data.sha256}/evidence?section=visual`} className="text-sm font-medium text-blue-700 hover:underline">
+        <Link to={`/case/${data.sha256}/evidence?section=visual#impersonation`} className="text-sm font-medium text-blue-700 hover:underline">
           Open comparison
         </Link>
       }

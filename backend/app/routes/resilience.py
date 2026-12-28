@@ -29,6 +29,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSock
 from pydantic import BaseModel, Field
 
 from app.auth.auth import require_analyst
+from app.case_access import authorized_session_id, get_authorized_case
 from app.services.resilience_events import (
     EVT_ANTI_EVASION_COMPLETE,
     EVT_ANTI_EVASION_STEP,
@@ -149,6 +150,7 @@ async def compute_assertions(
     Exposed so the UI can recompute the matrix for a stored case without
     re-running the whole risk engine.
     """
+    session_id = await authorized_session_id(session_id, user)
     from sudarshan_core.engines.execution_assertions import build_execution_assertions
 
     matrix = build_execution_assertions(
@@ -183,9 +185,8 @@ async def get_suggestions(
     dynamic_result: Dict[str, Any] = {}
     target_packages: List[Any] = []
     try:
-        from app.db.database import get_case
-
-        case = await get_case(session_id)
+        # Another analyst's case is treated as no stored case at all.
+        case = await get_authorized_case(session_id, user)
         if case:
             dynamic_result = case.get("dynamic_result") or case.get("dynamic_analysis") or {}
             flags = case.get("static_flags") or case
@@ -242,6 +243,7 @@ async def apply_time_warp(
     user: dict = Depends(require_analyst),
 ) -> Dict[str, Any]:
     """Advance the sandbox clock and release deferred background work."""
+    session_id = await authorized_session_id(session_id, user)
     from sudarshan_core.engines.time_warp import TimeWarpEngine
 
     serial = await _run_blocking(_resolve_serial, body.device_serial)
@@ -282,6 +284,7 @@ async def seed_persona(
     user: dict = Depends(require_analyst),
 ) -> Dict[str, Any]:
     """Write a persona's contacts, SMS, call log and photos to the sandbox."""
+    session_id = await authorized_session_id(session_id, user)
     from sudarshan_core.engines.device_state_simulator import DeviceStateSimulator
 
     serial = await _run_blocking(_resolve_serial, body.device_serial)
@@ -353,6 +356,7 @@ async def run_autonomous_anti_evasion(
     hook stream attached returns ``NO_RUNTIME_TELEMETRY`` rather than a clean
     bill of health - see :mod:`sudarshan_core.engines.anti_evasion`.
     """
+    session_id = await authorized_session_id(session_id, user)
     from app.routes.runtime_api import hook_telemetry_snapshot
     from sudarshan_core.engines.anti_evasion import (
         DEFAULT_WARP_SCHEDULE,
@@ -489,6 +493,7 @@ async def get_checkpoint(
     user: dict = Depends(require_analyst),
 ) -> Dict[str, Any]:
     """Whether a resumable checkpoint exists, and what it holds."""
+    session_id = await authorized_session_id(session_id, user)
     from sudarshan_core.engines.session_manager import DynamicAnalysisSession
 
     payload = DynamicAnalysisSession.load_checkpoint(session_id)
@@ -524,6 +529,7 @@ async def restore_checkpoint(
     evidence from the durable log, so the resumed run neither repeats completed
     goals nor re-counts the evidence they produced.
     """
+    session_id = await authorized_session_id(session_id, user)
     from sudarshan_core.engines.agentic.agent_memory import AgentMemory
     from sudarshan_core.engines.agentic.goal_tracker import GoalTracker
     from sudarshan_core.engines.session_manager import DynamicAnalysisSession
@@ -589,6 +595,7 @@ async def recent_events(
     Also the fallback path when a proxy in front of the backend does not
     upgrade connections - the panels stay correct, just less immediate.
     """
+    session_id = await authorized_session_id(session_id, user)
     return {"session_id": session_id, "events": hub.history(session_id)}
 
 
@@ -610,9 +617,14 @@ async def stream_events(websocket: WebSocket, session_id: str) -> None:
     try:
         from app.auth.auth import authenticate_token
 
-        await authenticate_token(token)
+        user = await authenticate_token(token)
     except Exception:  # noqa: BLE001
         await websocket.close(code=4401, reason="Invalid or expired token")
+        return
+    try:
+        session_id = await authorized_session_id(session_id, user)
+    except HTTPException:
+        await websocket.close(code=4404, reason="Session not found")
         return
 
     await websocket.accept()
@@ -625,7 +637,7 @@ async def stream_events(websocket: WebSocket, session_id: str) -> None:
 
         while True:
             event = await queue.get()
-            if event.get("session_id") and event["session_id"] != session_id:
+            if event.get("session_id") != session_id:
                 continue
             await websocket.send_json(event)
     except WebSocketDisconnect:

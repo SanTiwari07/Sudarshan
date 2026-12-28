@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, Request
 from app.ai.gemini_client import analyze_with_llm
 from sudarshan_core.analyzers.apk_analyzer import analyze_apk
 from app.auth.auth import get_current_user, require_analyst
+from app.case_access import assert_job_visible, authorized_session_id
 from app.db.database import save_case
 from app.services.run_recorder import record_run
 from sudarshan_core.engines.classification_engine import classify_family
@@ -33,6 +34,7 @@ from sudarshan_core.engines.frida_sandbox import artifact_dir_for, get_sandbox_s
 from sudarshan_core.engines.risk_engine import calculate_risk_score
 from sudarshan_core.engines.vide.pipeline import safe_run_vide_analysis
 from sudarshan_core.engines.vide.ui_profile import UIProfile
+from sudarshan_core.async_tools import finish
 from sudarshan_core.models.schemas import (
     AnalysisResponse,
     CodeFinding,
@@ -137,6 +139,7 @@ def _flags_to_dict(flags: Any) -> Dict[str, Any]:
 
 def _build_correlation_model(raw: Dict) -> ThreatCorrelationResult:
     """Convert raw correlator dict → Pydantic model."""
+    raw = {name: value for name, value in (raw or {}).items() if value is not None}
     ioc_list = []
     for ioc in raw.get("ioc_reputation", []):
         try:
@@ -149,11 +152,17 @@ def _build_correlation_model(raw: Dict) -> ThreatCorrelationResult:
         sha256_total=raw.get("sha256_total", 0),
         vt_detection_ratio=raw.get("vt_detection_ratio", 0.0),
         vt_malicious_vendors=raw.get("vt_malicious_vendors", []),
+        vt_hash_in_database=raw.get("vt_hash_in_database"),
+        vt_family=raw.get("vt_family"),
+        otx_pulse_count=raw.get("otx_pulse_count", 0),
+        otx_pulses=raw.get("otx_pulses", []),
+        abuseipdb_checked_empty=raw.get("abuseipdb_checked_empty", False),
         ioc_reputation=ioc_list,
         known_family=raw.get("known_family"),
         campaign=raw.get("campaign"),
         threat_score=raw.get("threat_score", 0.0),
         sources_queried=raw.get("sources_queried", []),
+        sources_unavailable=raw.get("sources_unavailable") or [],
         correlation_confidence=raw.get("correlation_confidence", 0.0),
         suspicious_domains=raw.get("suspicious_domains", []),
         malicious_ips=raw.get("malicious_ips", []),
@@ -164,6 +173,7 @@ def _build_correlation_model(raw: Dict) -> ThreatCorrelationResult:
 def _build_dynamic_analysis_model(dynamic_result: Optional[Dict]) -> Optional[DynamicAnalysisResult]:
     if not dynamic_result:
         return None
+    dynamic_result = {name: value for name, value in dynamic_result.items() if value is not None}
     bfci_ev = dynamic_result.get("bfci_evidence", [])
     if not isinstance(bfci_ev, list):
         bfci_ev = []
@@ -410,19 +420,19 @@ async def _persist_and_index(
         logger.warning(f"[RAG] Investigation indexing failed (non-critical): {e}")
 
 
-def _coerce_manifest_findings(raw: Any) -> list:
+def _coerce_findings(raw: Any, model: type) -> list:
     """
-    `_build_response` reads `.title` off each manifest finding, so plain dicts
-    from the engine must become ManifestFinding models. Malformed entries are
-    dropped rather than allowed to abort the whole analysis.
+    `_build_response` reads `.title` off each finding, so plain dicts from the
+    engine must become models. Malformed entries are dropped rather than
+    allowed to abort the whole analysis.
     """
     out = []
     for item in raw or []:
-        if isinstance(item, ManifestFinding):
+        if isinstance(item, model):
             out.append(item)
         elif isinstance(item, dict):
             try:
-                out.append(ManifestFinding(**item))
+                out.append(model(**item))
             except Exception:
                 continue
     return out
@@ -467,10 +477,18 @@ async def _enrich_engine_result(
         "indian_bank_packages_found": result.get("indian_bank_packages_found", []),
         "obfuscation_score": result.get("obfuscation_score", 0.0),
         "has_reflection": result.get("has_reflection", False),
-        "has_concealed_payload": (result.get("frs_breakdown") or {}).get("concealed_payload", False),
+        "has_concealed_payload": bool(
+            result.get("has_concealed_payload")
+            or (result.get("frs_breakdown") or {}).get("concealed_payload", False)
+        ),
+        "concealment_evidence": result.get("concealment_evidence") or [],
+        "limited_static_visibility": result.get("limited_static_visibility", False),
+        "has_device_admin": result.get("has_device_admin", False),
+        "has_dynamic_code_loading": result.get("has_dynamic_code_loading", False),
     }
     result["dangerous_apis_found_raw"] = flags_dict["dangerous_apis_found"]
-    result["manifest_findings"] = _coerce_manifest_findings(result.get("manifest_findings"))
+    result["manifest_findings"] = _coerce_findings(result.get("manifest_findings"), ManifestFinding)
+    result["code_findings"] = _coerce_findings(result.get("code_findings"), CodeFinding)
     result["dangerous_perms"] = _coerce_dangerous_permissions(result.get("dangerous_perms"))
 
     # What the sandbox did TO the device, for the fraud-card banner. Derived
@@ -527,7 +545,10 @@ async def _enrich_engine_result(
                 "recommended_action": result.get("recommended_action"),
                 "frs_breakdown": result.get("frs_breakdown") or {},
                 "threat_scenario_table": result.get("threat_scenario_table") or [],
-                "evidence": result.get("evidence") or [],
+                # The engine sends its findings inside risk_explanation. Asking
+                # only for "evidence" gave the AI summary none at all.
+                "evidence": result.get("evidence")
+                or ((result.get("risk_explanation") or {}).get("evidence_lines") or [])[:12],
             },
             correlation=result.get("threat_correlation") or {},
             dynamic=result.get("dynamic_result"),
@@ -679,7 +700,11 @@ async def _run_local_analysis_pipeline(
         timer.stage_started("NATIVE_ANALYSIS", "Androguard static analyzer")
         try:
             out = await asyncio.to_thread(analyze_apk, temp_path)
-            timer.stage_completed("NATIVE_ANALYSIS")
+            static_err = getattr(out, "error", None)
+            if static_err:
+                timer.stage_failed("NATIVE_ANALYSIS", static_err)
+            else:
+                timer.stage_completed("NATIVE_ANALYSIS")
             return out
         except Exception as e:
             timer.stage_failed("NATIVE_ANALYSIS", str(e))
@@ -741,19 +766,19 @@ async def _run_local_analysis_pipeline(
     all_permissions = list(androguard_output.permissions or [])
     flags_dict = _flags_to_dict(androguard_output.flags)
     suspicious_strings = list(androguard_output.suspicious_strings or [])
+    certificate = androguard_output.certificate
 
     if mobsf_report:
         analysis_mode = "androguard+mobsf"
-        package_name = mobsf_report.get("package_name") or package_name
-        mobsf_perms = _mobsf.get_all_permissions(mobsf_report)
-        if mobsf_perms:
-            all_permissions = mobsf_perms
-        flags_dict = {**flags_dict, **_mobsf.extract_flags(mobsf_report)}
-        dangerous_perms = mobsf_report.get("dangerous_permissions", [])
+        package_name = _mobsf.merge_package(package_name, mobsf_report)
+        all_permissions = _mobsf.merge_permissions(all_permissions, mobsf_report)
+        flags_dict = _mobsf.merge_flags(flags_dict, mobsf_report)
         activities = mobsf_report.get("activities", [])[:20]
         services_list = mobsf_report.get("services", [])[:10]
         receivers = mobsf_report.get("receivers", [])[:10]
-        certificate = mobsf_report.get("certificate", {})
+        # MobSF describes the certificate in prose, without the fingerprint the
+        # signer check compares, so it adds to our own fields.
+        certificate = {**(mobsf_report.get("certificate") or {}), **certificate}
         domains = mobsf_report.get("domains", {})
         hardcoded_secrets = mobsf_report.get("hardcoded_secrets", [])
         appsec_score = mobsf_report.get("appsec_score")
@@ -782,6 +807,7 @@ async def _run_local_analysis_pipeline(
         logger.info(f"MobSF analysis complete: pkg={package_name}")
     else:
         logger.info("Using Androguard for package metadata")
+    dangerous_perms = MobSFClient.dangerous_permissions(all_permissions, mobsf_report)
 
     # ── STEP 1.5a: Apply APKTool + JADX Enrichment ──
     if apktool_result and apktool_result.available:
@@ -1005,7 +1031,8 @@ async def _run_local_analysis_pipeline(
         try:
             from sudarshan_core.visual_evidence.enrich import enrich_visual_evidence_artifact
 
-            enrich_visual_evidence_artifact(
+            await asyncio.to_thread(
+                enrich_visual_evidence_artifact,
                 Path(dynamic_result["artifact_dir"]),
                 analysis_id=sha256_hash,
                 package_name=package_name or "",
@@ -1056,6 +1083,7 @@ async def _run_local_analysis_pipeline(
         or (getattr(androguard_output, "app_label", "") if androguard_output else "")
         or package_name
     )
+    static_error = getattr(androguard_output, "error", None) if androguard_output else None
     result = {
         "sha256": sha256_hash,
         "package_name": package_name,
@@ -1091,6 +1119,12 @@ async def _run_local_analysis_pipeline(
         "has_system_alert_window": flags_dict.get("has_system_alert_window", False),
         "obfuscation_score": flags_dict.get("obfuscation_score", 0.0),
         "has_reflection": flags_dict.get("has_reflection", False),
+        "indian_bank_packages_found": flags_dict.get("indian_bank_packages_found", []),
+        "has_concealed_payload": flags_dict.get("has_concealed_payload", False),
+        "concealment_evidence": flags_dict.get("concealment_evidence", []),
+        "limited_static_visibility": flags_dict.get("limited_static_visibility", False),
+        "has_device_admin": flags_dict.get("has_device_admin", False),
+        "has_dynamic_code_loading": flags_dict.get("has_dynamic_code_loading", False),
         "threat_correlation": correlation_raw,
         "dynamic_available": bool(
             dynamic_result
@@ -1132,6 +1166,7 @@ async def _run_local_analysis_pipeline(
             "suspicious_resources": apktool_result.suspicious_resources if apktool_result and apktool_result.available else [],
             "obfuscated_resource_count": apktool_result.obfuscated_resource_count if apktool_result and apktool_result.available else 0,
             "decoded_manifest_available": bool(apktool_result and apktool_result.decoded_manifest_xml),
+            **({"error": apktool_result.error} if apktool_result and apktool_result.error else {}),
         } if apktool_result else None,
         "jadx_enrichment": {
             "available": jadx_result.available if jadx_result else False,
@@ -1140,7 +1175,7 @@ async def _run_local_analysis_pipeline(
             "decompiled_class_count": jadx_result.decompiled_class_count if jadx_result and jadx_result.available else 0,
         } if jadx_result else None,
         "analysis_completeness": {
-            "static_androguard": True,
+            "static_androguard": not bool(static_error),
             "static_apktool": bool(apktool_result and apktool_result.available),
             "static_jadx": bool(jadx_result and jadx_result.available),
             "static_mobsf": mobsf_report is not None,
@@ -1148,6 +1183,7 @@ async def _run_local_analysis_pipeline(
             "dynamic_frida": bool(dynamic_result and dynamic_result.get("available")),
             "threat_correlation": bool(correlation_raw and correlation_raw.get("available")),
             "vide_ui": bool(isinstance(vide_result, dict) and vide_result.get("visual_impersonation_detected")),
+            **({"static_error": static_error} if static_error else {}),
         },
     }
 
@@ -1233,6 +1269,26 @@ async def _release_reserved_job(job_id: str, reason: str) -> None:
         logger.error("[Upload] Could not release reserved job %s: %s", job_id, exc)
 
 
+async def store_apk(path: str, sha256: str, size: int) -> str:
+    """Copy an APK to the durable storage the workers read from; returns its key."""
+    from app.db.artifact_metadata import record_artifact
+    from sudarshan_core.storage.artifact_storage import get_storage
+
+    content_type = "application/vnd.android.package-archive"
+    object_key = f"apks/{sha256}.apk"
+    await get_storage().put_file(path, object_key, content_type=content_type)
+    await record_artifact(
+        artifact_id=f"apk_{sha256}",
+        artifact_type="original_apk",
+        object_key=object_key,
+        status="VERIFIED",
+        size_bytes=size,
+        sha256=sha256,
+        content_type=content_type,
+    )
+    return object_key
+
+
 async def _receive_apk_for_job(file: UploadFile, job_id: str) -> tuple[str, str]:
     """_receive_apk, releasing the reserved job slot if the upload is rejected."""
     try:
@@ -1242,6 +1298,10 @@ async def _receive_apk_for_job(file: UploadFile, job_id: str) -> tuple[str, str]
         raise
     except Exception as exc:
         await _release_reserved_job(job_id, f"upload failed: {type(exc).__name__}")
+        raise
+    except asyncio.CancelledError:
+        # The client went away. This task may be cancelled again while it waits.
+        await finish(_release_reserved_job(job_id, "upload cancelled"))
         raise
 
 
@@ -1297,9 +1357,10 @@ async def _receive_apk(file: UploadFile) -> tuple[str, str]:
                         detail=f"APK exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.",
                     )
 
-                hasher.update(chunk)
-                # Blocking write - must not run on the event loop.
-                await asyncio.to_thread(tmp.write, chunk)
+                # Hashing and writing 8 MB both hold up every other request if
+                # they run on the event loop.
+                # A thread cannot be cancelled, so the file stays open until it ends.
+                await finish(asyncio.to_thread(lambda: (hasher.update(chunk), tmp.write(chunk))))
 
             if first:
                 raise HTTPException(status_code=400, detail="Empty upload.")
@@ -1311,22 +1372,8 @@ async def _receive_apk(file: UploadFile) -> tuple[str, str]:
         if str(Path(__file__).resolve().parents[2]) not in sys.path:
             sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
         
-        from sudarshan_core.storage.artifact_storage import get_storage
-        storage = get_storage()
-        object_key = f"apks/{sha256}.apk"
-        await storage.put_file(temp_path, object_key, content_type="application/vnd.android.package-archive")
+        object_key = await store_apk(temp_path, sha256, total)
 
-        from app.db.artifact_metadata import record_artifact
-        await record_artifact(
-            artifact_id=f"apk_{sha256}",
-            artifact_type="original_apk",
-            object_key=object_key,
-            status="VERIFIED",
-            size_bytes=total,
-            sha256=sha256,
-            content_type="application/vnd.android.package-archive"
-        )
-        
         # Remove the temporary spooled file since it is now in durable storage
         if temp_path:
             try:
@@ -1336,7 +1383,7 @@ async def _receive_apk(file: UploadFile) -> tuple[str, str]:
             
         return object_key, sha256
 
-    except Exception:
+    except BaseException:  # A cancelled upload leaves nothing behind either.
         if temp_path:
             try:
                 os.remove(temp_path)
@@ -1392,7 +1439,7 @@ def _build_response(result: Dict[str, Any], job_id: Optional[str] = None) -> Ana
 
     scenario_rows = [
         ThreatScenarioRow(**row)
-        for row in result.get("threat_scenario_table", [])
+        for row in result.get("threat_scenario_table") or []
     ]
 
     dynamic_result = result.get("dynamic_result")
@@ -1411,6 +1458,9 @@ def _build_response(result: Dict[str, Any], job_id: Optional[str] = None) -> Ana
         ai_confidence_multiplier=result["ai_confidence_multiplier"],
         final_risk_score=result["final_risk_score"],
         risk_band=result["risk_band"],
+        verdict=result.get("verdict") or result["risk_band"],
+        execution_assertions=result.get("execution_assertions"),
+        incomplete_exercise=bool(result.get("incomplete_exercise")),
         confidence=result.get("confidence", 70.0),
         recommended_action=result.get("recommended_action", ""),
         frs_breakdown=frs_model,
@@ -1424,6 +1474,9 @@ def _build_response(result: Dict[str, Any], job_id: Optional[str] = None) -> Ana
         has_system_alert_window=result["has_system_alert_window"],
         obfuscation_score=result.get("obfuscation_score", 0.0),
         has_reflection=result.get("has_reflection", False),
+        has_concealed_payload=bool(result.get("has_concealed_payload")),
+        concealment_evidence=result.get("concealment_evidence") or [],
+        indian_bank_packages_found=result.get("indian_bank_packages_found") or [],
         threat_correlation=_build_correlation_model(result["threat_correlation"]),
         dynamic_analysis=_build_dynamic_analysis_model(dynamic_result),
         dynamic_available=result["dynamic_available"],
@@ -1571,15 +1624,19 @@ async def analyze_upload_async(
 
         object_key, sha256_hash = await _receive_apk_for_job(file, job_id)
         # Use the job_id we atomically reserved
-        await enqueue(
-            job_id,
-            object_key,
-            file.filename,
-            sha256_hash,
-            analyst_id=user.get("id"),
-            skip_dynamic=skip_dynamic,
-            force=True,
-        )
+        try:
+            await enqueue(
+                job_id,
+                object_key,
+                file.filename,
+                sha256_hash,
+                analyst_id=user.get("id"),
+                skip_dynamic=skip_dynamic,
+                force=True,
+            )
+        except Exception as exc:
+            await _release_reserved_job(job_id, f"could not be queued: {type(exc).__name__}")
+            raise
 
         return AsyncJobResponse(
             job_id=job_id,
@@ -1598,7 +1655,8 @@ async def job_status(job_id: str, user: dict = Depends(require_analyst)):
     """Poll the status of an async analysis job."""
     job = await get_job(job_id)
     if not job:
-        raise HTTPException(status_code=404, detail=f"Job {job_id} not found.")
+        raise HTTPException(status_code=404, detail="Job not found.")
+    assert_job_visible(user, job)
 
     response: Dict[str, Any] = {
         "job_id": job_id,
@@ -1629,9 +1687,15 @@ async def cancel_analysis_job(job_id: str, user: dict = Depends(require_analyst)
     from app.workers.analysis_queue import cancel_job
     job = await get_job(job_id)
     if not job:
-        raise HTTPException(status_code=404, detail=f"Job {job_id} not found.")
+        raise HTTPException(status_code=404, detail="Job not found.")
+    assert_job_visible(user, job)
 
-    await cancel_job(job_id)
+    if not await cancel_job(job_id):
+        return {
+            "job_id": job_id,
+            "status": job["status"],
+            "message": "The analysis had already ended.",
+        }
     return {
         "job_id": job_id,
         "status": "cancelled",
@@ -1662,6 +1726,7 @@ async def sandbox_debug(case_id: str, user: dict = Depends(require_analyst)):
     reachable with any analyst token. Look the tracker up; do not mint one.
     """
     from sudarshan_core.engines.pipeline_state import peek_tracker
+    case_id = await authorized_session_id(case_id, user)
     tracker = peek_tracker(case_id)
     if tracker is None:
         raise HTTPException(

@@ -61,12 +61,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
 from sudarshan_core.engines.vide.color_match import (
     IDENTICAL_DELTA_E,
     color_distance,
     is_brand_color,
+    nearest_colors,
 )
 
 #: ΔE₂₀₀₀ bounds for the *attribution* colour curve, deliberately tighter than
@@ -108,6 +109,27 @@ EXCLUSIVE_DF = 1
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
 
+#: Labels any app may show. Only one baseline happens to have each, so counting
+#: banks alone would call it that bank's own: a mail app has "All accounts", and
+#: "Sign in" with "Remember me" is every login page there is.
+_COMMON_LABELS = frozenset(
+    {
+        "all accounts", "amazon", "any qr", "apply", "apply now", "av", "bills",
+        "cards", "details", "enter id", "enter mpin to login",
+        "enter registered mobile number", "experience", "explore", "fd rd",
+        "forgot", "forgot password", "forgot pin", "invest", "login password",
+        "login to continue", "login to your account", "login with user id",
+        "login with your user id", "mini statement", "money",
+        "new user register", "open a digital account", "pay cards",
+        "please log in to continue", "pre approved personal loan",
+        "register now", "remember me", "salary credit", "scan qr", "sign in",
+        "statement", "statements", "to access your account", "transfer money",
+        "trouble login", "username", "username or mobile number",
+        "view all transactions", "view details", "view statement",
+        "view statements",
+    }
+)
+
 
 def discriminative_weight(df: int, corpus_size: int) -> float:
     """
@@ -137,12 +159,19 @@ class IdentityPhrase:
     key: str
     #: Human-readable original, for evidence lines ("Bank of India").
     display: str
-    #: Where it came from: ``app_name`` | ``bank`` | ``shortcode`` | ``package``.
+    #: Where it came from: ``app_name`` | ``bank`` | ``shortcode`` | ``package``,
+    #: ``alias`` for the app name with its spaces moved, or ``sector`` for a bank
+    #: whose name is made of ordinary words.
     origin: str
     weight: float = 1.0
     #: How many distinct suspect strings carried this phrase. Zero on a phrase
     #: that came from the corpus rather than from a match.
     mentions: int = 0
+    #: How many of those are a title rather than a sentence (see
+    #: :func:`is_title`).
+    titles: int = 0
+    #: How many of the titles speak as the bank: "SBI Login", not "SBI UPI".
+    greetings: int = 0
 
     @property
     def token_count(self) -> int:
@@ -157,9 +186,9 @@ class IdentityPhrase:
         evidence when a suspect leaks one, but no clone renders them, so they
         must not sit in the denominator of a coverage score - a bank with four
         package aliases would otherwise be structurally harder to attribute to
-        than one with none.
+        than one with none. Other spellings of a name are not further names.
         """
-        return self.origin != "package"
+        return self.origin not in ("package", "alias", "sector")
 
 
 @dataclass
@@ -242,6 +271,7 @@ class CorpusDiscriminators:
         label_df = _document_frequency(
             {k: set(v) for k, v in label_sets.items()}
         )
+        label_df.update(dict.fromkeys(_COMMON_LABELS, self._size))
         signature_df = _document_frequency(
             {k: set(v) for k, v in signature_sets.items()}
         )
@@ -328,21 +358,31 @@ class CorpusDiscriminators:
         # Longest phrase first: "union bank of india" is tested before "bank of
         # india", and the shorter one never sees the string.
         candidates.sort(key=lambda pair: (-len(pair[1].key), pair[0], pair[1].key))
+        own_words = {
+            institution: frozenset(w for p in entry.identity for w in p.key.split())
+            for institution, entry in self._by_institution.items()
+        }
 
         counts: Dict[str, Dict[str, int]] = {}
+        titles: Dict[str, Dict[str, int]] = {}
+        greetings: Dict[str, Dict[str, int]] = {}
         found: Dict[str, Dict[str, IdentityPhrase]] = {}
         for value in suspect_strings:
             haystack = _phrase_key(value)
             if not haystack:
                 continue
-            padded = f" {haystack} "
             for institution, phrase in candidates:
-                if f" {phrase.key} " not in padded:
+                if not names_bank(phrase.key, phrase.origin, value, haystack):
                     continue
                 counts.setdefault(institution, {})
                 counts[institution][phrase.key] = (
                     counts[institution].get(phrase.key, 0) + 1
                 )
+                title = is_title(phrase.key, haystack, own_words[institution])
+                greeting = title and is_greeting(phrase.key, haystack, own_words[institution])
+                for tally, counted in (titles, title), (greetings, greeting):
+                    of_bank = tally.setdefault(institution, {})
+                    of_bank[phrase.key] = of_bank.get(phrase.key, 0) + counted
                 found.setdefault(institution, {})[phrase.key] = phrase
                 # A string names one bank. Stop at the longest phrase it carries.
                 break
@@ -356,6 +396,8 @@ class CorpusDiscriminators:
                     origin=phrase.origin,
                     weight=phrase.weight,
                     mentions=counts[institution][key],
+                    titles=titles[institution][key],
+                    greetings=greetings[institution][key],
                 )
                 for key, phrase in sorted(phrases.items())
             ]
@@ -405,7 +447,7 @@ def _identity_document_frequency(baselines: Sequence["object"]) -> Dict[str, int
     """df over identity phrases, so a name two banks share is down-weighted."""
     frequency: Dict[str, int] = {}
     for baseline in baselines:
-        for key in {p for p in _raw_identity_keys(baseline)}:
+        for key in _raw_identity_keys(baseline):
             frequency[key] = frequency.get(key, 0) + 1
     return frequency
 
@@ -447,35 +489,96 @@ _GENERIC_IDENTITY_WORDS = frozenset(
 _MIN_SHORTCODE_CHARS = 3
 
 
-def _raw_identity_keys(baseline: "object") -> List[str]:
-    """Candidate identity phrases for one baseline, before weighting."""
-    keys: List[str] = []
-    for value in _identity_sources(baseline):
+def _raw_identity_keys(baseline: "object") -> Dict[str, Tuple[str, str]]:
+    """
+    Candidate identity phrases for one baseline, before weighting, each with
+    where it came from and how it is written.
+    """
+    keys: Dict[str, Tuple[str, str]] = {}
+    for origin, value in _identity_sources(baseline):
         key = _phrase_key(value)
         if key and _is_identifying(key):
-            keys.append(key)
+            keys.setdefault(key, (origin, value))
+        elif origin == "bank" and len(key.split()) >= 3:
+            keys.setdefault(key, ("sector", value))
+        if origin == "app_name" and key in keys:
+            for spelling in (key.replace(" ", ""), _phrase_key(_CAMEL_RE.sub(" ", value))):
+                keys.setdefault(spelling, ("alias", value))
     return keys
 
 
-def _identity_sources(baseline: "object") -> List[str]:
+#: "IndusMobile" is also written "Indus Mobile", and "BOI Mobile" "BOIMobile".
+_CAMEL_RE = re.compile(r"(?<=[a-z])(?=[A-Z0-9])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+#: What surrounds a bank's name where an app presents itself: "Welcome to",
+#: "Net Banking", "Customer Care". "Cashback on HDFC Bank Cards" only mentions
+#: it, and so do "Powered by Axis Bank" and "Pay with HDFC Bank".
+_TITLE_WORDS = _GENERIC_IDENTITY_WORDS | frozenset(
+    {
+        "alert", "alerts", "business", "care", "connect", "corporate", "crn",
+        "customer", "explore", "for", "hello", "in", "internet", "into", "kyc",
+        "lite", "log", "login", "m", "netbanking", "new", "official", "on",
+        "open", "our", "passbook", "personal", "plus", "portal", "retail",
+        "savings", "secure", "sign", "signin", "to", "update", "upi",
+        "verification", "verify", "version", "welcome", "your",
+    }
+)
+
+
+def is_title(key: str, text: str, own_words: FrozenSet[str] = frozenset()) -> bool:
     """
-    Where a bank's names come from.
+    Is ``text`` the name ``key`` with nothing but words from a title around it?
+
+    ``own_words`` are the words of the bank's other names: "SBI YONO".
+    """
+    rest = f" {text} ".replace(f" {key} ", " ", 1).split()
+    if rest and text.startswith("pay "):
+        return False
+    return all(
+        word in _TITLE_WORDS or word in own_words or word.strip("v").isdigit()
+        for word in rest
+    )
+
+
+#: Words that a bank's own app says next to its name. Any app can offer a bank's
+#: UPI, net banking or customer care.
+_GREETING_WORDS = frozenset(
+    {
+        "hello", "kyc", "log", "login", "official", "portal", "secure", "sign",
+        "signin", "verification", "verify", "welcome", "your",
+    }
+)
+
+
+def is_greeting(key: str, text: str, own_words: FrozenSet[str] = frozenset()) -> bool:
+    """Does the title ``text`` speak as the bank rather than about it?"""
+    rest = f" {text} ".replace(f" {key} ", " ", 1).split()
+    return any(
+        word in _GREETING_WORDS
+        or word in own_words and word not in _TITLE_WORDS and not word.isdigit()
+        for word in rest
+    )
+
+
+def _identity_sources(baseline: "object") -> List[Tuple[str, str]]:
+    """
+    Where a bank's names come from, as ``(origin, name)``.
 
     All four are corpus-supplied rather than hardcoded here: ``app.meta.json``
     carries ``appName`` and ``bank``, the baseline id carries the shortcode, and
     the package registry carries the identifiers a genuine app is entitled to.
     Registering an eleventh bank therefore needs no change to this module.
     """
-    sources: List[str] = []
+    sources: List[Tuple[str, str]] = []
     for attribute in ("app_name", "bank", "display_name"):
         value = getattr(baseline, attribute, "") or ""
         if value:
-            sources.append(str(value))
+            sources.append((attribute, str(value)))
 
     baseline_id = str(getattr(baseline, "baseline_id", "") or getattr(baseline, "institution_id", "") or "")
     shortcode = baseline_id.rsplit("-", 1)[-1] if "-" in baseline_id else ""
     if len(shortcode) >= _MIN_SHORTCODE_CHARS:
-        sources.append(shortcode)
+        sources.append(("shortcode", shortcode))
 
     # The distinctive segment of an official package name: "com.pnb.pnbone" ->
     # "pnb", "pnbone". A clone that keeps a resource path or a deep-link host
@@ -483,8 +586,43 @@ def _identity_sources(baseline: "object") -> List[str]:
     for package in getattr(baseline, "package_names", []) or []:
         for segment in str(package).split("."):
             if len(segment) >= _MIN_SHORTCODE_CHARS and segment not in ("com", "android"):
-                sources.append(segment)
+                sources.append(("package", segment))
     return sources
+
+
+#: Bank names that are also ordinary words. The Apache licence, which countless
+#: apps bundle, says "the union of the acting entity", and that alone once made
+#: a video player a Union Bank clone. A graphing app has a button "Axis" and a
+#: music app a genre "Indie". Such a word names the bank only next to one of
+#: these: "Axis Bank", "BOB UPI", "INDIE Pay", "BOB Retail Banking".
+_ORDINARY_WORDS = frozenset({"axis", "bob", "indie", "indus", "lotus", "union"})
+_BANKING_RE = re.compile(
+    r" (?:(?:business|corporate|digital|internet|mobile|net|personal|retail) )?"
+    r"(?:bank|banking|netbanking|pay|upi) "
+)
+
+#: Package segments shorter than this are abbreviations that mean something else
+#: in other apps ("msf", "csam", "fss"). They count only inside an identifier.
+_MIN_PACKAGE_WORD_CHARS = 5
+_IDENTIFIER_RE = re.compile(r"[^\s./]+(?:[./]+[^\s./]+){2,}/?")
+
+
+def names_bank(key: str, origin: str, value: str, text: str) -> bool:
+    """
+    Does the UI string ``value`` carry the bank name ``key``?
+
+    ``text`` is the phrase key of ``value``; ``origin`` says where the name
+    comes from (see :class:`IdentityPhrase`).
+    """
+    if f" {key} " not in f" {text} ":
+        return False
+    if key in _ORDINARY_WORDS:
+        after = f" {text} ".split(f" {key}")[1:]
+        return any(_BANKING_RE.match(rest) for rest in after)
+    if origin == "package" and len(key) < _MIN_PACKAGE_WORD_CHARS:
+        return bool(_IDENTIFIER_RE.fullmatch(value.strip()))
+    # "Reserve Bank of India" does not name Bank of India.
+    return origin != "sector" or is_title(key, text)
 
 
 def _is_identifying(key: str) -> bool:
@@ -505,36 +643,14 @@ def _identity_phrases(
     corpus_size: int,
 ) -> List[IdentityPhrase]:
     """Weighted identity phrases for one baseline, longest first."""
-    origins = [
-        ("app_name", getattr(baseline, "app_name", "") or ""),
-        ("bank", getattr(baseline, "bank", "") or ""),
-        ("display_name", getattr(baseline, "display_name", "") or ""),
-    ]
-    baseline_id = str(
-        getattr(baseline, "baseline_id", "") or getattr(baseline, "institution_id", "") or ""
-    )
-    if "-" in baseline_id:
-        origins.append(("shortcode", baseline_id.rsplit("-", 1)[-1]))
-    for package in getattr(baseline, "package_names", []) or []:
-        for segment in str(package).split("."):
-            if len(segment) >= _MIN_SHORTCODE_CHARS and segment not in ("com", "android"):
-                origins.append(("package", segment))
-
-    phrases: Dict[str, IdentityPhrase] = {}
-    for origin, value in origins:
-        key = _phrase_key(value)
-        if not key or not _is_identifying(key):
-            continue
+    phrases: List[IdentityPhrase] = []
+    for key, (origin, value) in _raw_identity_keys(baseline).items():
         weight = discriminative_weight(identity_df.get(key, 1), corpus_size)
-        if weight < MIN_ATTRIBUTION_WEIGHT:
-            continue
-        existing = phrases.get(key)
-        if existing is None or weight > existing.weight:
-            phrases[key] = IdentityPhrase(
-                key=key, display=str(value), origin=origin, weight=weight
+        if weight >= MIN_ATTRIBUTION_WEIGHT:
+            phrases.append(
+                IdentityPhrase(key=key, display=value, origin=origin, weight=weight)
             )
-
-    return sorted(phrases.values(), key=lambda p: (-len(p.key), p.key))
+    return sorted(phrases, key=lambda p: (-len(p.key), p.key))
 
 
 # ── suspect-side scoring ───────────────────────────────────────────────────
@@ -570,20 +686,6 @@ def weighted_label_containment(
     return earned / available, sorted(matched)
 
 
-def _closest(color: str, palette: Sequence[str]) -> Tuple[Optional[str], float]:
-    """Nearest palette entry to ``color`` and its raw ΔE₂₀₀₀."""
-    best: Optional[str] = None
-    best_distance = float("inf")
-    for candidate in palette:
-        distance = color_distance(color, candidate)
-        if distance < best_distance:
-            best_distance = distance
-            best = candidate
-    if best is None or best_distance == float("inf"):
-        return None, float("inf")
-    return best, best_distance
-
-
 def weighted_palette_match(
     suspect_colors: Sequence[str],
     weights: Dict[str, float],
@@ -613,8 +715,8 @@ def weighted_palette_match(
 
     earned = 0.0
     matches: List[Dict[str, object]] = []
-    for target, weight in weights.items():
-        found, raw_distance = _closest(target, suspect_brand)
+    nearest = nearest_colors(list(weights), suspect_brand)
+    for (target, weight), (found, raw_distance) in zip(weights.items(), nearest):
         if found is None:
             continue
         score = attribution_color_score(raw_distance)

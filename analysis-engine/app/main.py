@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 # Heavy static/dynamic engines (Androguard, APKTool, JADX, Frida, VIDE, MobSF)
 # are imported lazily inside handlers/pipeline so importing this service while
 # idle does not pay Androguard's ~1s import & memory footprint.
+from sudarshan_core.async_tools import finish
 from sudarshan_core.engines.dynamic_budget import DYNAMIC_MAX_WALL_TIME_SECONDS
 
 # ─── Structured Logging Configuration ───────────────────────────────────────
@@ -368,7 +369,11 @@ async def _execute_analysis_pipeline(
         async def _run_androguard():
             timer.stage_started("NATIVE_ANALYSIS")
             out = await asyncio.to_thread(analyze_apk, apk_path)
-            timer.stage_completed("NATIVE_ANALYSIS")
+            static_err = getattr(out, "error", None)
+            if static_err:
+                timer.stage_failed("NATIVE_ANALYSIS", static_err)
+            else:
+                timer.stage_completed("NATIVE_ANALYSIS")
             return out
 
         androguard_task = asyncio.create_task(_run_androguard())
@@ -446,13 +451,10 @@ async def _execute_analysis_pipeline(
 
         if mobsf_res:
             mobsf_client = MobSFClient()
-            package_name = mobsf_res.get("package_name") or package_name
-            mobsf_perms = mobsf_client.get_all_permissions(mobsf_res)
-            if mobsf_perms:
-                permissions = mobsf_perms
-            mobsf_flags = mobsf_client.extract_flags(mobsf_res)
-            # Preserve Androguard obfuscation/concealment signals while overlaying MobSF flags.
-            flags_dict = {**flags_dict, **mobsf_flags}
+            package_name = mobsf_client.merge_package(package_name, mobsf_res)
+            permissions = mobsf_client.merge_permissions(permissions, mobsf_res)
+            flags_dict = mobsf_client.merge_flags(flags_dict, mobsf_res)
+        dangerous_perms = MobSFClient.dangerous_permissions(permissions, mobsf_res)
 
         if apktool_res and apktool_res.available:
             suspicious_strings = list(dict.fromkeys(
@@ -493,6 +495,12 @@ async def _execute_analysis_pipeline(
         # 3. Investigation Manifest Generation (blocking disk I/O)
         analysis_mode_str = "androguard+mobsf" if mobsf_res else "androguard"
         app_label = getattr(androguard_output, "app_label", "") or ""
+        # MobSF describes the certificate in prose, without the fingerprint the
+        # signer check compares, so it adds to our own fields.
+        certificate = {
+            **((mobsf_res or {}).get("certificate") or {}),
+            **androguard_output.certificate,
+        }
         timer.stage_started("MANIFEST")
         manifest = await asyncio.to_thread(
             build_manifest,
@@ -502,7 +510,7 @@ async def _execute_analysis_pipeline(
             analysis_mode=analysis_mode_str,
             app_name=(mobsf_res or {}).get("app_name") or app_label or None,
             all_permissions=permissions,
-            dangerous_permissions=(mobsf_res or {}).get("dangerous_permissions", []),
+            dangerous_permissions=dangerous_perms,
             activities=(mobsf_res or {}).get("activities", []),
             services=(mobsf_res or {}).get("services", []),
             receivers=(mobsf_res or {}).get("receivers", []),
@@ -606,7 +614,7 @@ async def _execute_analysis_pipeline(
             suspect_profile=suspect_ui,
             dynamic_result=dynamic_result,
             package_name=package_name or "",
-            certificate=(mobsf_res or {}).get("certificate", {}),
+            certificate=certificate,
             apktool_available=bool(apktool_res and apktool_res.available),
         )
         timer.stage_completed("VIDE_DYNAMIC")
@@ -624,12 +632,13 @@ async def _execute_analysis_pipeline(
         )
         timer.stage_completed("RISK")
 
-        # MobSF is the only source for component inventory, certificate and
-        # AppSec score. When it is not configured these stay empty/None - they
-        # are NOT invented.
+        # MobSF is the only source for component inventory and AppSec score.
+        # When it is not configured these stay empty/None - they are NOT
+        # invented.
         mobsf = mobsf_res or {}
         analysis_mode = "androguard+mobsf" if mobsf_res else "androguard"
         resolved_app_name = mobsf.get("app_name") or app_label or package_name
+        static_error = getattr(androguard_output, "error", None)
 
         return {
             "sha256": sha256_hash,
@@ -653,11 +662,7 @@ async def _execute_analysis_pipeline(
             "risk_explanation": risk_output.get("risk_explanation", {}),
             "threat_scenario_table": risk_output.get("threat_scenario_table", []),
             "all_permissions": permissions,
-            "dangerous_perms": (
-                mobsf.get("dangerous_permissions")
-                if mobsf_res
-                else [p for p in permissions if "SMS" in p or "ACCESSIBILITY" in p or "ALERT" in p]
-            ),
+            "dangerous_perms": dangerous_perms,
             "dangerous_apis_found_raw": flags_dict.get("dangerous_apis_found", []),
             "hardcoded_urls_ips": flags_dict.get("hardcoded_urls_ips", []),
             "targets_indian_banks": flags_dict.get("targets_indian_banks", False),
@@ -667,6 +672,11 @@ async def _execute_analysis_pipeline(
             "has_system_alert_window": flags_dict.get("has_system_alert_window", False),
             "obfuscation_score": flags_dict.get("obfuscation_score", 0.0),
             "has_reflection": flags_dict.get("has_reflection", False),
+            "has_concealed_payload": flags_dict.get("has_concealed_payload", False),
+            "concealment_evidence": flags_dict.get("concealment_evidence", []),
+            "limited_static_visibility": flags_dict.get("limited_static_visibility", False),
+            "has_device_admin": flags_dict.get("has_device_admin", False),
+            "has_dynamic_code_loading": flags_dict.get("has_dynamic_code_loading", False),
             "threat_correlation": threat_corr,
             "dynamic_result": dynamic_result,
             "dynamic_available": bool(
@@ -693,7 +703,7 @@ async def _execute_analysis_pipeline(
             "network_security": mobsf.get("network_security", {}),
             "trackers": mobsf.get("trackers", []),
             "emails": mobsf.get("emails", [])[:50],
-            "certificate": mobsf.get("certificate", {}),
+            "certificate": certificate,
             "domains": mobsf.get("domains", {}),
             "hardcoded_secrets": mobsf.get("hardcoded_secrets", []),
             "appsec_score": mobsf.get("appsec_score"),
@@ -704,6 +714,7 @@ async def _execute_analysis_pipeline(
                 "suspicious_resources": apktool_res.suspicious_resources if apktool_res and apktool_res.available else [],
                 "obfuscated_resource_count": apktool_res.obfuscated_resource_count if apktool_res and apktool_res.available else 0,
                 "decoded_manifest_available": bool(apktool_res and apktool_res.decoded_manifest_xml),
+                **({"error": apktool_res.error} if apktool_res and apktool_res.error else {}),
             } if apktool_res else None,
             "jadx_enrichment": {
                 "available": jadx_res.available if jadx_res else False,
@@ -714,7 +725,7 @@ async def _execute_analysis_pipeline(
 
             # Lets a caller distinguish "nothing found" from "never computed".
             "analysis_completeness": {
-                "static_androguard": True,
+                "static_androguard": not bool(static_error),
                 "static_apktool": bool(apktool_res and apktool_res.available),
                 "static_jadx": bool(jadx_res and jadx_res.available),
                 "static_mobsf": mobsf_res is not None,
@@ -722,6 +733,7 @@ async def _execute_analysis_pipeline(
                 "dynamic_frida": bool(dynamic_result and dynamic_result.get("available")),
                 "threat_correlation": bool(threat_corr and threat_corr.get("available")),
                 "vide_ui": bool(vide_result.get("visual_impersonation_detected")),
+                **({"static_error": static_error} if static_error else {}),
             },
             "vide": vide_result,
             "_pipeline": {"stage_timings": timer.snapshot()["stage_timings"]},
@@ -766,12 +778,14 @@ async def _execute_analysis_pipeline(
                     await storage.delete(f"evidence/{sha256_hash}/{rel_path}")
 
                 # Upload canonical artifacts (screenshots, graphs, timeline)
-                for root, _, files in os.walk(canonical_art_dir):
-                    for file in files:
-                        local_path = Path(root) / file
-                        rel_path = local_path.relative_to(canonical_art_dir).as_posix()
-                        object_key = f"evidence/{sha256_hash}/{rel_path}"
-                        await storage.put_file(str(local_path), object_key)
+                # A run leaves hundreds of screenshots, so the folder is listed off
+                # the event loop too.
+                local_files = await asyncio.to_thread(
+                    lambda: sorted(p for p in canonical_art_dir.rglob("*") if p.is_file())
+                )
+                for local_path in local_files:
+                    rel_path = local_path.relative_to(canonical_art_dir).as_posix()
+                    await storage.put_file(str(local_path), f"evidence/{sha256_hash}/{rel_path}")
 
                 if manifest_dir.exists():
                     await asyncio.to_thread(shutil.rmtree, manifest_dir, ignore_errors=True)
@@ -916,8 +930,8 @@ async def analyze_upload(
                         detail=f"APK exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.",
                     )
 
-                hasher.update(chunk)
-                await asyncio.to_thread(tmp.write, chunk)
+                # A thread cannot be cancelled, so the file stays open until it ends.
+                await finish(asyncio.to_thread(lambda: (hasher.update(chunk), tmp.write(chunk))))
 
             if first:
                 raise HTTPException(status_code=400, detail="Empty upload.")
@@ -932,7 +946,7 @@ async def analyze_upload(
         # was previously never cleaned, so the shared volume grew without bound.
         if temp_path and os.path.exists(temp_path):
             try:
-                await asyncio.to_thread(os.remove, temp_path)
+                await finish(asyncio.to_thread(os.remove, temp_path))
             except OSError as e:
                 logger.warning("[Engine] Could not remove temp upload %s: %s", temp_path, e)
 

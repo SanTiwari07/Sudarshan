@@ -75,6 +75,142 @@ async def test_engine_and_gateway_agree_on_benign_apk_and_app_name(monkeypatch, 
     assert gw_res["analysis_completeness"]["static_mobsf_enabled"] is False
 
 
+@pytest.mark.skipif(not APK.is_file(), reason="baseline APK not present")
+@pytest.mark.anyio
+@pytest.mark.parametrize("mobsf", [False, True])
+async def test_a_debug_signed_bank_package_is_caught(monkeypatch, tmp_path, mobsf):
+    """MobSF, on or off, must not decide whether the signer check can run."""
+    from sudarshan_core.analyzers import apk_analyzer
+    from sudarshan_core.services.mobsf_client import MobSFClient
+
+    apk = tmp_path / "clone.apk"
+    shutil.copy2(APK, apk)
+    sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+    monkeypatch.setenv("SUDARSHAN_DB_PATH", str(tmp_path / "signer.db"))
+    monkeypatch.setenv("UPLOADS_DIR", str(tmp_path / "uploads"))
+    monkeypatch.setenv("SUDARSHAN_ENABLE_MOBSF", str(mobsf).lower())
+    monkeypatch.setenv("MOBSF_HOST", "http://mobsf.invalid")
+    prose = {"certificate_info": "Binary is signed", "certificate_findings": []}
+    report = MobSFClient()._parse_report(
+        {"package_name": "com.boi.mobile", "certificate_analysis": prose}, {}, "0" * 32
+    )
+    monkeypatch.setattr(MobSFClient, "is_available", AsyncMock(return_value=True))
+    monkeypatch.setattr(MobSFClient, "analyze", AsyncMock(return_value=report))
+
+    real = apk_analyzer.analyze_apk(str(apk))
+    if real.engine != "rust":
+        pytest.skip("rust-engine is not built")
+    claimed = real.model_copy(update={"package_name": "com.boi.mobile"})
+
+    engine_main = _load_engine_main("engine_main_signer")
+    monkeypatch.setattr(engine_main, "UPLOADS_DIR", tmp_path / "uploads")
+    from app.db.database import init_db
+    from app.routes import upload
+
+    await init_db()
+    monkeypatch.setattr(apk_analyzer, "analyze_apk", lambda _p: claimed)
+    monkeypatch.setattr(upload, "analyze_apk", lambda _p: claimed)
+    monkeypatch.setattr(upload, "_call_analysis_engine", AsyncMock(return_value=None))
+
+    results = [
+        await engine_main._execute_analysis_pipeline(str(apk), sha, skip_dynamic=True),
+        await upload._run_analysis_pipeline(str(apk), sha, analyst_id=None, skip_dynamic=True),
+    ]
+    for result in results:
+        signer = result["vide"]["signer_impersonation"]
+        assert signer["detected"] and signer["debug_signed"]
+        assert signer["signer_sha256"] == real.certificate["sha256"]
+        assert result["certificate"] == {**(prose if mobsf else {}), **real.certificate}
+        assert result["risk_band"] == "Critical"
+
+
+BROKEN_MOBSF = {
+    "package_name": "Unknown",
+    "permissions": {"android.permission.INTERNET": {"status": None}},
+    "certificate_analysis": "Error parsing certificate",
+    "activities": None, "services": "error", "receivers": [{"name": "a.B"}, 7],
+    "providers": None, "emails": None, "urls": None, "domains": None,
+    "code_analysis": {"findings": [{"severity": "high"}, {"severity": "high", "title": "t", "description": "d"}]},
+    "binary_analysis": [{"name": "lib.so", "symbols": None}],
+}
+WRONG_TYPES = {
+    "package_name": ["x"], "app_name": {"error": "failed"}, "version_name": 123, "size": ["10 MB"],
+    "permissions": {"android.permission.INTERNET": "normal"},
+    "activities": [{"name": {"nested": 1}, "exported": True}],
+    "services": [{"name": 5, "exported": "true"}], "receivers": [{"name": "a.B", "exported": True}],
+    "browsable_activities": {"browsable": 123, "activities": "com.a.B"},
+    "urls": [{"url": 12345}, {"url": ["x"]}, 7], "secrets": [{"secret": 1}],
+    "manifest_analysis": {"manifest_findings": [
+        {"severity": 123, "title": ["bad"], "description": {"x": 1}},
+        {"severity": "high", "title": "m", "description": "d"},
+    ]},
+    "code_analysis": {"high": {"r": {"metadata": "str", "files": 99}, "t": {}}},
+    "binary_analysis": [{"name": "lib.so", "symbols": 123}],
+}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("raw", [BROKEN_MOBSF, WRONG_TYPES])
+async def test_a_broken_mobsf_report_cannot_weaken_the_analysis(monkeypatch, tmp_path, raw):
+    """MobSF adds evidence. A partial or malformed report must not remove any."""
+    from sudarshan_core.models.schemas import AndroguardOutput, StaticAnalysisFlags
+    from sudarshan_core.services.mobsf_client import MobSFClient
+
+    monkeypatch.setenv("SUDARSHAN_DB_PATH", str(tmp_path / "mobsf.db"))
+    monkeypatch.setenv("UPLOADS_DIR", str(tmp_path / "uploads"))
+    monkeypatch.setenv("SUDARSHAN_ENABLE_MOBSF", "true")
+    monkeypatch.setenv("MOBSF_HOST", "http://mobsf.invalid")
+    for k in ("VIRUSTOTAL_API_KEY", "OTX_API_KEY", "ABUSEIPDB_API_KEY",
+              "GEMINI_API_KEY", "GEMINI_PRIMARY_API_KEY", "GEMINI_FALLBACK_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.setenv(k, "")
+    report = MobSFClient()._parse_report(raw, "no scorecard", "0" * 32)
+    monkeypatch.setattr(MobSFClient, "is_available", AsyncMock(return_value=True))
+    monkeypatch.setattr(MobSFClient, "analyze", AsyncMock(return_value=report))
+
+    apk = tmp_path / "dummy.apk"
+    apk.write_bytes(b"PK\x03\x04dummy")
+    sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+    sms = ["android.permission.READ_SMS", "android.permission.SEND_SMS"]
+    ours = AndroguardOutput(
+        package_name="com.example.loader", app_label="Loader", permissions=sms,
+        flags=StaticAnalysisFlags(
+            has_sms_read_write=True, has_concealed_payload=True,
+            concealment_evidence=["assets/a.bin: hidden DEX"], limited_static_visibility=True,
+        ),
+        suspicious_strings=[], certificate={"sha256": "ab" * 32},
+    )
+
+    engine_main = _load_engine_main("engine_main_broken_mobsf")
+    monkeypatch.setattr(engine_main, "UPLOADS_DIR", tmp_path / "uploads")
+    from app.db.database import init_db
+    from app.routes import upload
+
+    await init_db()
+    from sudarshan_core.analyzers import apk_analyzer
+    monkeypatch.setattr(apk_analyzer, "analyze_apk", lambda _p: ours)
+    monkeypatch.setattr(upload, "analyze_apk", lambda _p: ours)
+
+    engine = await engine_main._execute_analysis_pipeline(str(apk), sha, skip_dynamic=True)
+    monkeypatch.setattr(upload, "_call_analysis_engine", AsyncMock(return_value=dict(engine)))
+    delegated = await upload._run_analysis_pipeline(str(apk), sha, analyst_id=None, skip_dynamic=True)
+    monkeypatch.setattr(upload, "_call_analysis_engine", AsyncMock(return_value=None))
+    local = await upload._run_analysis_pipeline(str(apk), sha, analyst_id=None, skip_dynamic=True)
+
+    for result in (delegated, local):
+        assert result["package_name"] == "com.example.loader"
+        assert result["all_permissions"] == [*sms, "android.permission.INTERNET"]
+        assert [p["permission"] for p in result["dangerous_perms"]] == sms
+        assert result["certificate"] == {"sha256": "ab" * 32}
+        assert result["receivers"] == ["a.B"]
+        assert result["concealment_evidence"] and result["limited_static_visibility"]
+        assert result["app_name"] == "Loader"
+        for kind in ("code_findings", "manifest_findings"):
+            assert [f.title for f in result[kind]] == [f["title"] for f in engine[kind]]
+        assert "t" in [f.title for f in result["code_findings"]]
+        assert result["final_risk_score"] == engine["final_risk_score"]
+        upload._build_response(result)
+
+
 @pytest.mark.anyio
 async def test_engine_and_gateway_agree_when_jadx_sets_fraud_flags(monkeypatch, tmp_path):
     """Bug 2 regression: JADX fraud_class_hits must update scoring flags in BOTH engine and gateway."""
@@ -163,6 +299,82 @@ async def test_engine_and_gateway_agree_when_jadx_sets_fraud_flags(monkeypatch, 
     assert eng_res["app_name"] == "JadxTestApp"
     assert gw_res["app_name"] == "JadxTestApp"
     assert mobsf_spy.call_count == 0
+
+
+@pytest.mark.anyio
+async def test_resource_limited_apk_is_incomplete_and_never_rated_safe(monkeypatch, tmp_path):
+    """A bomb refused by sudarshan-static must not hit Androguard/Java or score Safe."""
+    from sudarshan_core.analyzers import apk_analyzer, native_static
+    from sudarshan_core.engines.apktool_engine import ApktoolEngine
+
+    monkeypatch.setenv("SUDARSHAN_DB_PATH", str(tmp_path / "limit.db"))
+    monkeypatch.setenv("UPLOADS_DIR", str(tmp_path / "uploads"))
+    monkeypatch.setenv("SUDARSHAN_ENABLE_MOBSF", "false")
+    monkeypatch.setenv("MOBSF_HOST", "")
+    monkeypatch.setenv("SUDARSHAN_ENABLE_JADX", "false")
+    for k in ("VIRUSTOTAL_API_KEY", "OTX_API_KEY", "ABUSEIPDB_API_KEY",
+              "GEMINI_API_KEY", "GEMINI_PRIMARY_API_KEY", "GEMINI_FALLBACK_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.setenv(k, "")
+
+    apk = tmp_path / "bomb.apk"
+    apk.write_bytes(b"PK\x03\x04bomb")
+    sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+
+    monkeypatch.setattr(native_static, "find_binary", lambda: "sudarshan-static")
+    monkeypatch.setattr(
+        native_static, "scan",
+        MagicMock(side_effect=native_static.LimitError("scan exited 1 archive expansion limit")),
+    )
+    monkeypatch.setattr(
+        native_static, "decode",
+        MagicMock(side_effect=native_static.LimitError("decode exited 1 decode limit")),
+    )
+    monkeypatch.setattr(
+        apk_analyzer, "_androguard_analysis",
+        MagicMock(side_effect=AssertionError("Androguard must not run on a refused APK")),
+    )
+    monkeypatch.setattr(
+        ApktoolEngine, "_run_and_analyze",
+        MagicMock(side_effect=AssertionError("Java APKTool must not run on a refused APK")),
+    )
+
+    engine_main = _load_engine_main("engine_main_limit_test")
+    monkeypatch.setattr(engine_main, "UPLOADS_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(engine_main, "_apktool", ApktoolEngine())
+
+    from app.db.database import init_db
+    from app.routes import upload
+
+    await init_db()
+    monkeypatch.setattr(upload, "_apktool_engine", ApktoolEngine())
+
+    engine = await engine_main._execute_analysis_pipeline(str(apk), sha, skip_dynamic=True)
+    monkeypatch.setattr(upload, "_call_analysis_engine", AsyncMock(return_value=dict(engine)))
+    delegated = await upload._run_analysis_pipeline(str(apk), sha, analyst_id=None, skip_dynamic=True)
+    monkeypatch.setattr(upload, "_call_analysis_engine", AsyncMock(return_value=None))
+    local = await upload._run_analysis_pipeline(str(apk), sha, analyst_id=None, skip_dynamic=True)
+
+    for res in (engine, delegated, local):
+        assert res["risk_band"] != "Safe"
+        assert res["risk_band"] == "Suspicious"
+        assert res["frs_breakdown"]["verdict_floored_for_visibility"] is True
+        assert res["confidence"] <= 45.0
+        assert res["limited_static_visibility"] is True
+        assert res["analysis_completeness"]["static_androguard"] is False
+        assert "archive expansion limit" in res["analysis_completeness"]["static_error"]
+        assert res["apktool_enrichment"]["available"] is False
+        assert "decode limit" in res["apktool_enrichment"]["error"]
+        assert any("archive expansion limit" in line for line in res["concealment_evidence"])
+        assert any(
+            "archive expansion limit" in line
+            for line in res["risk_explanation"]["evidence_lines"]
+        )
+
+    for res in (delegated, local):
+        resp = upload._build_response(res)
+        assert resp.risk_band == "Suspicious"
+        assert resp.frs_breakdown.verdict_floored_for_visibility is True
+        assert resp.apktool_enrichment["error"] and "decode limit" in resp.apktool_enrichment["error"]
 
 
 @pytest.mark.anyio

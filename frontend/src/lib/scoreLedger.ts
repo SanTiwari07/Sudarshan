@@ -92,7 +92,7 @@ export function buildLedgerLines(data: FraudCardData): LedgerLine[] {
       axis,
       label: axisDisplayName(axis),
       detail: isExcluded
-        ? 'Axis excluded - the payload is concealed, so this axis could not be measured. It was dropped from the STEI denominator rather than scored as zero.'
+        ? 'Axis excluded - the payload is concealed, so this axis could not be measured in full. It was left out of the STEI average so that what is hidden does not lower the score.'
         : `${axisScore.toFixed(1)} axis score × ${weight.toFixed(3)} weight → ${steiContrib.toFixed(1)} toward STEI`,
       contribution: isExcluded ? undefined : steiContrib,
       contributionLabel: isExcluded ? 'EXCLUDED' : `+${steiContrib.toFixed(1)} STEI`,

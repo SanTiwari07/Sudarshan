@@ -2,6 +2,7 @@
 .venv/
 backend/.venv/
 **/node_modules/
+rust-engine/target/
 **/__pycache__/
 *.pyc
 .env

@@ -12,6 +12,7 @@ Provides:
 """
 
 import asyncio
+import csv
 import json
 import logging
 import os
@@ -21,13 +22,18 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 
 from app.auth.auth import require_analyst
+from app.case_access import assert_case_visible, authorized_case_hash
+from app.db.database import find_case_ref
+from sudarshan_core.engines.report_shape import (
+    one_line, technique_id, technique_url, tidy_report,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -49,13 +55,13 @@ def cache_report(sha256: str, report: Any) -> None:
         _report_cache.popitem(last=False)
 
 
+def forget_report(sha256: str) -> None:
+    """Drop a cached report whose case has changed; the next export reads the case."""
+    _report_cache.pop(sha256, None)
+
+
 def get_cached_report(sha256: str) -> Optional[Any]:
-    if sha256 in _report_cache:
-        return _report_cache[sha256]
-    for k, v in _report_cache.items():
-        if k.startswith(sha256):
-            return v
-    return None
+    return _report_cache.get(sha256)
 
 
 def _has_dynamic_payload(report: Any) -> bool:
@@ -138,9 +144,31 @@ async def load_report(sha256: str) -> Optional[Any]:
 
     # Re-populate the hot cache so repeat exports (HTML, then STIX, then IOCs)
     # do not each pay a database round trip.
-    cache_report(sha256, row)
+    cache_report(row.get("sha256") or sha256, row)
     logger.info(f"[Report] Rehydrated {sha256[:12]}… from the database")
     return _normalise_report_shape(row)
+
+
+async def authorized_report(sha256: str, user: dict) -> Tuple[str, Any]:
+    """
+    The full hash and report of a case this user may read; 404 for any other.
+
+    The case list and the case page show an analyst only their own cases, but
+    the exports and the assistant served any report to anyone who knew, or
+    guessed the start of, its hash. The owner comes from the database because a
+    cached report does not carry one.
+    """
+    ref = await find_case_ref(sha256)
+    if ref is not None:
+        await assert_case_visible(user, ref)
+        sha256 = ref["sha256"]
+    report = await load_report(sha256)
+    if not report:
+        raise HTTPException(status_code=404, detail="Report not found. Analyze the APK first.")
+    if ref is None:
+        owner = report.get("analyst_id") if isinstance(report, dict) else None
+        await assert_case_visible(user, {"sha256": sha256, "analyst_id": owner})
+    return sha256, report
 
 
 # ─── HTML Report Export ──────────────────────────────────────────────────────
@@ -164,12 +192,7 @@ async def export_html_report(sha256: str, user: dict = Depends(require_analyst))
     For PDF export: open in Chrome/Edge and use Ctrl+P -> Save as PDF.
     The @media print stylesheet provides a clean light-mode print layout.
     """
-    report = await load_report(sha256)
-    if not report:
-        raise HTTPException(
-            status_code=404,
-            detail="Report not found. Analyze the APK first."
-        )
+    sha256, report = await authorized_report(sha256, user)
 
     try:
         from sudarshan_core.engines.report_generator import build_report
@@ -216,12 +239,7 @@ async def export_pdf_report(sha256: str, user: dict = Depends(require_analyst)):
     """
     from fastapi.responses import Response
 
-    report = await load_report(sha256)
-    if not report:
-        raise HTTPException(
-            status_code=404,
-            detail="Report not found. Analyze the APK first."
-        )
+    sha256, report = await authorized_report(sha256, user)
 
     try:
         from sudarshan_core.engines.pdf_generator import build_pdf_report
@@ -265,6 +283,8 @@ async def export_pdf_report(sha256: str, user: dict = Depends(require_analyst)):
 
 # ─── STIX identifiers ─────────────────────────────────────────────────────────
 
+# A sample can carry thousands of strings that look like addresses.
+_STIX_MAX_URLS = 200
 _STIX_NAMESPACE = uuid.UUID("d1a4f1b2-0000-4000-8000-5544332211aa")
 
 
@@ -286,11 +306,29 @@ def _stix_id(obj_type: str, *parts: Any) -> str:
     return f"{obj_type}--{uuid.uuid5(_STIX_NAMESPACE, name)}"
 
 
+def _stix_string(value: Any) -> str:
+    """
+    A value as a STIX pattern string literal.
+
+    The addresses come out of the app. A quote in one used to end the string
+    early, so an app could write the rest of the pattern itself.
+    """
+    text = str(value).replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{text}'"
+
+
+def _technique(label: str) -> Tuple[str, str]:
+    """The technique id a label names, and its page ("" when it names none)."""
+    found = technique_id(label)
+    return (found, technique_url(found)) if found else (label, "")
+
+
 # ─── STIX 2.1 Export ─────────────────────────────────────────────────────────
 
 def _build_stix_bundle(report: Dict[str, Any]) -> Dict:
     """Convert AnalysisResponse dict to STIX 2.1 bundle."""
-    now = datetime.now(timezone.utc).isoformat()
+    report = tidy_report(report)
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")  # STIX wants the Z
     sha256 = report.get("sha256", "")
     package = report.get("package_name", "unknown")
     family = report.get("family_classification", "Unknown")
@@ -327,16 +365,16 @@ def _build_stix_bundle(report: Dict[str, Any]) -> Dict:
         "created": now,
         "modified": now,
         "name": f"SHA256: {sha256}",
-        "pattern": f"[file:hashes.'SHA-256' = '{sha256}']",
+        "pattern": f"[file:hashes.'SHA-256' = {_stix_string(sha256)}]",
         "pattern_type": "stix",
         "valid_from": now,
         "labels": ["malicious-activity"],
-        "confidence": int(report.get("confidence", 70)),
+        "confidence": min(100, max(0, int(report.get("confidence", 70)))),
     }
     objects.append(file_indicator)
 
     # ── URL indicators ────────────────────────────────────────────────────────
-    for url in report.get("hardcoded_urls_ips", [])[:5]:
+    for url in report.get("hardcoded_urls_ips", [])[:_STIX_MAX_URLS]:
         if url.startswith("http"):
             url_ind = {
                 "type": "indicator",
@@ -345,7 +383,7 @@ def _build_stix_bundle(report: Dict[str, Any]) -> Dict:
                 "created": now,
                 "modified": now,
                 "name": f"URL: {url[:80]}",
-                "pattern": f"[url:value = '{url}']",
+                "pattern": f"[url:value = {_stix_string(url)}]",
                 "pattern_type": "stix",
                 "valid_from": now,
                 "labels": ["malicious-activity"],
@@ -355,8 +393,10 @@ def _build_stix_bundle(report: Dict[str, Any]) -> Dict:
     # ── Attack pattern (MITRE) ────────────────────────────────────────────────
     intel = report.get("intelligence_report", {}) or {}
     mitre_techniques = intel.get("mitre_techniques_used", []) if isinstance(intel, dict) else []
-    for tech in mitre_techniques[:3]:
-        tech_id = tech.split("-")[0].strip() if "-" in tech else tech
+    for tech in mitre_techniques:
+        tech_id, tech_url = _technique(tech)
+        if not tech_url:
+            continue
         ap = {
             "type": "attack-pattern",
             "spec_version": "2.1",
@@ -368,7 +408,7 @@ def _build_stix_bundle(report: Dict[str, Any]) -> Dict:
                 {
                     "source_name": "mitre-attack-mobile",
                     "external_id": tech_id,
-                    "url": f"https://attack.mitre.org/techniques/{tech_id.replace('.', '/')}/",
+                    "url": tech_url,
                 }
             ],
         }
@@ -401,11 +441,20 @@ def _build_stix_bundle(report: Dict[str, Any]) -> Dict:
 @router.get("/report/stix/{sha256}")
 async def export_stix(sha256: str, user: dict = Depends(require_analyst)):
     """Export analysis as STIX 2.1 JSON bundle."""
-    report = await load_report(sha256)
-    if not report:
-        raise HTTPException(status_code=404, detail="Report not found. Analyze the APK first.")
+    sha256, report = await authorized_report(sha256, user)
     bundle = _build_stix_bundle(report)
     return JSONResponse(content=bundle, media_type="application/json")
+
+
+def _csv_cell(value: Any) -> str:
+    """
+    One line of text that a spreadsheet will not run.
+
+    Excel and LibreOffice treat a cell starting with = + - @ as a formula, and
+    these cells hold text the analysed app chose.
+    """
+    text = one_line(value)
+    return f"'{text}" if text[:1] in ("=", "+", "-", "@") else text
 
 
 # ─── IOC CSV Export ───────────────────────────────────────────────────────────
@@ -413,38 +462,36 @@ async def export_stix(sha256: str, user: dict = Depends(require_analyst)):
 @router.get("/report/iocs/{sha256}", response_class=PlainTextResponse)
 async def export_iocs_csv(sha256: str, user: dict = Depends(require_analyst)):
     """Export IOCs as CSV for SIEM ingestion."""
-    report = await load_report(sha256)
-    if not report:
-        raise HTTPException(status_code=404, detail="Report not found. Analyze the APK first.")
+    sha256, report = await authorized_report(sha256, user)
 
+    report = tidy_report(report)
     buf = StringIO()
-    buf.write("type,indicator,reputation,source,context\n")
+    rows = csv.writer(buf, lineterminator="\n")
+
+    def row(*cells: Any) -> None:
+        rows.writerow([_csv_cell(cell) for cell in cells])
+
+    row("type", "indicator", "reputation", "source", "context")
 
     # SHA256
-    buf.write(f"sha256,{sha256},malicious,Sudarshan,APK Hash\n")
+    row("sha256", sha256, "malicious", "Sudarshan", "APK Hash")
 
     # Package name
     pkg = report.get("package_name", "")
     if pkg:
-        buf.write(f"package_name,{pkg},suspicious,Sudarshan,Android Package Name\n")
+        row("package_name", pkg, "suspicious", "Sudarshan", "Android Package Name")
 
     # URLs/IPs
     for url in report.get("hardcoded_urls_ips", []):
-        buf.write(f"url,{url},suspicious,Sudarshan,Hardcoded in APK strings\n")
+        row("url", url, "suspicious", "Sudarshan", "Hardcoded in APK strings")
 
     # IOC reputation from correlator
     correlation = report.get("threat_correlation") or {}
-    ioc_rep = []
-    if hasattr(correlation, "ioc_reputation"):
-        ioc_rep = correlation.ioc_reputation or []
-    elif isinstance(correlation, dict):
-        ioc_rep = correlation.get("ioc_reputation", [])
-
-    for ioc in ioc_rep:
-        if hasattr(ioc, "indicator"):
-            buf.write(f"{ioc.type},{ioc.indicator},{ioc.reputation},{ioc.source},Threat Intelligence\n")
-        elif isinstance(ioc, dict):
-            buf.write(f"{ioc.get('type','unknown')},{ioc.get('indicator','')},{ioc.get('reputation','unknown')},{ioc.get('source','')},Threat Intelligence\n")
+    for ioc in correlation.get("ioc_reputation", []):
+        row(
+            ioc.get("type", "unknown"), ioc.get("indicator", ""),
+            ioc.get("reputation", "unknown"), ioc.get("source", ""), "Threat Intelligence",
+        )
 
     return PlainTextResponse(
         buf.getvalue(),
@@ -458,13 +505,12 @@ async def export_iocs_csv(sha256: str, user: dict = Depends(require_analyst)):
 @router.get("/report/iocs-txt/{sha256}")
 async def export_iocs_txt(sha256: str, user: dict = Depends(require_analyst)):
     """Export raw text list of IOC indicators (one per line)."""
-    report = await load_report(sha256)
-    if not report:
-        raise HTTPException(status_code=404, detail="Report not found.")
+    sha256, report = await authorized_report(sha256, user)
 
-    urls = report.get("hardcoded_urls_ips", []) or []
-    lines = [f"# Sudarshan IOC Export for SHA256: {sha256}", f"# Package: {report.get('package_name', '')}", ""]
-    lines.extend(urls)
+    report = tidy_report(report)
+    package = one_line(report.get("package_name", ""))
+    lines = [f"# Sudarshan IOC Export for SHA256: {sha256}", f"# Package: {package}", ""]
+    lines.extend(one_line(url) for url in report.get("hardcoded_urls_ips", []))
 
     return PlainTextResponse(
         "\n".join(lines),
@@ -476,9 +522,9 @@ async def export_iocs_txt(sha256: str, user: dict = Depends(require_analyst)):
 @router.get("/report/yara/{sha256}")
 async def export_yara_rule(sha256: str, user: dict = Depends(require_analyst)):
     """Export dynamically generated YARA rule for this sample."""
-    report = await load_report(sha256)
-    if not report:
-        raise HTTPException(status_code=404, detail="Report not found.")
+    sha256, report = await authorized_report(sha256, user)
+
+    report = tidy_report(report)
 
     # Both the rule NAME and the string VALUES come from the APK, so both must
     # be sanitised. Previously the package name only had '.' replaced (a hyphen
@@ -550,9 +596,7 @@ async def export_suricata_rules(sha256: str, user: dict = Depends(require_analys
     deploys at the perimeter. Generated deterministically from observed
     indicators - never by the model, because an operator deploys these.
     """
-    report = await load_report(sha256)
-    if not report:
-        raise HTTPException(status_code=404, detail="Report not found.")
+    sha256, report = await authorized_report(sha256, user)
 
     from sudarshan_core.engines.network_signatures import suricata_text
 
@@ -570,9 +614,7 @@ async def export_suricata_rules(sha256: str, user: dict = Depends(require_analys
 @router.get("/report/snort/{sha256}", response_class=PlainTextResponse)
 async def export_snort_rules(sha256: str, user: dict = Depends(require_analyst)):
     """Export Snort rules for this sample's network indicators."""
-    report = await load_report(sha256)
-    if not report:
-        raise HTTPException(status_code=404, detail="Report not found.")
+    sha256, report = await authorized_report(sha256, user)
 
     from sudarshan_core.engines.network_signatures import snort_text
 
@@ -590,12 +632,10 @@ async def export_snort_rules(sha256: str, user: dict = Depends(require_analyst))
 @router.get("/report/mitre/{sha256}")
 async def export_mitre_mapping(sha256: str, user: dict = Depends(require_analyst)):
     """Export MITRE ATT&CK Mobile mapping for this sample as JSON."""
-    report = await load_report(sha256)
-    if not report:
-        raise HTTPException(status_code=404, detail="Report not found.")
+    sha256, report = await authorized_report(sha256, user)
 
-    intel = report.get("intelligence_report", {}) or {}
-    mitre_techs = intel.get("mitre_techniques_used", []) if isinstance(intel, dict) else []
+    report = tidy_report(report)
+    mitre_techs = report.get("intelligence_report", {}).get("mitre_techniques_used", [])
 
     data = {
         "sha256": sha256,
@@ -603,9 +643,9 @@ async def export_mitre_mapping(sha256: str, user: dict = Depends(require_analyst
         "matrix": "MITRE ATT&CK Mobile",
         "techniques": [
             {
-                "technique_id": t.split("-")[0].strip() if "-" in t else t,
+                "technique_id": _technique(t)[0],
                 "name": t,
-                "url": f"https://attack.mitre.org/techniques/{t.split('-')[0].strip().replace('.', '/')}/"
+                "url": _technique(t)[1],
             }
             for t in mitre_techs
         ]
@@ -739,11 +779,11 @@ async def analyst_chat_stream(req: ChatRequest, user: dict = Depends(require_ana
     """
     from app.ai.gemini_rag import stream_investigation_response, is_indexed, build_investigation_index
 
+    req.sha256, report = await authorized_report(req.sha256, user)
+
     # Auto-index if not yet indexed in memory (e.g. backend restarted or historical case)
     if not is_indexed(req.sha256):
-        report = await load_report(req.sha256)
-        if report:
-            await asyncio.to_thread(build_investigation_index, req.sha256, report)
+        await asyncio.to_thread(build_investigation_index, req.sha256, report)
 
     from app.db.intel import append_chat_message
 
@@ -797,16 +837,16 @@ async def analyst_chat(req: ChatRequest, user: dict = Depends(require_analyst)):
     # Auto-index if not yet indexed. Resolves from the database as well as the
     # hot cache, so the assistant works for historical cases rather than only
     # those analysed since the last restart.
+    try:
+        req.sha256, report = await authorized_report(req.sha256, user)
+    except HTTPException:
+        return ChatResponse(
+            answer="No analysis found for this APK. Please analyze it first.",
+            sections_used=[],
+            source="not_found",
+        )
     if not is_indexed(req.sha256):
-        report = await load_report(req.sha256)
-        if report:
-            await asyncio.to_thread(build_investigation_index, req.sha256, report)
-        else:
-            return ChatResponse(
-                answer="No analysis found for this APK. Please analyze it first.",
-                sections_used=[],
-                source="not_found",
-            )
+        await asyncio.to_thread(build_investigation_index, req.sha256, report)
 
     from app.db.intel import append_chat_message
 
@@ -839,6 +879,7 @@ async def chat_history(sha256: str, user: dict = Depends(require_analyst)):
     """The stored conversation for a case, so a refresh no longer loses it."""
     from app.db.intel import get_chat_history
 
+    sha256 = await authorized_case_hash(sha256, user)
     messages = await get_chat_history(sha256, limit=200)
     return {"sha256": sha256, "messages": messages, "count": len(messages)}
 
@@ -848,6 +889,7 @@ async def clear_chat(sha256: str, user: dict = Depends(require_analyst)):
     """Clear a case's conversation. The case and its evidence are untouched."""
     from app.db.intel import clear_chat_history
 
+    sha256 = await authorized_case_hash(sha256, user)
     removed = await clear_chat_history(sha256)
     return {"sha256": sha256, "removed": removed}
 

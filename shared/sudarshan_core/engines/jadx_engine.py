@@ -54,56 +54,15 @@ def _java_enabled() -> bool:
     return os.getenv("SUDARSHAN_ENABLE_JADX", "").strip().lower() == "true"
 
 
-#: Things ordinary library code does. Reported for the app's own classes only:
-#: AndroidX alone filled the 50-entry list and pushed the sample off it. The
-#: other labels are reported wherever they appear, because a sample can name
-#: its classes anything it likes.
-_COMMON_LABELS = frozenset({"REFLECTION_INVOKE", "BANKING_KEYWORD", "OVERLAY_DRAW", "C2_SOCKET"})
-_LIBRARY_PACKAGES = (
-    "androidx.", "android.support.", "kotlin.", "kotlinx.", "com.google.android.",
-    "com.google.common.", "com.google.gson.", "okhttp3.", "okio.", "retrofit2.",
-)
-
-
-def _class_findings(classes: list[dict]) -> JadxResult:
-    result = JadxResult(available=True, jadx_version="sudarshan-static",
-                        decompiled_class_count=len(classes))
-    urls = {}
-    for fact in classes:
-        name = fact["name"]
-        parent = fact["superclass"].rsplit(".", 1)[-1]
-        calls = {".".join(m.rsplit(".", 2)[-2:])
-                 for m in fact["calls"] if "." in m}
-        indicators = {
-            "ACCESSIBILITY_SERVICE": parent == "AccessibilityService",
-            "DEVICE_ADMIN": parent == "DeviceAdminReceiver",
-            "SMS_RECEIVER": calls & {"SmsManager.sendTextMessage", "SmsManager.sendMultipartTextMessage"},
-            "OVERLAY_WINDOW": fact["overlay_type"] and "WindowManager$LayoutParams.<init>" in calls,
-            "DYNAMIC_CLASS_LOAD": calls & {"DexClassLoader.<init>", "InMemoryDexClassLoader.<init>"},
-            "REFLECTION_INVOKE": "Class.forName" in calls or
-                {"Class.getDeclaredMethod", "Method.invoke"} <= calls,
-            "BANKING_KEYWORD": fact["banking_keyword"],
-            "OTP_HARVEST": calls & {"SmsMessage.getMessageBody", "SmsMessage.createFromPdu"},
-            "OVERLAY_DRAW": calls & {"WindowManager.addView", "Settings.canDrawOverlays"},
-            "C2_SOCKET": "Socket.<init>" in calls or any(x.startswith("SSLSocketFactory.") for x in calls),
-        }
-        for label, matched in indicators.items():
-            if matched and not (
-                label in _COMMON_LABELS and name.startswith(_LIBRARY_PACKAGES)
-            ):
-                target = (result.dynamic_load_hits if label == "DYNAMIC_CLASS_LOAD"
-                          else result.fraud_class_hits)
-                target.append(f"{label}:{name}")
-        for s in fact["strings"]:
-            if re.fullmatch(r'https?://[^"]{8,200}', s):
-                urls[s] = None
-    result.fraud_class_hits = sorted(
-        dict.fromkeys(result.fraud_class_hits),
-        key=lambda hit: hit.split(":")[0] in _COMMON_LABELS,
-    )[:50]
-    result.dynamic_load_hits = list(dict.fromkeys(result.dynamic_load_hits))[:20]
-    result.suspicious_strings = list(urls)[:30]
-    return result
+def _native_result(findings: dict) -> JadxResult:
+    return JadxResult(
+        available=True,
+        jadx_version="sudarshan-static",
+        fraud_class_hits=findings["fraud"],
+        suspicious_strings=findings["urls"],
+        dynamic_load_hits=findings["dynamic_load"],
+        decompiled_class_count=findings["class_count"],
+    )
 
 
 class JadxEngine:
@@ -150,7 +109,7 @@ class JadxEngine:
             return JadxResult(error="configured jadx path unavailable")
         if not _java_enabled():
             try:
-                return _class_findings(native_static.scan(apk_path)["classes"])
+                return _native_result(native_static.scan(apk_path)["class_findings"])
             except (native_static.NativeError, KeyError, TypeError) as exc:
                 logger.warning("[JADX] native DEX scan failed (%s), Java disabled", exc)
                 return JadxResult(error=str(exc))

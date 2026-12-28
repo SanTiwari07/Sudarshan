@@ -1,18 +1,18 @@
 use crate::{archive::*, resources::get};
 use anyhow::{Context, Result, bail, ensure};
 use regex::Regex;
-use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[derive(Default, Serialize)]
+#[derive(Default)]
 pub struct Class {
-    name: String,
-    superclass: String,
-    // Only references relevant to the fraud rules cross the process boundary.
-    calls: BTreeSet<String>,
-    strings: BTreeSet<String>,
-    banking_keyword: bool,
-    overlay_type: bool,
+    pub name: String,
+    pub superclass: String,
+    // Only references relevant to the fraud rules in `findings` are kept.
+    pub calls: BTreeSet<String>,
+    pub strings: BTreeSet<String>,
+    pub banking_keyword: bool,
+    pub overlay_type: bool,
 }
 #[derive(Default)]
 pub struct Dex {
@@ -38,7 +38,24 @@ fn table(b: &[u8], at: usize, width: usize, max: usize) -> Result<&[u8]> {
     ensure!(n <= max, "DEX table too large");
     part(b, int(b, at + 4)?, n * width)
 }
-fn strings(b: &[u8]) -> Result<Vec<String>> {
+/// Memory all DEX files of one APK may use for strings and classes. They are
+/// parsed at the same time, so each reserves its share before allocating it.
+pub struct Memory(AtomicUsize);
+impl Memory {
+    pub fn new() -> Self {
+        Self(AtomicUsize::new(192 * MB))
+    }
+    fn reserve(&self, n: usize) -> Result<()> {
+        self.0
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(n)
+            })
+            .map(|_| ())
+            .map_err(|_| anyhow::anyhow!("DEX output limit"))
+    }
+}
+
+fn strings(b: &[u8], memory: &Memory) -> Result<Vec<String>> {
     let mut out = vec![];
     let mut budget = 48 * MB;
     for entry in table(b, 56, 4, 500_000)?.as_chunks::<4>().0 {
@@ -47,16 +64,26 @@ fn strings(b: &[u8]) -> Result<Vec<String>> {
         let data = b.get(p..).context("bad string offset")?;
         let end = data
             .iter()
-            .take(MB)
+            .take(budget + 1)
             .position(|&x| x == 0)
-            .context("unterminated DEX string")?;
-        budget = budget.checked_sub(end).context("string limit")?;
+            .with_context(|| {
+                if data.len() > budget {
+                    "string limit"
+                } else {
+                    "unterminated DEX string"
+                }
+            })?;
+        budget -= end;
+        memory.reserve(end + 24)?;
         let bytes = &data[..end];
-        out.push(
-            cesu8::from_java_cesu8(bytes)
-                .unwrap_or_else(|_| String::from_utf8_lossy(bytes))
-                .into_owned(),
-        );
+        out.push(match cesu8::from_java_cesu8(bytes) {
+            Ok(s) => s.into_owned(),
+            Err(_) => {
+                // Each invalid byte becomes a three-byte replacement character.
+                memory.reserve(2 * end)?;
+                String::from_utf8_lossy(bytes).into_owned()
+            }
+        });
     }
     Ok(out)
 }
@@ -122,6 +149,7 @@ struct Method<'a> {
 }
 struct Reader<'a> {
     b: &'a [u8],
+    memory: &'a Memory,
     strings: &'a [String],
     methods: Vec<Method<'a>>,
     bank: Vec<bool>,
@@ -182,7 +210,9 @@ impl Reader<'_> {
                     c.banking_keyword |= self.bank[idx];
                     if s.len() <= 220 && (s.starts_with("https://") || s.starts_with("http://")) {
                         self.charge(s.len() + 8)?;
-                        c.strings.insert(s.into());
+                        if c.strings.insert(s.into()) {
+                            self.memory.reserve(s.len() + 32)?;
+                        }
                     }
                 }
                 0x13 => c.overlay_type |= word(b, 2)? == 2038,
@@ -194,7 +224,9 @@ impl Reader<'_> {
                     if m.interesting {
                         let (owner, name) = (m.owner, m.name);
                         self.charge(owner.len() + name.len() + 8)?;
-                        c.calls.insert(format!("{}.{}", class_name(owner), name));
+                        if c.calls.insert(format!("{}.{}", class_name(owner), name)) {
+                            self.memory.reserve(owner.len() + name.len() + 32)?;
+                        }
                     }
                 }
                 _ => {}
@@ -204,15 +236,17 @@ impl Reader<'_> {
         Ok(())
     }
 }
-pub fn parse(e: &Entry, bank: &Regex) -> Result<Dex> {
-    let bytes = e.read()?;
-    let b = bytes.as_slice();
+pub fn parse(e: &Entry, bank: &Regex, memory: &Memory) -> Result<Dex> {
+    parse_bytes(&e.read()?, bank, memory)
+}
+pub fn parse_bytes(b: &[u8], bank: &Regex, memory: &Memory) -> Result<Dex> {
     ensure!(b.starts_with(b"dex\n"), "bad DEX header");
-    let strings = strings(b)?;
+    let strings = strings(b, memory)?;
     let types = table(b, 64, 4, 65536)?;
     let typ = |id| get(&strings, int(types, id * 4)?);
     let mut r = Reader {
         b,
+        memory,
         strings: &strings,
         methods: vec![],
         bank: strings.iter().map(|s| bank.is_match(s)).collect(),
@@ -221,8 +255,10 @@ pub fn parse(e: &Entry, bank: &Regex) -> Result<Dex> {
     };
     let mut out = Dex::default();
     for m in table(b, 88, 8, 65536)?.as_chunks::<8>().0 {
-        let owner = typ(word(m, 0)?)?;
-        let name = get(&strings, int(m, 4)?)?;
+        let owner_index = int(types, word(m, 0)? * 4)?;
+        let owner = get(&strings, owner_index)?;
+        let name_index = int(m, 4)?;
+        let name = get(&strings, name_index)?;
         ensure!(owner.len() + name.len() <= 8192, "method name limit");
         let interesting = matches!(
             name,
@@ -244,12 +280,13 @@ pub fn parse(e: &Entry, bank: &Regex) -> Result<Dex> {
             owner,
             name,
             interesting,
-            bank: bank.is_match(owner) || bank.is_match(name),
+            bank: r.bank[owner_index] || r.bank[name_index],
             used: false,
         });
     }
     for def in table(b, 96, 32, 65536)?.as_chunks::<32>().0 {
-        let name = typ(int(def, 0)?)?;
+        let name_index = int(types, int(def, 0)? * 4)?;
+        let name = get(&strings, name_index)?;
         let parent = int(def, 8)?;
         let sup = if parent == 0xffffffff {
             ""
@@ -257,10 +294,12 @@ pub fn parse(e: &Entry, bank: &Regex) -> Result<Dex> {
             typ(parent)?
         };
         r.charge(name.len() + sup.len() + 64)?;
+        // Many classes may share one long name, but each keeps its own copy.
+        memory.reserve(name.len() + sup.len() + 128)?;
         let mut c = Class {
             name: class_name(name),
             superclass: class_name(sup),
-            banking_keyword: bank.is_match(name),
+            banking_keyword: r.bank[name_index],
             ..Class::default()
         };
         r.data(int(def, 24)?, &mut c)?;
@@ -304,6 +343,20 @@ pub fn parse(e: &Entry, bank: &Regex) -> Result<Dex> {
     Ok(out)
 }
 
+#[cfg(test)]
+pub fn string_pool(data: &[&[u8]], memory: &Memory) -> Result<Vec<String>> {
+    let mut b = vec![0; 64 + data.len() * 4];
+    b[56..60].copy_from_slice(&(data.len() as u32).to_le_bytes());
+    b[60..64].copy_from_slice(&64u32.to_le_bytes());
+    for (i, s) in data.iter().enumerate() {
+        let at = b.len() as u32;
+        b[64 + i * 4..68 + i * 4].copy_from_slice(&at.to_le_bytes());
+        b.push(1); // UTF-16 length, which the reader does not trust
+        b.extend(*s);
+    }
+    strings(&b, memory)
+}
+
 pub fn obfuscation(strings: &[String]) -> f64 {
     let mut count = 0;
     let mut sum = 0.;
@@ -322,4 +375,26 @@ pub fn obfuscation(strings: &[String]) -> f64 {
         count += 1;
     }
     (sum / f64::from(count.max(1)) * 10000.).round_ties_even() / 10000.
+}
+/// A DEX whose `count` classes all have the one type name given.
+#[cfg(test)]
+pub fn same_named_classes(name: &str, count: u32) -> Vec<u8> {
+    let mut b = vec![0; 0x70];
+    b[..4].copy_from_slice(b"dex\n");
+    let defs = 0x78 + 32 * count;
+    for (at, n, offset) in [(56, 1, 0x70), (64, 1, 0x74), (96, count, 0x78)] {
+        b[at..at + 4].copy_from_slice(&u32::to_le_bytes(n));
+        b[at + 4..at + 8].copy_from_slice(&u32::to_le_bytes(offset));
+    }
+    b.extend(defs.to_le_bytes());
+    b.extend([0; 4]);
+    for _ in 0..count {
+        let mut def = [0; 32];
+        def[8..12].fill(0xff);
+        b.extend(def);
+    }
+    b.push(1);
+    b.extend(name.as_bytes());
+    b.push(0);
+    b
 }

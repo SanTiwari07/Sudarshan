@@ -28,6 +28,8 @@ import re
 from difflib import SequenceMatcher
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from sudarshan_core import native
+
 try:  # pragma: no cover - exercised by whichever path is installed
     from rapidfuzz import fuzz as _rf_fuzz
     from rapidfuzz import process as _rf_process
@@ -54,10 +56,44 @@ MATCH_THRESHOLD = 82.0
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
+_MAX_SEQUENCE_CHARS = 4000
+_rust_ratio = native.function("sequence_ratio")
+
+
+def sequence_ratio(a: str, b: str) -> float:
+    """
+    ``SequenceMatcher(None, a, b).ratio()``, from Rust when it is built.
+
+    Only the start of each is compared: the cost grows with the product of the
+    lengths, and the sample chooses its own tag names.
+    """
+    a, b = a[:_MAX_SEQUENCE_CHARS], b[:_MAX_SEQUENCE_CHARS]
+    if _rust_ratio:
+        return _rust_ratio(a, b)
+    return SequenceMatcher(None, a, b).ratio()
+
+
+# Unicode's Default_Ignorable_Code_Point, its format characters, and the control
+# characters that are not a space. They take no space on the screen, so
+# "S\u200bBI" reads as "SBI". rust-engine/vide/src/text.rs has the same list.
+_INVISIBLE = re.compile(
+    "[\x00-\x08\x0e-\x1f\x7f-\x84\x86-\x9f"
+    "\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2"
+    "\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
+    "\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb"
+    "\U000110bd\U000110cd\U00013430-\U0001343f"
+    "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+)
+
+
+def as_displayed(text: str) -> str:
+    """``text`` without the characters a user cannot see."""
+    return _INVISIBLE.sub("", text)
+
 
 def normalize(value: str) -> str:
     """Lowercase, strip punctuation, collapse whitespace."""
-    return " ".join(_TOKEN_RE.findall((value or "").lower()))
+    return " ".join(_TOKEN_RE.findall(as_displayed(value or "").lower()))
 
 
 def _token_set_ratio_py(a: str, b: str) -> float:

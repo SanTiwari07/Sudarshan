@@ -12,6 +12,7 @@ Tables:
 import json
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -176,7 +177,8 @@ CREATE TABLE IF NOT EXISTS discovery_sessions (
     error         TEXT,
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL,
-    progress_logs TEXT  -- JSON list
+    progress_logs TEXT,  -- JSON list
+    created_by    INTEGER
 );
 """
 
@@ -335,18 +337,40 @@ async def init_db() -> Dict[str, Any]:
 
 # ─── Cases ───────────────────────────────────────────────────────────────────
 
+def _as_json(value: Any) -> Any:
+    """
+    What json.dumps cannot write by itself.
+
+    Models are written as the fields they hold. `str` was used for them, so the
+    findings of a stored case came back as one line of text each and the case
+    page and the reports could not show them.
+    """
+    if hasattr(value, "model_dump"):
+        return value.model_dump()
+    if isinstance(value, (set, frozenset)):
+        return sorted(value, key=str)
+    return str(value)
+
+
 async def save_case(sha256: str, result: Dict[str, Any], analyst_id: Optional[int] = None) -> None:
     """Persist an analysis result to the cases table."""
+    # The result says when it was made. A case that is only being updated keeps
+    # its date and its place in the list.
+    created_at = result.get("created_at")
+    if not isinstance(created_at, str) or not created_at:
+        created_at = None
     now = datetime.now(timezone.utc).isoformat()
-    frs_json = json.dumps(result.get("frs_breakdown", {}))
-    scenario_json = json.dumps(result.get("threat_scenario_table", []))
-    intel_json = json.dumps(result.get("intelligence_report") or {})
+    frs_json = json.dumps(result.get("frs_breakdown", {}), default=_as_json)
+    scenario_json = json.dumps(result.get("threat_scenario_table", []), default=_as_json)
+    intel_json = json.dumps(result.get("intelligence_report") or {}, default=_as_json)
 
     # Full record. Serialised defensively: a value that will not serialise must
     # not take the whole save down - a case row with a summary is far better
     # than no case row at all.
     try:
-        raw_json = json.dumps(result, default=str)
+        raw_json = json.dumps(
+            {k: v for k, v in result.items() if k not in _LIFECYCLE_FIELDS}, default=_as_json
+        )
     except Exception as exc:
         logger.warning(
             f"[DB] Could not serialise full result for {sha256[:12]}… "
@@ -355,44 +379,38 @@ async def save_case(sha256: str, result: Dict[str, Any], analyst_id: Optional[in
         raw_json = None
 
     async with _connect() as db:
-        if is_postgres():
-            sql = """
-                INSERT INTO cases
-                  (sha256, package_name, app_name, version_name, apk_size, analysis_mode,
-                   family_classification, final_risk_score, risk_band, confidence,
-                   dynamic_available, obfuscation_score, has_reflection, frs_breakdown,
-                   threat_scenario_table, intelligence_report, analyst_id, created_at,
-                   raw_result)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT (sha256) DO UPDATE SET
-                   package_name = EXCLUDED.package_name,
-                   app_name = EXCLUDED.app_name,
-                   version_name = EXCLUDED.version_name,
-                   apk_size = EXCLUDED.apk_size,
-                   analysis_mode = EXCLUDED.analysis_mode,
-                   family_classification = EXCLUDED.family_classification,
-                   final_risk_score = EXCLUDED.final_risk_score,
-                   risk_band = EXCLUDED.risk_band,
-                   confidence = EXCLUDED.confidence,
-                   dynamic_available = EXCLUDED.dynamic_available,
-                   obfuscation_score = EXCLUDED.obfuscation_score,
-                   has_reflection = EXCLUDED.has_reflection,
-                   frs_breakdown = EXCLUDED.frs_breakdown,
-                   threat_scenario_table = EXCLUDED.threat_scenario_table,
-                   intelligence_report = EXCLUDED.intelligence_report,
-                   analyst_id = EXCLUDED.analyst_id,
-                   raw_result = EXCLUDED.raw_result
-            """
-        else:
-            sql = """
-                INSERT OR REPLACE INTO cases
-                  (sha256, package_name, app_name, version_name, apk_size, analysis_mode,
-                   family_classification, final_risk_score, risk_band, confidence,
-                   dynamic_available, obfuscation_score, has_reflection, frs_breakdown,
-                   threat_scenario_table, intelligence_report, analyst_id, created_at,
-                   raw_result)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """
+        # Never INSERT OR REPLACE: that deletes the row first, and with it the
+        # status, the verdict and its reason, and the analyst it is assigned to.
+        # Opening a case was enough, because opening one can save it.
+        sql = """
+            INSERT INTO cases
+              (sha256, package_name, app_name, version_name, apk_size, analysis_mode,
+               family_classification, final_risk_score, risk_band, confidence,
+               dynamic_available, obfuscation_score, has_reflection, frs_breakdown,
+               threat_scenario_table, intelligence_report, analyst_id, created_at,
+               raw_result)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT (sha256) DO UPDATE SET
+               package_name = EXCLUDED.package_name,
+               app_name = EXCLUDED.app_name,
+               version_name = EXCLUDED.version_name,
+               apk_size = EXCLUDED.apk_size,
+               analysis_mode = EXCLUDED.analysis_mode,
+               family_classification = EXCLUDED.family_classification,
+               final_risk_score = EXCLUDED.final_risk_score,
+               risk_band = EXCLUDED.risk_band,
+               confidence = EXCLUDED.confidence,
+               dynamic_available = EXCLUDED.dynamic_available,
+               obfuscation_score = EXCLUDED.obfuscation_score,
+               has_reflection = EXCLUDED.has_reflection,
+               frs_breakdown = EXCLUDED.frs_breakdown,
+               threat_scenario_table = EXCLUDED.threat_scenario_table,
+               intelligence_report = EXCLUDED.intelligence_report,
+               -- Whoever submits the app again sees the case through their job.
+               analyst_id = COALESCE(cases.analyst_id, EXCLUDED.analyst_id),
+               created_at = COALESCE(?, cases.created_at),
+               raw_result = EXCLUDED.raw_result
+        """
         await db.execute(sql,
             (
                 sha256,
@@ -412,8 +430,9 @@ async def save_case(sha256: str, result: Dict[str, Any], analyst_id: Optional[in
                 scenario_json,
                 intel_json,
                 analyst_id,
-                now,
+                created_at or now,
                 raw_json,
+                created_at,
             ),
         )
         await db.commit()
@@ -517,11 +536,47 @@ async def assign_case(sha256: str, assignee_id: Optional[int]) -> bool:
         return cur.rowcount > 0
 
 
+_HASH_PREFIX = re.compile(r"[0-9a-f]{8,63}")
+
+
+async def find_case_ref(sha256: str) -> Optional[Dict[str, Any]]:
+    """
+    The full hash, owner and assignee of the case `sha256` names, without its report.
+
+    A shortened hash is accepted when it has at least 8 hex digits and names
+    exactly one case. It used to be put in a LIKE pattern as it came, so "%",
+    "_" or a single digit returned whichever case the database found first.
+    """
+    async with _connect() as db:
+        async with db.execute(
+            "SELECT sha256, analyst_id, assigned_to FROM cases WHERE sha256 = ?", (sha256,)
+        ) as cur:
+            rows = list(await cur.fetchall())
+        prefix = str(sha256 or "").lower()
+        if not rows and prefix != sha256:
+            async with db.execute(
+                "SELECT sha256, analyst_id, assigned_to FROM cases WHERE sha256 = ?", (prefix,)
+            ) as cur:
+                rows = list(await cur.fetchall())
+        if not rows and _HASH_PREFIX.fullmatch(prefix):
+            async with db.execute(
+                "SELECT sha256, analyst_id, assigned_to FROM cases WHERE sha256 LIKE ? LIMIT 2",
+                (f"{prefix}%",),
+            ) as cur:
+                rows = list(await cur.fetchall())
+    if len(rows) != 1:
+        return None
+    return {"sha256": rows[0][0], "analyst_id": rows[0][1], "assigned_to": rows[0][2]}
+
+
 async def get_case(sha256: str) -> Optional[Dict[str, Any]]:
-    """Retrieve a single case by SHA256 (exact or prefix)."""
+    """Retrieve a single case by SHA256 (exact, or an unambiguous prefix)."""
+    ref = await find_case_ref(sha256)
+    if ref is None:
+        return None
     async with _connect() as db:
         db.row_factory = aiosqlite.Row
-        async with db.execute("SELECT * FROM cases WHERE sha256 = ? OR sha256 LIKE ?", (sha256, f"{sha256}%")) as cur:
+        async with db.execute("SELECT * FROM cases WHERE sha256 = ?", (ref["sha256"],)) as cur:
             row = await cur.fetchone()
     if not row:
         return None
@@ -546,8 +601,11 @@ def _case_filter_sql(
     params: list = []
 
     if analyst_id is not None:
-        clauses.append("(analyst_id = ? OR sha256 IN (SELECT sha256 FROM analysis_jobs WHERE analyst_id = ?))")
-        params.extend([analyst_id, analyst_id])
+        clauses.append(
+            "(analyst_id = ? OR assigned_to = ?"
+            " OR sha256 IN (SELECT sha256 FROM analysis_jobs WHERE analyst_id = ?))"
+        )
+        params.extend([analyst_id] * 3)
 
     if q:
         needle = f"%{q.strip().lower()}%"
@@ -621,11 +679,22 @@ async def list_case_summaries(
     return total, out
 
 
+async def analyst_started(analyst_id: int, session_id: str) -> bool:
+    """Did this analyst start the analysis with this hash or job id?"""
+    async with _connect() as db:
+        async with db.execute(
+            "SELECT 1 FROM analysis_jobs "
+            "WHERE analyst_id = ? AND (sha256 = ? OR job_id = ?) LIMIT 1",
+            (analyst_id, session_id, session_id),
+        ) as cur:
+            return await cur.fetchone() is not None
+
+
 async def filter_visible_case_ids(
     analyst_id: int,
     case_ids: List[str],
 ) -> set:
-    """Batch-check which case_ids belong to analyst_id in a single DB connection."""
+    """Batch-check which case_ids analyst_id owns, was assigned or started."""
     unique_ids = list({cid for cid in case_ids if cid})
     if not unique_ids:
         return set()
@@ -633,8 +702,8 @@ async def filter_visible_case_ids(
     visible: set = set()
     async with _connect() as db:
         async with db.execute(
-            f"SELECT sha256 FROM cases WHERE analyst_id = ? AND sha256 IN ({placeholders})",
-            (analyst_id, *unique_ids),
+            f"SELECT sha256 FROM cases WHERE (analyst_id = ? OR assigned_to = ?) AND sha256 IN ({placeholders})",
+            (analyst_id, analyst_id, *unique_ids),
         ) as cur:
             for row in await cur.fetchall():
                 visible.add(row[0])
@@ -676,7 +745,7 @@ def _row_to_case(row: Dict) -> Dict[str, Any]:
     raw: Dict[str, Any] = {}
     if row.get("raw_result"):
         try:
-            parsed = json.loads(row["raw_result"])
+            parsed = json.loads(row["raw_result"], parse_constant=lambda _: None)
             if isinstance(parsed, dict):
                 raw = parsed
         except Exception as exc:
@@ -689,7 +758,7 @@ def _row_to_case(row: Dict) -> Dict[str, Any]:
     for field in ("frs_breakdown", "threat_scenario_table", "intelligence_report"):
         if row.get(field):
             try:
-                row[field] = json.loads(row[field])
+                row[field] = json.loads(row[field], parse_constant=lambda _: None)
             except Exception:
                 row[field] = {}
 
@@ -701,25 +770,25 @@ def _row_to_case(row: Dict) -> Dict[str, Any]:
 
     merged = dict(raw)
     # Summary columns win: they are the indexed, queryable truth.
-    merged.update({k: v for k, v in row.items() if v is not None})
+    merged.update({k: v for k, v in row.items() if v is not None or k in _LIFECYCLE_FIELDS})
     return _with_lifecycle_defaults(merged)
 
 
-# Lifecycle columns are NULL until an analyst acts, and the merge above drops
-# NULLs so that an unset column cannot blank a value carried in raw_result.
-# These fields never appear in raw_result - the engine does not produce them -
-# so there is nothing to protect, and dropping them instead makes a caller
-# guess whether a missing key means "unset" or "not supported". Always present,
-# explicitly null.
+# Lifecycle columns are NULL until an analyst acts, and again after a case is
+# unassigned or reopened. The owner is NULL when nobody started the analysis. Only the columns say what is true now, so these fields
+# are not written to raw_result, and a value that older versions left there is
+# ignored. Always present, explicitly null, so a caller need not guess whether a
+# missing key means "unset" or "not supported".
 _LIFECYCLE_FIELDS = (
-    "status", "assigned_to", "closed_at",
+    "status", "analyst_id", "assigned_to", "closed_at",
     "analyst_verdict", "verdict_reason", "verdict_set_by", "verdict_set_at",
 )
 
 
 def _with_lifecycle_defaults(case: Dict[str, Any]) -> Dict[str, Any]:
     for field in _LIFECYCLE_FIELDS:
-        case.setdefault(field, "OPEN" if field == "status" else None)
+        if case.get(field) is None:
+            case[field] = "OPEN" if field == "status" else None
     return case
 
 
@@ -972,7 +1041,7 @@ async def load_analysis_job(job_id: str) -> Optional[Dict[str, Any]]:
     result = None
     if data.get("result_json"):
         try:
-            result = json.loads(data["result_json"])
+            result = json.loads(data["result_json"], parse_constant=lambda _: None)
         except json.JSONDecodeError:
             logger.warning("[DB] analysis_jobs.result_json corrupt for %s", job_id[:8])
     # This function had no return statement: it decoded result_json and then fell
@@ -995,11 +1064,21 @@ async def load_analysis_job(job_id: str) -> Optional[Dict[str, Any]]:
 
 # ─── Durable Canonical Analysis (Phase 5) ────────────────────────────────────
 
-async def get_canonical_analysis(fingerprint: str) -> Optional[Dict[str, Any]]:
+_CANONICAL_STATE = (
+    "fingerprint, sha256, status, progress_pct, current_stage, error, claimed_by, claimed_at, "
+    "lease_expires_at, last_heartbeat_at, attempt_count, max_attempts"
+)
+
+
+async def get_canonical_analysis(
+    fingerprint: str, with_result: bool = True
+) -> Optional[Dict[str, Any]]:
+    """A run and its state. The result can be megabytes, so polls leave it out."""
+    columns = "*" if with_result else _CANONICAL_STATE
     async with _connect() as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
-            "SELECT * FROM canonical_analyses WHERE fingerprint = ?", (fingerprint,)
+            f"SELECT {columns} FROM canonical_analyses WHERE fingerprint = ?", (fingerprint,)
         ) as cur:
             row = await cur.fetchone()
     if not row:
@@ -1007,7 +1086,7 @@ async def get_canonical_analysis(fingerprint: str) -> Optional[Dict[str, Any]]:
     data = dict(row)
     if data.get("result_json"):
         try:
-            data["result"] = json.loads(data["result_json"])
+            data["result"] = json.loads(data["result_json"], parse_constant=lambda _: None)
         except json.JSONDecodeError:
             pass
         data.pop("result_json", None)
@@ -1074,11 +1153,228 @@ async def update_canonical_analysis(fingerprint: str, updates: Dict[str, Any]) -
         )
         await db.commit()
 
+# A ticket (one row of analysis_jobs) is one analyst's request. It waits on a
+# canonical analysis, the run itself, which other tickets may share. A ticket
+# that has reached one of these is settled and never changes again.
+SETTLED_JOB = ("done", "failed", "cancelled", "COMPLETED", "FAILED", "CANCELLED")
+_SETTLED_SQL = ", ".join(f"'{s}'" for s in SETTLED_JOB)
+_TICKET_FOR = {"COMPLETED": "done", "FAILED": "failed", "CANCELLED": "cancelled"}
+
+
+async def queue_analysis(job: Dict[str, Any], force: bool = True) -> bool:
+    """
+    Store a ticket and start its canonical analysis unless one is under way.
+
+    True when the analysis was queued, False when the ticket joined one. Both
+    writes are one transaction and the decision is made by the database. It used
+    to be read first and written after, so two uploads of the same app could
+    both see "finished" and the second put a running analysis back in the queue,
+    where another worker ran it a second time.
+    """
+    async with _connect() as db:
+        cur = await db.execute(
+            f"""
+            INSERT INTO analysis_jobs
+                (job_id, status, sha256, analyst_id, queued_at, canonical_fingerprint)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(job_id) DO UPDATE SET
+                status=excluded.status,
+                sha256=excluded.sha256,
+                analyst_id=excluded.analyst_id,
+                canonical_fingerprint=excluded.canonical_fingerprint
+            WHERE analysis_jobs.status NOT IN ({_SETTLED_SQL})
+            """,
+            (
+                job["job_id"], job["status"], job["sha256"], job.get("analyst_id"),
+                job["queued_at"], job["canonical_fingerprint"],
+            ),
+        )
+        if cur.rowcount == 0:
+            # Cancelled while the file was still being uploaded.
+            await db.rollback()
+            return False
+        # The last result stays until the new run replaces it: earlier tickets
+        # for the same app still show it.
+        busy = "'QUEUED', 'PROCESSING', 'RETRYING'" + ("" if force else ", 'COMPLETED'")
+        cur = await db.execute(
+            f"""
+            INSERT INTO canonical_analyses
+                (fingerprint, sha256, status, progress_pct, current_stage, attempt_count, max_attempts)
+            VALUES (?, ?, 'QUEUED', 5, 'QUEUED', 0, 3)
+            ON CONFLICT(fingerprint) DO UPDATE SET
+                status='QUEUED', progress_pct=5, current_stage='QUEUED', error=NULL,
+                attempt_count=0, claimed_by=NULL, claimed_at=NULL,
+                lease_expires_at=NULL, last_heartbeat_at=NULL
+            WHERE canonical_analyses.status NOT IN ({busy})
+               -- Nothing runs this one any more: its last worker died on the last attempt.
+               OR (canonical_analyses.status = 'PROCESSING'
+                   AND canonical_analyses.lease_expires_at < ?
+                   AND canonical_analyses.attempt_count >= canonical_analyses.max_attempts)
+            """,
+            (
+                job["canonical_fingerprint"], job["sha256"],
+                datetime.now(timezone.utc).isoformat(),
+            ),
+        )
+        queued = cur.rowcount > 0
+        if not queued and not force:
+            # Joined a finished analysis: its result is already there.
+            await db.execute(
+                "UPDATE analysis_jobs SET status='done', completed_at=? WHERE job_id=? AND EXISTS "
+                "(SELECT 1 FROM canonical_analyses WHERE fingerprint=? AND status='COMPLETED')",
+                (job["queued_at"], job["job_id"], job["canonical_fingerprint"]),
+            )
+        await db.commit()
+    return queued
+
+
+async def finish_canonical_analysis(
+    fingerprint: str,
+    status: str,
+    *,
+    claimed_by: Optional[str] = None,
+    result: Optional[Dict[str, Any]] = None,
+    error: Optional[str] = None,
+) -> bool:
+    """
+    End a run and settle every ticket waiting on it, in one transaction.
+
+    The tickets used to stay "queued" for good. They count towards
+    MAX_QUEUE_DEPTH, so after that many uploads the service refused all others.
+
+    With `claimed_by`, only the worker that still holds the run may end it. A
+    worker that lost its lease, or whose run was cancelled and queued again,
+    must not end the run that took its place.
+    """
+    now = datetime.now(timezone.utc).isoformat()
+    owner_sql, owner = ("AND claimed_by = ? AND status = 'PROCESSING'", (claimed_by,)) if claimed_by else ("", ())
+    async with _connect() as db:
+        if status == "COMPLETED":
+            cur = await db.execute(
+                "UPDATE canonical_analyses SET status='COMPLETED', progress_pct=100, "
+                "current_stage='COMPLETED', error=NULL, result_json=? "
+                f"WHERE fingerprint=? {owner_sql}",
+                (json.dumps(result, default=str), fingerprint, *owner),
+            )
+        else:
+            cur = await db.execute(
+                f"UPDATE canonical_analyses SET status=?, error=? WHERE fingerprint=? {owner_sql}",
+                (status, error, fingerprint, *owner),
+            )
+        ended = cur.rowcount > 0
+        if ended:
+            await db.execute(
+                "UPDATE analysis_jobs SET status=?, completed_at=?, error=? "
+                f"WHERE canonical_fingerprint=? AND status NOT IN ({_SETTLED_SQL})",
+                (_TICKET_FOR[status], now, error, fingerprint),
+            )
+        await db.commit()
+    return ended
+
+
+async def requeue_runs_of_worker(claimed_by: str) -> None:
+    """Put back whatever this worker holds, because the service is stopping."""
+    async with _connect() as db:
+        await db.execute(
+            "UPDATE canonical_analyses SET status='QUEUED', claimed_by=NULL, claimed_at=NULL, "
+            "lease_expires_at=NULL, attempt_count=CASE WHEN attempt_count > 0 THEN attempt_count - 1 ELSE 0 END "
+            "WHERE claimed_by=? AND status='PROCESSING'",
+            (claimed_by,),
+        )
+        await db.commit()
+
+
+async def cancel_analysis_ticket(job_id: str) -> Tuple[bool, Optional[Tuple[str, str, str]]]:
+    """
+    Cancel one ticket. Returns (cancelled, the claim of a run to stop).
+
+    A claim is the fingerprint, the worker and when it took the run. The
+    fingerprint alone may name a new run of the same app a moment later.
+
+    The run is stopped only when nobody else is waiting on it. Cancelling used
+    to stop the shared run, so one analyst could end another's analysis.
+    """
+    now = datetime.now(timezone.utc).isoformat()
+    async with _connect() as db:
+        cur = await db.execute(
+            "UPDATE analysis_jobs SET status='cancelled', completed_at=? "
+            f"WHERE job_id=? AND status NOT IN ({_SETTLED_SQL})",
+            (now, job_id),
+        )
+        if cur.rowcount == 0:
+            await db.rollback()
+            return False, None
+        async with db.execute(
+            "SELECT canonical_fingerprint FROM analysis_jobs WHERE job_id=?", (job_id,)
+        ) as found:
+            row = await found.fetchone()
+        fingerprint = row[0] if row else None
+        claim = None
+        if fingerprint:
+            cur = await db.execute(
+                "UPDATE canonical_analyses SET status='CANCELLED' WHERE fingerprint=? "
+                "AND status IN ('QUEUED', 'PROCESSING', 'RETRYING') AND NOT EXISTS "
+                "(SELECT 1 FROM analysis_jobs WHERE canonical_fingerprint=? "
+                f"AND status NOT IN ({_SETTLED_SQL}))",
+                (fingerprint, fingerprint),
+            )
+            if cur.rowcount > 0:
+                async with db.execute(
+                    "SELECT fingerprint, claimed_by, claimed_at FROM canonical_analyses "
+                    "WHERE fingerprint=? AND claimed_by IS NOT NULL",
+                    (fingerprint,),
+                ) as found:
+                    row = await found.fetchone()
+                claim = (row[0], row[1], row[2]) if row else None
+        await db.commit()
+    return True, claim
+
+
+async def settle_abandoned_jobs(upload_hours: int = 6) -> int:
+    """
+    Free the queue slots nothing is going to free any more.
+
+    Runs that used up their attempts (each one ended with the process dying),
+    tickets left behind by versions that never settled them, and uploads that
+    were cut off by a restart.
+    """
+    from datetime import timedelta
+
+    now = datetime.now(timezone.utc)
+    stale = (now - timedelta(hours=upload_hours)).isoformat()
+    settled = 0
+    async with _connect() as db:
+        await db.execute(
+            "UPDATE canonical_analyses SET status='FAILED', "
+            "error='The analysis stopped without finishing on every attempt.' "
+            "WHERE status='PROCESSING' AND lease_expires_at < ? AND attempt_count >= max_attempts",
+            (now.isoformat(),),
+        )
+        for run, ticket in _TICKET_FOR.items():
+            cur = await db.execute(
+                "UPDATE analysis_jobs SET status=?, completed_at=?, error=(SELECT error FROM "
+                "canonical_analyses WHERE fingerprint=analysis_jobs.canonical_fingerprint) "
+                f"WHERE status NOT IN ({_SETTLED_SQL}) AND canonical_fingerprint IN "
+                "(SELECT fingerprint FROM canonical_analyses WHERE status=?)",
+                (ticket, now.isoformat(), run),
+            )
+            settled += max(0, cur.rowcount)
+        cur = await db.execute(
+            "UPDATE analysis_jobs SET status='failed', completed_at=?, error='upload interrupted' "
+            "WHERE status='UPLOADING' AND queued_at < ?",
+            (now.isoformat(), stale),
+        )
+        settled += max(0, cur.rowcount)
+        await db.commit()
+    return settled
+
+
 async def get_analysis_jobs_by_canonical(fingerprint: str) -> List[Dict[str, Any]]:
     async with _connect() as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
-            "SELECT * FROM analysis_jobs WHERE canonical_fingerprint = ?", (fingerprint,)
+            "SELECT * FROM analysis_jobs WHERE canonical_fingerprint = ? ORDER BY queued_at",
+            (fingerprint,),
         ) as cur:
             rows = await cur.fetchall()
     return [dict(r) for r in rows]
@@ -1104,7 +1400,7 @@ async def claim_next_canonical_job(worker_id: str, lease_seconds: int = 900) -> 
                     SELECT fingerprint
                     FROM canonical_analyses
                     WHERE status = 'QUEUED' 
-                       OR (status = 'PROCESSING' AND lease_expires_at < ?)
+                       OR (status = 'PROCESSING' AND lease_expires_at < ? AND attempt_count < max_attempts)
                        OR (status = 'RETRYING' AND attempt_count < max_attempts)
                     ORDER BY attempt_count ASC
                     LIMIT 1
@@ -1115,7 +1411,7 @@ async def claim_next_canonical_job(worker_id: str, lease_seconds: int = 900) -> 
             row = await cur.fetchone()
             if row:
                 await db.commit()
-                return await get_canonical_analysis(row[0])
+                return await get_canonical_analysis(row[0], with_result=False)
             return None
         else:
             await db.execute("BEGIN IMMEDIATE")
@@ -1123,7 +1419,7 @@ async def claim_next_canonical_job(worker_id: str, lease_seconds: int = 900) -> 
                 cur = await db.execute("""
                     SELECT fingerprint FROM canonical_analyses
                     WHERE status = 'QUEUED'
-                       OR (status = 'PROCESSING' AND lease_expires_at < ?)
+                       OR (status = 'PROCESSING' AND lease_expires_at < ? AND attempt_count < max_attempts)
                        OR (status = 'RETRYING' AND attempt_count < max_attempts)
                     ORDER BY attempt_count ASC
                     LIMIT 1
@@ -1138,7 +1434,7 @@ async def claim_next_canonical_job(worker_id: str, lease_seconds: int = 900) -> 
                         WHERE fingerprint = ?
                     """, (worker_id, now_iso, now_iso, lease_expires, fp))
                     await db.commit()
-                    return await get_canonical_analysis(fp)
+                    return await get_canonical_analysis(fp, with_result=False)
                 else:
                     await db.rollback()
                     return None
@@ -1146,52 +1442,51 @@ async def claim_next_canonical_job(worker_id: str, lease_seconds: int = 900) -> 
                 await db.rollback()
                 raise
 
-async def heartbeat_canonical_job(fingerprint: str, lease_seconds: int = 900) -> None:
+async def heartbeat_canonical_job(
+    fingerprint: str, claimed_by: str, lease_seconds: int = 900
+) -> bool:
+    """Extend the lease. False when this worker does not hold the run any more."""
     from datetime import timedelta
     now = datetime.now(timezone.utc)
     lease_expires = (now + timedelta(seconds=lease_seconds)).isoformat()
     now_iso = now.isoformat()
     async with _connect() as db:
-        await db.execute("""
+        cur = await db.execute("""
             UPDATE canonical_analyses
             SET last_heartbeat_at = ?, lease_expires_at = ?
-            WHERE fingerprint = ? AND status = 'PROCESSING'
-        """, (now_iso, lease_expires, fingerprint))
+            WHERE fingerprint = ? AND status = 'PROCESSING' AND claimed_by = ?
+        """, (now_iso, lease_expires, fingerprint, claimed_by))
         await db.commit()
+    return cur.rowcount > 0
 
 
 
 # ─── Discovery State ────────────────────────────────────────────────────────
 
+def _time_text(value: Any) -> Any:
+    """The columns hold text, and PostgreSQL does not turn a date into it."""
+    return value.isoformat(" ") if isinstance(value, datetime) else value
+
+
 async def save_discovery_session(session: Dict[str, Any]) -> None:
     async with _connect() as db:
-        if is_postgres():
-            sql = """
-                INSERT INTO discovery_sessions
-                (id, target_url, domain, status, pages_scanned, error, created_at, updated_at, progress_logs)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (id) DO UPDATE SET
-                    target_url = EXCLUDED.target_url,
-                    domain = EXCLUDED.domain,
-                    status = EXCLUDED.status,
-                    pages_scanned = EXCLUDED.pages_scanned,
-                    error = EXCLUDED.error,
-                    created_at = EXCLUDED.created_at,
-                    updated_at = EXCLUDED.updated_at,
-                    progress_logs = EXCLUDED.progress_logs
+        await db.execute(
             """
-        else:
-            sql = """
-                INSERT OR REPLACE INTO discovery_sessions
-                (id, target_url, domain, status, pages_scanned, error, created_at, updated_at, progress_logs)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """
-        await db.execute(sql,
+            INSERT INTO discovery_sessions
+            (id, target_url, domain, status, pages_scanned, error, created_at, updated_at, progress_logs, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (id) DO UPDATE SET
+                status = EXCLUDED.status,
+                pages_scanned = EXCLUDED.pages_scanned,
+                error = EXCLUDED.error,
+                updated_at = EXCLUDED.updated_at,
+                progress_logs = EXCLUDED.progress_logs
+            """,
             (
                 session["id"], session["target_url"], session["domain"], session["status"],
                 session.get("pages_scanned", 0), session.get("error"),
-                session.get("created_at"), session.get("updated_at"),
-                json.dumps(session.get("progress_logs", []))
+                _time_text(session.get("created_at")), _time_text(session.get("updated_at")),
+                json.dumps(session.get("progress_logs", [])), session.get("created_by"),
             )
         )
         await db.commit()
@@ -1243,7 +1538,7 @@ async def save_discovery_candidate(candidate: Dict[str, Any]) -> None:
                 candidate["discovery_url"], candidate.get("filename"), candidate["source_type"],
                 candidate.get("package_id"), candidate["download_status"], candidate.get("validation_status"),
                 candidate.get("sha256"), candidate.get("size"), candidate.get("storage_path"),
-                candidate.get("error"), candidate.get("created_at")
+                candidate.get("error"), _time_text(candidate.get("created_at"))
             )
         )
         await db.commit()

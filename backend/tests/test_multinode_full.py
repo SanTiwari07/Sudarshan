@@ -82,7 +82,7 @@ async def test_multinode_full_lifecycle(multinode_env):
         assert claimed_2["fingerprint"] != fingerprint
 
     # Test 8: Heartbeat prevents premature recovery
-    await heartbeat_canonical_job(fingerprint, lease_seconds=10)
+    await heartbeat_canonical_job(fingerprint, "worker-node-a", lease_seconds=10)
     
     # Wait some time but less than 10s
     await asyncio.sleep(1)

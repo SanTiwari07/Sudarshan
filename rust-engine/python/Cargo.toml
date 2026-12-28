@@ -1,0 +1,17 @@
+[package]
+name = "sudarshan-python"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "sudarshan_native"
+crate-type = ["cdylib"]
+# Everything worth testing is in plain Rust crates; a test binary for this one
+# would have to link against libpython.
+test = false
+doctest = false
+
+[dependencies]
+# The stable ABI lets one library serve Python 3.11 and every later version.
+pyo3 = { version = "0.30", features = ["abi3-py311", "extension-module"] }
+sudarshan-vide = { path = "../vide" }

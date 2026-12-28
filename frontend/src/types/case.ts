@@ -17,6 +17,8 @@ export type ThreatCorrelation = {
   sha256_total: number;
   vt_detection_ratio: number;
   vt_malicious_vendors: string[];
+  otx_pulse_count?: number;
+  sources_unavailable?: string[];
   ioc_reputation: IOCReputation[];
   known_family: string | null;
   campaign: string | null;

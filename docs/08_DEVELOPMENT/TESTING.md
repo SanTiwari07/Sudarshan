@@ -1,7 +1,7 @@
 # SUDARSHAN — Testing Framework & Test Suite Guide
 
 > **Classification:** AUTHORITATIVE  
-> **Total Verified Tests:** 2,841 collected tests  
+> **Total Verified Tests:** 3,553 collected Python tests, plus 38 Rust and 252 frontend tests  
 
 ---
 

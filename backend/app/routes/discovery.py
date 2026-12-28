@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from pydantic import BaseModel
 
 from app.auth.auth import require_analyst
+from app.case_access import list_scope_analyst_id
 from app.db.database import (
     save_discovery_session, get_discovery_session,
     save_discovery_candidate, get_discovery_candidates
@@ -26,6 +27,16 @@ class StartDiscoveryRequest(BaseModel):
 
 class AnalyzeCandidateRequest(BaseModel):
     candidate_id: str
+
+
+async def _own_session(session_id: str, user: dict) -> dict:
+    """A discovery session this user started, or any for a SOC lead."""
+    session = await get_discovery_session(session_id)
+    scope = list_scope_analyst_id(user)
+    if not session or (scope is not None and session.get("created_by") != scope):
+        raise HTTPException(status_code=404, detail="Discovery session not found.")
+    return session
+
 
 async def _run_discovery_background(session: DiscoverySession):
     """Background task that crawls, downloads, and validates APKs."""
@@ -113,7 +124,7 @@ async def start_discovery(req: StartDiscoveryRequest, background_tasks: Backgrou
     parsed = urlparse(req.url)
     domain = parsed.netloc if parsed.netloc else "unknown"
     
-    session = DiscoverySession(target_url=req.url, domain=domain)
+    session = DiscoverySession(target_url=req.url, domain=domain, created_by=user.get("id"))
     
     # Save initial state
     await save_discovery_session(session.model_dump())
@@ -126,9 +137,7 @@ async def start_discovery(req: StartDiscoveryRequest, background_tasks: Backgrou
 @router.get("/{session_id}/status")
 async def get_status(session_id: str, user: dict = Depends(require_analyst)):
     """Polling endpoint for discovery session status and logs."""
-    session_data = await get_discovery_session(session_id)
-    if not session_data:
-        raise HTTPException(status_code=404, detail="Discovery session not found.")
+    session_data = await _own_session(session_id, user)
     
     # Exclude heavy objects like full candidate lists, just return progress
     return {
@@ -142,9 +151,7 @@ async def get_status(session_id: str, user: dict = Depends(require_analyst)):
 @router.get("/{session_id}/results")
 async def get_results(session_id: str, user: dict = Depends(require_analyst)):
     """Returns the list of candidates discovered and validated in the session."""
-    session_data = await get_discovery_session(session_id)
-    if not session_data:
-        raise HTTPException(status_code=404, detail="Discovery session not found.")
+    session_data = await _own_session(session_id, user)
         
     candidates = await get_discovery_candidates(session_id)
     return {"candidates": candidates}
@@ -152,6 +159,7 @@ async def get_results(session_id: str, user: dict = Depends(require_analyst)):
 @router.post("/{session_id}/analyze")
 async def analyze_candidate(session_id: str, req: AnalyzeCandidateRequest, user: dict = Depends(require_analyst)):
     """Takes a successfully validated candidate and hands it off to the existing analysis pipeline."""
+    await _own_session(session_id, user)
     candidates = await get_discovery_candidates(session_id)
     target_candidate = next((c for c in candidates if c["id"] == req.candidate_id), None)
     
@@ -173,9 +181,12 @@ async def analyze_candidate(session_id: str, req: AnalyzeCandidateRequest, user:
          raise HTTPException(status_code=404, detail="Candidate file was deleted or lost.")
 
     # Reuse the exact same async analysis entrypoint contract as upload.py
+    from app.routes.upload import store_apk
+
+    object_key = await store_apk(storage_path, sha256_hash, os.path.getsize(storage_path))
     job_id = create_job(sha256_hash=sha256_hash, analyst_id=user.get("id"))
     await persist_job(job_id)
-    await enqueue(job_id, storage_path, filename, sha256_hash, analyst_id=user.get("id"))
+    await enqueue(job_id, object_key, filename, sha256_hash, analyst_id=user.get("id"))
 
     return {
         "job_id": job_id,

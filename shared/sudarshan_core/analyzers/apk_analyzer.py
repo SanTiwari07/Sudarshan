@@ -3,7 +3,7 @@ import math
 import os
 import zipfile
 import re
-from typing import List, Tuple
+from typing import Dict, List, Tuple
 try:
     from androguard.misc import AnalyzeAPK
     import loguru
@@ -16,17 +16,10 @@ except ImportError:
     AnalyzeAPK = None
 
 from sudarshan_core.analyzers import native_static
+from sudarshan_core.analyzers.native_static import INDIAN_BANK_PACKAGES
 from sudarshan_core.models.schemas import AndroguardOutput, StaticAnalysisFlags
 
 logger = logging.getLogger(__name__)
-
-INDIAN_BANK_PACKAGES = [
-    "com.boi", "com.sbi", "com.icici", "com.hdfc", "com.axis",
-    "com.pnb", "com.kotak", "com.canara", "com.unionbank", "com.bankofindia",
-    "com.aubank", "com.idfcfirstbank", "com.rblbank", "com.yesbank",
-    "com.indusind", "com.federalbank", "com.southindianbank", "com.karnataka",
-    "com.npci", "com.bhimupi", "in.org.npci.upiapp",
-]
 
 # Dangerous API detection - REPORTED names.
 #
@@ -283,6 +276,7 @@ _ORIGINAL_ANALYZE_APK = AnalyzeAPK
 
 def _native_analysis(apk_path: str) -> AndroguardOutput:
     data = native_static.scan(apk_path)
+    indicators = data["indicators"]
     permissions = data["permissions"]
     evidence = data["concealment_evidence"]
     flags = StaticAnalysisFlags(
@@ -298,12 +292,14 @@ def _native_analysis(apk_path: str) -> AndroguardOutput:
         dangerous_apis_found=data["dangerous_apis_found"],
         has_reflection=data["has_reflection"],
         obfuscation_score=data["obfuscation_score"],
+        hardcoded_urls_ips=indicators["urls_ips"],
+        targets_indian_banks=bool(indicators["bank_packages"]),
+        indian_bank_packages_found=indicators["bank_packages"],
     )
-    fired = _scan_strings(data["strings"], flags)
     return AndroguardOutput(
         package_name=data["package_name"], permissions=permissions, flags=flags,
-        suspicious_strings=fired[:50], app_label=data["app_label"],
-        version_name=data["version_name"],
+        suspicious_strings=indicators["fired"], app_label=data["app_label"],
+        version_name=data["version_name"], certificate=data["certificate"] or {},
         apk_size=f"{os.path.getsize(apk_path) / (1024 * 1024):.1f} MB",
     )
 
@@ -329,6 +325,42 @@ def _scan_strings(strings, flags: StaticAnalysisFlags) -> List[str]:
     return list(fired)
 
 
+def _limited_analysis(apk_path: str, reason: str) -> AndroguardOutput:
+    """What is known of an APK that the Rust scan refused, marked as incomplete."""
+    try:
+        manifest = native_static.read_manifest(apk_path)
+        known = {
+            "package_name": manifest.package_name, "permissions": manifest.permissions,
+            "app_label": manifest.app_label, "version_name": manifest.version_name,
+            "certificate": manifest.certificate or {},
+        }
+        accessibility = any(
+            "ACCESSIBILITY_SERVICE" in s.permission.upper() for s in manifest.services
+        )
+    except native_static.NativeError:
+        known, accessibility = {"package_name": "Unknown", "permissions": []}, False
+    permissions = known["permissions"]
+    # Limited visibility keeps the verdict from being "Safe": nothing was found
+    # because nothing was looked at.
+    flags = StaticAnalysisFlags(
+        has_sms_read_write=any(
+            token in p for p in permissions for token in ("READ_SMS", "RECEIVE_SMS", "SEND_SMS")
+        ),
+        has_system_alert_window=any("SYSTEM_ALERT_WINDOW" in p for p in permissions),
+        has_accessibility_abuse=accessibility,
+        has_concealed_payload=True,
+        concealment_evidence=[f"Static analysis refused file due to resource limit: {reason}"],
+        limited_static_visibility=True,
+    )
+    result = AndroguardOutput(
+        **known, flags=flags, suspicious_strings=[],
+        apk_size=f"{os.path.getsize(apk_path) / (1024 * 1024):.1f} MB",
+    )
+    object.__setattr__(result, "engine", "rust_limited")
+    object.__setattr__(result, "error", reason)
+    return result
+
+
 def analyze_apk(apk_path: str) -> AndroguardOutput:
     if not os.path.exists(apk_path):
         raise FileNotFoundError(f"APK not found: {apk_path}")
@@ -340,11 +372,62 @@ def analyze_apk(apk_path: str) -> AndroguardOutput:
             # Preserve the existing serialized scoring schema.
             object.__setattr__(result, "engine", "rust")
             return result
+        except native_static.LimitError as exc:
+            # Never hand a resource-bomb APK to unbounded Androguard DEX parsing.
+            logger.warning("[APKAnalyzer] native scan refused APK (%s); skipping Androguard fallback", exc)
+            return _limited_analysis(apk_path, str(exc))
         except (native_static.NativeError, KeyError, TypeError, ValueError, OSError) as exc:
             logger.warning("[APKAnalyzer] native scan failed (%s), falling back to Androguard", exc)
     result = _androguard_analysis(apk_path)
     object.__setattr__(result, "engine", "androguard")
     return result
+
+
+def _signer(apk_path: str, app) -> Dict[str, str]:
+    """Signer fields for the fallback. {} when no certificate can be read."""
+    try:
+        # Usually only the DEX defeated the Rust scan, and this does not read it.
+        certificate = native_static.read_manifest(apk_path).certificate
+        if certificate:
+            return certificate
+    except native_static.NativeError:
+        pass
+    # Newest scheme first, which is the one Android trusts. Each is tried on its
+    # own: one corrupt block must not hide a signer another scheme names.
+    for scheme in ("v31", "v3", "v2", "v1"):
+        try:
+            certs = getattr(app, f"get_certificates_{scheme}")()
+            if certs and certs[0]:
+                return _signer_fields(certs[0])
+        except Exception as exc:
+            logger.warning("[APKAnalyzer] %s signer certificate unreadable: %s", scheme, exc)
+    return {}
+
+
+def _signer_fields(cert) -> Dict[str, str]:
+    labels = {"common_name": "CN", "organizational_unit_name": "OU", "organization_name": "O"}
+
+    def name(value) -> str:
+        return ", ".join(f"{labels[k]}={v}" for k, v in value.native.items() if k in labels)
+
+    fingerprint = cert.sha256.hex()
+    fields = {"sha256": fingerprint, "certificate_sha256": fingerprint}
+
+    def date(which: str) -> str:
+        return str(cert["tbs_certificate"]["validity"][which].native)
+
+    for field, read in (
+        ("subject", lambda: name(cert.subject)),
+        ("issuer", lambda: name(cert.issuer)),
+        ("not_before", lambda: date("not_before")),
+        ("not_after", lambda: date("not_after")),
+    ):
+        try:
+            fields[field] = read()
+        except Exception as exc:
+            # The fingerprint is what the signer check compares.
+            logger.warning("[APKAnalyzer] signer %s unreadable: %s", field, exc)
+    return fields
 
 
 def _androguard_analysis(apk_path: str) -> AndroguardOutput:
@@ -456,9 +539,11 @@ def _androguard_analysis(apk_path: str) -> AndroguardOutput:
                 if method_name == want_method and want_class in class_name:
                     found.add(reported)
 
-            # Name-only matchers (unambiguous identifiers).
+            # Unambiguous identifiers, in the method or its class name. The Rust
+            # scanner reports both, and the verdict must not depend on which
+            # of the two analyzers ran.
             for reported in ("addJavascriptInterface", "DexClassLoader", "PathClassLoader"):
-                if reported not in found and reported in method_name:
+                if reported not in found and (reported in method_name or reported in class_name):
                     found.add(reported)
 
             # Reflection detection
@@ -476,10 +561,9 @@ def _androguard_analysis(apk_path: str) -> AndroguardOutput:
             for ext in dx.get_external_classes():
                 cls = ext.get_vm_class().get_name() if hasattr(ext, "get_vm_class") else str(ext)
                 for meth in ext.get_methods():
-                    try:
-                        name = meth.get_name()
-                    except Exception:
-                        continue
+                    # MethodAnalysis has `name`; calling get_name() raised for
+                    # every method, so class loaders were never reported.
+                    name = meth.name
                     for reported, (want_class, want_method) in _CLASS_QUALIFIED.items():
                         if name == want_method and want_class in str(cls):
                             found.add(reported)
@@ -522,4 +606,5 @@ def _androguard_analysis(apk_path: str) -> AndroguardOutput:
         app_label=app_label,
         version_name=version_name,
         apk_size=apk_size,
+        certificate=_signer(apk_path, a),
     )

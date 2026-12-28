@@ -1,3 +1,8 @@
+[workspace]
+# `vide` is plain Rust; `python` exposes it to the services as `sudarshan_native`.
+members = ["vide", "python"]
+default-members = [".", "vide", "python"]
+
 [package]
 name = "sudarshan-static"
 version = "0.1.0"
@@ -16,6 +21,7 @@ sha2 = "0.10"
 sha1 = "0.10"
 x509-parser = "0.18"
 regex = "1"
+sudarshan-vide = { path = "vide" }
 cesu8 = "1"
 
 png = "0.18"

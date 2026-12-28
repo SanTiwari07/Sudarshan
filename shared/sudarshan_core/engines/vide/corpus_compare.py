@@ -46,8 +46,8 @@ Naming an institution in a CERT-In report needs all four of:
 * the shape gate cleared - it is a banking UI;
 * confidence over :data:`DETECTION_THRESHOLD`;
 * a real margin over the runner-up on the *attribution* score; and
-* at least one **exclusive** piece of evidence - a feature no other baseline
-  carries. This is the corroboration requirement, and it is what the previous
+* the bank's name, or at least two **exclusive** pieces of evidence - features
+  no other baseline carries. This is the corroboration requirement, and it is what the previous
   margin-only design lacked: ten banks scoring alike leaves a margin decided by
   a rounding error, and a lead computed over indistinguishable candidates is
   not evidence of anything.
@@ -65,7 +65,6 @@ score measures *which* baseline, and they are not the same question.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -83,6 +82,7 @@ from sudarshan_core.engines.vide.discriminative import (
     weighted_palette_match,
 )
 from sudarshan_core.engines.vide.forensics import build_forensic_breakdown
+from sudarshan_core.engines.vide.fuzzy import normalize
 from sudarshan_core.engines.vide.ui_profile import UIProfile
 from sudarshan_core.engines.vide.view_ast import (
     ViewNode,
@@ -108,7 +108,23 @@ W_PALETTE = 0.20
 # Kept in step with :data:`compare.DETECTION_THRESHOLD` - the two comparers
 # answer the same question and must not disagree about when it is answered yes.
 DETECTION_THRESHOLD = 0.20
+MIN_EXCLUSIVE_HITS = 2  # unless the app names the bank
 STANDALONE_THRESHOLD = 0.45  # see compare.STANDALONE_THRESHOLD
+# To report "looks like some bank" when nothing says which one.
+UNATTRIBUTED_THRESHOLD = 0.60
+# Nearly every label and colour of one bank. A share trading app with the usual
+# banking words and the bank's blue reaches 0.61, most of our test clones 0.81
+# or more.
+FULL_COPY_THRESHOLD = 0.80
+# How many texts must say a bank's name for the app to wear it rather than
+# mention it. Any app that deals with money mentions banks, in its offers and
+# lists, so unless the app is a near copy only titles count: "Welcome to YONO
+# SBI", not "10% off with SBI". There must be that many more of them than for
+# any other bank, or it is a list of banks.
+MIN_NAME_MENTIONS = 2
+
+#: An app that names this many other banks lets its user choose one.
+BANK_LIST = 3
 # Minimum evidence that this is a banking UI at all, independent of which bank.
 #
 # This is the gate that keeps a calculator app out of the report, and it does
@@ -143,13 +159,6 @@ ATTRIBUTION_MARGIN = 0.15
 # at moderate confidence with 0/N baseline strings matched. Text must be present
 # before colour evidence is allowed to drive the verdict.
 MIN_STRING_FOR_CORPUS_DETECTION = 0.01  # at least 1 % string containment required
-
-_NORMALISE = re.compile(r"[^a-z0-9]+")
-
-
-def _norm(value: str) -> str:
-    return _NORMALISE.sub(" ", value.lower()).strip()
-
 
 @dataclass
 class AttributionEvidence:
@@ -305,7 +314,7 @@ def _string_containment(
     targets = [s for s in baseline_strings if s.strip()]
     if not targets:
         return 0.0, []
-    haystack = {_norm(s) for s in suspect_strings if s.strip()}
+    haystack = {normalize(s) for s in suspect_strings if s.strip()}
     if not haystack:
         return 0.0, []
     # Also allow substring hits: a label may be concatenated in a bundle.
@@ -313,7 +322,7 @@ def _string_containment(
 
     matched: List[str] = []
     for target in targets:
-        needle = _norm(target)
+        needle = normalize(target)
         if not needle:
             continue
         if needle in haystack or needle in blob:
@@ -346,7 +355,7 @@ def _attribution_evidence(
     exclusive.extend(
         f"label:{label}"
         for label in matched_labels
-        if _norm(label) in exclusive_labels or label in exclusive_labels
+        if normalize(label) in exclusive_labels or label in exclusive_labels
     )
     # A colour corroborates only if the suspect actually *reproduces* it. A
     # partial match on an exclusive colour is not exclusive evidence: measured
@@ -439,6 +448,15 @@ def _attribution_score(match: Optional[CorpusMatch]) -> float:
     if match is None:
         return 0.0
     return match.attribution_score
+
+
+def _speaks_as(identity_hits: Dict[str, List[IdentityPhrase]]) -> str:
+    """The one bank whose name stands in greetings, when it has two titles."""
+    greeting = [bank for bank, names in identity_hits.items() if any(p.greetings for p in names)]
+    if len(greeting) != 1:
+        return ""
+    titles = sum(p.titles for p in identity_hits[greeting[0]])
+    return greeting[0] if titles >= MIN_NAME_MENTIONS else ""
 
 
 def _conflicting_evidence(
@@ -565,6 +583,13 @@ def compare_against_corpus(
         key=lambda m: (round(_attribution_score(m), 6), m.institution_id),
         reverse=True,
     )
+    # The name of another bank, added once, must not take the place of the bank
+    # that the screen speaks as. A near copy shows whose app it is by itself.
+    speaker = _speaks_as(identity_hits)
+    if speaker and ranked[0].confidence < UNATTRIBUTED_THRESHOLD:
+        ranked.sort(key=lambda m: m.institution_id != speaker)
+    else:
+        speaker = ""
     best = ranked[0]
     best_attr = _attribution_score(best)
     runner_up = ranked[1] if len(ranked) > 1 else None
@@ -574,16 +599,21 @@ def compare_against_corpus(
     elif runner_up is None:
         margin = 1.0
     else:
-        margin = (best_attr - _attribution_score(runner_up)) / best_attr
+        margin = max(0.0, (best_attr - _attribution_score(runner_up)) / best_attr)
 
     # ── Decision ───────────────────────────────────────────────────────────
     # Two independent conditions. The margin asks whether this bank leads; the
     # corroboration requirement asks whether the lead rests on anything only
     # this bank has. A ten-way tie on shared features can satisfy neither.
-    has_exclusive = bool(best.attribution.exclusive_hits)
+    # A lone hit is chance: "Username" is in one baseline of ten and in half of
+    # all login screens. Clones of the ten banks have at least three.
+    has_exclusive = (
+        bool(best.attribution.identity_matches)
+        or len(best.attribution.exclusive_hits) >= MIN_EXCLUSIVE_HITS
+    )
     if best_attr <= 0.0 or not has_exclusive:
         ambiguous, reason = True, "no_exclusive_evidence"
-    elif margin < ATTRIBUTION_MARGIN:
+    elif margin < ATTRIBUTION_MARGIN and not speaker:
         ambiguous, reason = True, "margin"
     else:
         ambiguous, reason = False, ""
@@ -600,6 +630,35 @@ def compare_against_corpus(
             if (best_attr - _attribution_score(m)) / best_attr < ATTRIBUTION_MARGIN
         ]
 
+    # Which bank it resembles is one question, whether it poses as that bank
+    # another. The second needs the bank's own text: ten banks do not own the
+    # world's blues and reds, and any app may mention a bank.
+    own_names = identity_hits.get(best.institution_id, [])
+    near_copy = best.confidence >= UNATTRIBUTED_THRESHOLD
+    if near_copy:
+        wears_name = sum(p.mentions for p in own_names) >= MIN_NAME_MENTIONS
+    else:
+        titles = {bank: sum(p.titles for p in names) for bank, names in identity_hits.items()}
+        own_titles = titles.pop(best.institution_id, 0)
+        lead = own_titles - max(titles.values(), default=0)
+        # An app that lists many banks offers their services too.
+        speaks = len(titles) < BANK_LIST or any(p.greetings for p in own_names)
+        wears_name = bool(speaker) or lead >= MIN_NAME_MENTIONS and speaks
+    # HDFC's app has the label "HDFC Bank". Any app may show that name, so it is
+    # copied text only when nearly everything else is copied too.
+    names = {p.key for p in own_names}
+    kinds = [
+        kind
+        for kind, _, text in (h.partition(":") for h in best.attribution.exclusive_hits)
+        if kind != "label"
+        or best.confidence >= FULL_COPY_THRESHOLD
+        or normalize(text) not in names
+    ]
+    copies_text = (
+        "label" in kinds
+        and kinds.count("label") + kinds.count("colour") >= MIN_EXCLUSIVE_HITS
+    )
+
     detected = (
         shape >= MIN_SHAPE_EVIDENCE
         and best.confidence >= DETECTION_THRESHOLD
@@ -610,11 +669,8 @@ def compare_against_corpus(
         # must be present before the verdict fires.
         and best.string_containment >= MIN_STRING_FOR_CORPUS_DETECTION
         # Same rule as compare.STANDALONE_THRESHOLD: a weak match needs the
-        # bank's name. An exclusive hit alone can be a single brand colour.
-        and (
-            best.confidence >= STANDALONE_THRESHOLD
-            or bool(best.attribution.identity_matches)
-        )
+        # bank's name.
+        and (wears_name or copies_text and best.confidence >= STANDALONE_THRESHOLD)
     )
 
     # Ordered as an analyst reads a clone report: what it is, which bank, and
@@ -682,6 +738,11 @@ def compare_against_corpus(
                 f"(margin {margin:.2f} < {ATTRIBUTION_MARGIN:.2f}). "
                 f"Candidates: {', '.join(candidates[:6]) or 'none'}"
             )
+    elif not detected and near_copy:
+        evidence.append(
+            f"VIDE: not named a clone of {best.display_name} - it is the closest "
+            "match, but the suspect does not present itself under that name"
+        )
 
     return CorpusVerdict(
         detected=detected,

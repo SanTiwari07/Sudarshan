@@ -77,6 +77,19 @@ def convert_qmark_to_dollar(sql: str) -> str:
         elif c == '"' and not in_single_quote:
             in_double_quote = not in_double_quote
             out.append(c)
+        elif sql.startswith("--", i) and not in_single_quote and not in_double_quote:
+            # An apostrophe in a comment opens no string.
+            end = sql.find("\n", i)
+            end = len(sql) if end < 0 else end
+            out.append(sql[i:end])
+            i = end
+            continue
+        elif sql.startswith("/*", i) and not in_single_quote and not in_double_quote:
+            end = sql.find("*/", i + 2)
+            end = len(sql) if end < 0 else end + 2
+            out.append(sql[i:end])
+            i = end
+            continue
         elif c == '?' and not in_single_quote and not in_double_quote:
             out.append(f"${param_idx}")
             param_idx += 1

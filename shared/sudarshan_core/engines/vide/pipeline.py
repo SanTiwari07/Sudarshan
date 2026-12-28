@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from itertools import islice
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -32,13 +33,20 @@ from sudarshan_core.engines.vide.corpus_compare import (
 )
 from sudarshan_core.engines.vide.corpus_compare import (
     MIN_SHAPE_EVIDENCE,
+    UNATTRIBUTED_THRESHOLD,
     CorpusVerdict,
     compare_against_corpus,
 )
 from sudarshan_core.engines.vide.forensics import confidence_tier, tier_label
 from sudarshan_core.engines.vide.html_profile import profile_from_html
-from sudarshan_core.engines.vide.js_bundle import build_bundle_ast, profile_from_js_bundle
-from sudarshan_core.engines.vide.layout_extractor import extract_from_decode_dir
+from sudarshan_core.engines.vide.js_bundle import (
+    build_bundle_ast,
+    plain_script,
+    profile_from_js_bundle,
+    read_asset,
+)
+from sudarshan_core.engines.vide.layout_extractor import extract_from_decode_dir, layout_files
+from sudarshan_core.engines.vide.relevance import MAX_LABELS, keep_relevant
 from sudarshan_core.engines.vide.view_ast import ViewNode
 from sudarshan_core.engines.vide.signer_registry import (
     SignerImpersonationResult,
@@ -55,7 +63,7 @@ _COLOR_HEX_RE = re.compile(r"#[0-9A-Fa-f]{6}\b")
 def _merge_profiles(primary: UIProfile, extra: UIProfile) -> UIProfile:
     return UIProfile(
         source=primary.source,
-        strings=sorted(set(primary.strings) | set(extra.strings))[:150],
+        strings=keep_relevant(sorted(set(primary.strings) | set(extra.strings))),
         view_sequence=(primary.view_sequence + extra.view_sequence)[:220],
         colors=sorted(set(primary.colors) | set(extra.colors))[:40],
         asset_hashes=list(dict.fromkeys(primary.asset_hashes + extra.asset_hashes))[:25],
@@ -67,39 +75,28 @@ def extract_html_from_assets(decode_dir: Path) -> List[str]:
     assets = decode_dir / "assets"
     if not assets.is_dir():
         return snippets
-    for path in assets.rglob("*"):
-        if not path.is_file():
-            continue
-        if path.suffix.lower() not in (".html", ".htm", ".xhtml"):
-            continue
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-            if len(text) > 50:
-                snippets.append(text[:50000])
-        except OSError:
-            continue
-    return snippets[:10]
+    pages = (
+        path for path in sorted(assets.rglob("*"))
+        if path.suffix.lower() in (".html", ".htm", ".xhtml")
+        and path.is_file() and path.stat().st_size > 50
+    )
+    for path in islice(pages, 200):
+        text = read_asset(path)
+        if len(text) > 50:
+            snippets.append(text[:50000])
+    return snippets
 
 
 def extract_js_bundles(decode_dir: Path) -> List[str]:
     """
     Bundled JS from ``assets/`` - where a Capacitor app keeps its entire UI.
-
-    Skips the Cordova/Capacitor bridge shims, which are framework code shared by
-    every such app and would add identical noise to every profile.
     """
     bundles: List[str] = []
     assets = decode_dir / "assets"
     if not assets.is_dir():
         return bundles
-    for path in sorted(assets.rglob("*.js")):
-        name = path.name.lower()
-        if name in ("cordova.js", "cordova_plugins.js", "native-bridge.js"):
-            continue
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+    for path in sorted(p for p in assets.rglob("*") if p.suffix.lower() == ".js"):
+        text = read_asset(path)
         if len(text) < 200:
             continue
         bundles.append(text)
@@ -125,11 +122,7 @@ def extract_styles_from_assets(decode_dir: Path) -> List[str]:
     for path in sorted(assets.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in (".css", ".js"):
             continue
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        hits = _COLOR_HEX_RE.findall(text)
+        hits = _COLOR_HEX_RE.findall(plain_script(read_asset(path)))
         if hits:
             blobs.append(" ".join(hits[:400]))
         if len(blobs) >= 15:
@@ -213,7 +206,7 @@ def _profile_from_uiautomator_xml(xml: str) -> UIProfile:
             val = node.attrib.get(attr, "").strip()
             if val:
                 strings.append(val)
-    return UIProfile(source="uiautomator", strings=strings[:80], view_sequence=seq[:120])
+    return UIProfile(source="uiautomator", strings=keep_relevant(strings), view_sequence=seq[:120])
 
 
 #: Where the agent files page loads: scored when they reach a remote host,
@@ -345,7 +338,7 @@ def build_findings(
             }
         )
 
-    # A corpus match that the attribution margin refused to name is still a
+    # A corpus match that could not be pinned on one bank is still a
     # reportable finding - "this is dressed as a bank, and these are the
     # candidates" is actionable, and dropping it would lose the detection
     # entirely just because it could not be narrowed to one institution.
@@ -353,10 +346,12 @@ def build_findings(
         corpus_verdict
         and not corpus_verdict.detected
         and not vide_compare.detected
-        and corpus_verdict.attribution_ambiguous
         and corpus_verdict.banking_shape_score >= MIN_SHAPE_EVIDENCE
         and corpus_verdict.best
         and corpus_verdict.best.confidence >= CORPUS_DETECTION_THRESHOLD
+        # A password manager or a wallet has a login form and a balance too.
+        and corpus_verdict.best.confidence
+        >= UNATTRIBUTED_THRESHOLD
     ):
         findings.append(
             {
@@ -526,13 +521,11 @@ def build_suspect_ast(
     trees: List[Optional[ViewNode]] = []
 
     if decode_dir and decode_dir.is_dir():
-        layout_dir = decode_dir / "res" / "layout"
-        if layout_dir.is_dir():
-            for layout_file in sorted(layout_dir.glob("*.xml"))[:40]:
-                try:
-                    trees.append(build_from_layout_xml(ET.parse(layout_file).getroot()))
-                except (ET.ParseError, OSError):
-                    continue
+        for layout_file in layout_files(decode_dir):
+            try:
+                trees.append(build_from_layout_xml(ET.parse(layout_file).getroot()))
+            except (ET.ParseError, OSError):
+                continue
         for html in extract_html_from_assets(decode_dir):
             trees.append(build_from_html(html))
         # A Capacitor shell's index.html is an empty mount point; the widgets
@@ -604,15 +597,24 @@ def run_vide_analysis(
     # so has no view of that tie - letting it name one anyway would route around
     # a deliberate safeguard and put a bank's name in a CERT-In report on
     # evidence that does not single it out.
+    #
+    # It also counts any mention of a bank as wearing its name, so a payment app
+    # with a list of banks to choose from was a clone of one of them. A corpus
+    # bank is therefore only impersonated if the corpus comparison agrees, or if
+    # it found a strong match and two banks it cannot tell apart.
     corpus_ids = {b.institution_id for b in bl if b.source == SOURCE_CORPUS}
     if (
-        corpus_verdict.attribution_ambiguous
+        not corpus_verdict.detected
         and vide_compare.detected
         and vide_compare.institution_id in corpus_ids
     ):
         vide_compare = VIDECompareResult(
             rule_id=vide_compare.rule_id,
-            detected=True,
+            detected=(
+                corpus_verdict.ambiguity_reason == "margin"
+                and corpus_verdict.best is not None
+                and corpus_verdict.best.confidence >= UNATTRIBUTED_THRESHOLD
+            ),
             institution_id="",
             institution_display="",
             confidence=vide_compare.confidence,
@@ -724,7 +726,7 @@ def run_vide_analysis(
         "similarity_score": round(similarity_score, 4),
         "extracted_profile": {
             "source": suspect.source,
-            "strings": list(suspect.strings[:150]),
+            "strings": list(suspect.strings[:MAX_LABELS]),
             "view_sequence": list(suspect.view_sequence[:200]),
             "colors": list(suspect.color_palette[:40]),
             "asset_hashes": list(suspect.asset_hashes[:25]),

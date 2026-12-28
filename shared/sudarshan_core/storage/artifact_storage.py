@@ -2,6 +2,7 @@ import os
 import shutil
 import tempfile
 import asyncio
+import uuid
 from pathlib import Path
 from typing import Optional, AsyncGenerator, Any
 
@@ -63,8 +64,30 @@ class LocalArtifactStorage(ArtifactStorage):
     async def put_file(self, local_path: str, object_key: str, content_type: Optional[str] = None) -> str:
         dest = self._resolve(object_key)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        await asyncio.to_thread(shutil.copy2, local_path, dest)
+        await asyncio.to_thread(self._put, local_path, dest)
         return object_key
+
+    @staticmethod
+    def _put(local_path: str, dest: Path) -> None:
+        """
+        Copy beside `dest`, then move into place.
+
+        The name is the file's hash, so a second upload of the same app writes
+        the same path. Copying straight onto it emptied the file while the first
+        upload's analysis was reading it.
+        """
+        part = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.part")
+        try:
+            shutil.copy2(local_path, part)
+            try:
+                os.replace(part, dest)
+            except PermissionError:
+                # Windows will not replace a file someone has open. The same
+                # hash means the same bytes, so the one in place will do.
+                if not dest.exists() or dest.stat().st_size != part.stat().st_size:
+                    raise
+        finally:
+            part.unlink(missing_ok=True)
 
     async def get_file(self, object_key: str, dest_path: str) -> None:
         src = self._resolve(object_key)

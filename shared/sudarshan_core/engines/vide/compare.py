@@ -20,14 +20,13 @@ certificate that are not the bank's.
 
 from __future__ import annotations
 
-from difflib import SequenceMatcher
 from typing import Dict, List, Optional, Sequence
 
 from sudarshan_core.engines.vide.baseline_store import InstitutionBaseline, shortlist_baselines
 from sudarshan_core.engines.vide.color_match import describe_color_match, palette_similarity
-from sudarshan_core.engines.vide.discriminative import _phrase_key, _raw_identity_keys
+from sudarshan_core.engines.vide.discriminative import _phrase_key, _raw_identity_keys, names_bank
 from sudarshan_core.engines.vide.forensics import build_forensic_breakdown
-from sudarshan_core.engines.vide.fuzzy import fuzzy_containment, label_weights
+from sudarshan_core.engines.vide.fuzzy import fuzzy_containment, label_weights, sequence_ratio
 from sudarshan_core.engines.vide.ui_profile import UIProfile, VIDECompareResult
 from sudarshan_core.engines.vide.view_ast import normalize_view_sequence
 
@@ -110,7 +109,7 @@ def _tree_similarity(a: Sequence[str], b: Sequence[str]) -> float:
         return 0.0
     sa = " ".join(normalize_view_sequence(a)[:80])
     sb = " ".join(normalize_view_sequence(b)[:80])
-    return SequenceMatcher(None, sa, sb).ratio()
+    return sequence_ratio(sa, sb)
 
 
 def claims_official_identity(
@@ -137,9 +136,10 @@ def claims_official_identity(
 
 def names_institution(baseline: InstitutionBaseline, strings: Sequence[str]) -> bool:
     """Does any suspect string carry the bank's own name as whole words?"""
-    keys = {f" {key} " for key in _raw_identity_keys(baseline)}
+    names = [(key, origin) for key, (origin, _) in _raw_identity_keys(baseline).items()]
+    texts = [(value, _phrase_key(value)) for value in strings if value]
     return any(
-        key in f" {_phrase_key(text)} " for text in strings if text for key in keys
+        names_bank(key, origin, value, text) for value, text in texts for key, origin in names
     )
 
 

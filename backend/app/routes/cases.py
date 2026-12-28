@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from app.auth.auth import require_analyst, require_soc_lead
-from app.case_access import assert_case_visible, list_scope_analyst_id
+from app.case_access import assert_case_visible, authorized_case_hash, list_scope_analyst_id
 from app.db.database import (
     ANALYST_VERDICTS, CASE_STATUSES, add_case_note, assign_case, count_cases,
     get_case, get_case_notes, get_user_by_id, list_case_summaries, list_cases,
@@ -25,6 +25,7 @@ from app.db.database import (
 )
 from app.db.intel import iocs_for_case, shared_indicators
 from app.evidence_loader import load_evidence_records, load_evidence_records_async
+from app.routes.report import forget_report
 from app.services import audit_service
 from app.services.audit_service import Action
 from app.services.case_intel_enrichment import enrich_case_threat_intel
@@ -42,6 +43,7 @@ class NoteCreateRequest(BaseModel):
 @router.get("/{sha256}/notes")
 async def list_case_notes_endpoint(sha256: str, user: dict = Depends(require_analyst)):
     """Retrieve analyst notes for a case."""
+    sha256 = await authorized_case_hash(sha256, user)
     notes = await get_case_notes(sha256)
     return {"sha256": sha256, "notes": notes}
 
@@ -54,6 +56,7 @@ async def add_case_note_endpoint(
     user: dict = Depends(require_analyst),
 ):
     """Add a new analyst note for a case."""
+    sha256 = await authorized_case_hash(sha256, user)
     author = req.author or user.get("username", "SOC Analyst")
     note = await add_case_note(sha256, req.text, author)
     await audit_service.record(
@@ -94,6 +97,7 @@ async def change_case_status(
     if not existing:
         raise HTTPException(status_code=404, detail="Case not found")
     await assert_case_visible(user, existing)
+    sha256 = existing["sha256"]
 
     if req.status not in CASE_STATUSES:
         raise HTTPException(
@@ -102,6 +106,7 @@ async def change_case_status(
 
     previous = existing.get("status") or "OPEN"
     await set_case_status(sha256, req.status)
+    forget_report(sha256)
     await audit_service.record(
         Action.CASE_STATUS_CHANGED,
         actor=user,
@@ -134,6 +139,7 @@ async def change_case_verdict(
     if not existing:
         raise HTTPException(status_code=404, detail="Case not found")
     await assert_case_visible(user, existing)
+    sha256 = existing["sha256"]
 
     if req.verdict not in ANALYST_VERDICTS:
         raise HTTPException(
@@ -142,6 +148,7 @@ async def change_case_verdict(
 
     previous = existing.get("analyst_verdict")
     await set_case_verdict(sha256, req.verdict, req.reason, user["id"])
+    forget_report(sha256)
     await audit_service.record(
         Action.CASE_VERDICT_CHANGED,
         actor=user,
@@ -182,6 +189,7 @@ async def assign_case_endpoint(
     existing = await get_case(sha256)
     if not existing:
         raise HTTPException(status_code=404, detail="Case not found")
+    sha256 = existing["sha256"]  # the address may hold a shortened hash
 
     assignee_name = None
     if req.assigned_to is not None:
@@ -191,6 +199,7 @@ async def assign_case_endpoint(
         assignee_name = assignee["username"]
 
     await assign_case(sha256, req.assigned_to)
+    forget_report(sha256)
     await audit_service.record(
         Action.CASE_ASSIGNED,
         actor=user,
@@ -217,6 +226,7 @@ async def case_iocs_endpoint(sha256: str, user: dict = Depends(require_analyst))
     if not existing:
         raise HTTPException(status_code=404, detail="Case not found")
     await assert_case_visible(user, existing)
+    sha256 = existing["sha256"]
 
     iocs = await iocs_for_case(sha256)
     shared = await shared_indicators(sha256)
@@ -240,6 +250,7 @@ async def get_case_evidence(
     if not row:
         raise HTTPException(status_code=404, detail=f"Case not found for SHA256 {sha256}.")
     await assert_case_visible(user, row)
+    sha256 = row["sha256"]
 
     dyn = row.get("dynamic_result") or {}
     artifact_dir = dyn.get("artifact_dir")
@@ -474,6 +485,7 @@ async def get_case_detail(
             detail=f"Case not found for SHA256 {sha256}. Analyze the APK first.",
         )
     await assert_case_visible(user, row)
+    sha256 = row["sha256"]
 
     # Who opened which case is a reportable fact in a fraud investigation.
     await audit_service.record(
@@ -490,6 +502,7 @@ async def get_case_detail(
     row = await enrich_case_threat_intel(row)
     if (row.get("threat_correlation") or {}) != prior_tc or row.get("frs_breakdown") != prior_frs:
         await save_case(sha256, row, analyst_id=row.get("analyst_id"))
+        forget_report(sha256)
 
     # Return the merged persistence record (raw_result + summary columns) so
     # fields like `vide` and dynamic artifacts are not dropped by response_model.

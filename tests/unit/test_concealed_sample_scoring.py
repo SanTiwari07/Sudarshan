@@ -107,15 +107,23 @@ def test_a_concealed_trojan_now_outranks_an_honest_benign_app():
 
 # ── the exclusion is deliberately narrow ─────────────────────────────────────
 
-def test_an_axis_that_still_carries_evidence_is_never_dropped():
+def test_evidence_on_a_half_hidden_axis_never_lowers_the_score():
     """
     A concealed sample that ALSO declares accessibility has told us something
-    real. Dropping CT there would discard evidence we actually have.
+    real. Keeping CT at 40/100 with 60% of the weight made that admission lower
+    the score, so the axis counts only once it helps - and the finding itself
+    is still listed either way.
     """
-    partial = dict(CONCEALED_TROJAN, has_accessibility_abuse=True)
-    _, axes, _ = _stei(partial)
-    assert "ct" not in axes["excluded"]
+    hidden, _, _ = _stei(CONCEALED_TROJAN)
+    partial, axes, evidence = _stei(dict(CONCEALED_TROJAN, has_accessibility_abuse=True))
+    assert partial >= hidden
     assert axes["ct"] == 40.0
+    assert any("BIND_ACCESSIBILITY_SERVICE" in line for line in evidence)
+
+    full, axes, _ = _stei(dict(CONCEALED_TROJAN, has_accessibility_abuse=True,
+                               has_sms_read_write=True, has_system_alert_window=True))
+    assert "ct" not in axes["excluded"]
+    assert full > partial
 
 
 def test_only_visibility_dependent_axes_are_ever_excluded():
@@ -156,7 +164,7 @@ def test_the_exclusion_is_explained_in_the_evidence():
     text = " ".join(evidence)
     assert "could not be measured" in text
     assert "concealed" in text
-    assert "excluded rather than scored as zero" in text
+    assert "does not lower the score" in text
 
 
 def test_the_breakdown_reports_which_axes_were_excluded():

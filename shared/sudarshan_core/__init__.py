@@ -22,4 +22,4 @@ Rules for anything added here
 - It owns no process-wide state. Both services import it concurrently.
 """
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"

@@ -18,7 +18,6 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
-from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -32,7 +31,7 @@ from sudarshan_core.engines.vide.corpus_loader import (
 )
 from sudarshan_core.engines.vide.color_match import is_brand_color, palette_similarity
 from sudarshan_core.engines.vide.discriminative import reset_discriminator_cache
-from sudarshan_core.engines.vide.fuzzy import fuzzy_containment
+from sudarshan_core.engines.vide.fuzzy import fuzzy_containment, sequence_ratio
 from sudarshan_core.engines.vide.official_packages import (
     display_name_for,
     merge_packages,
@@ -471,9 +470,9 @@ def shortlist_baselines(
         if len(suspect_roles) >= _SHORTLIST_MIN_ROLES and bl.profile.view_sequence:
             base_roles = normalize_view_sequence(bl.profile.view_sequence)[:80]
             if len(base_roles) >= _SHORTLIST_MIN_ROLES:
-                structure_score = SequenceMatcher(
-                    None, " ".join(suspect_roles), " ".join(base_roles)
-                ).ratio()
+                structure_score = sequence_ratio(
+                    " ".join(suspect_roles), " ".join(base_roles)
+                )
 
         qualifies = (
             len(matched) >= min_string_overlap

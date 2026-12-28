@@ -22,11 +22,21 @@ from __future__ import annotations
 import hashlib
 import re
 import xml.etree.ElementTree as ET
+from html import unescape
 from pathlib import Path
-from typing import Optional, Iterable, List, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from sudarshan_core.engines.vide.dex_strings import mine_from_decode_dir
-from sudarshan_core.engines.vide.js_bundle import extract_ui_strings
+from sudarshan_core.engines.vide.fuzzy import as_displayed
+from sudarshan_core.engines.vide.js_bundle import (
+    MAX_BUNDLE_CHARS,
+    SCRIPT_SUFFIXES,
+    extract_ui_strings,
+    plain_script,
+    read_asset,
+    split_scripts,
+)
+from sudarshan_core.engines.vide.relevance import keep_relevant
 from sudarshan_core.engines.vide.ui_profile import UIProfile
 
 _ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
@@ -47,7 +57,6 @@ _VIEW_TAGS = frozenset(
         "androidx.constraintlayout.widget.ConstraintLayout",
     }
 )
-_STRING_REF = re.compile(r"@string/(\w+)")
 _COLOR_HEX = re.compile(r"#[0-9A-Fa-f]{6,8}")
 _BANKING_STRING_HINTS = re.compile(
     r"(upi|mpin|pin|otp|login|password|account|balance|transfer|ifsc|"
@@ -59,20 +68,29 @@ _BANKING_STRING_HINTS = re.compile(
 
 # Where a Capacitor build puts its web root, most specific first. ``assets/``
 # itself is included so a Cordova-era or hand-rolled shell is still covered.
-_WEB_ROOTS = ("assets/public", "assets/www", "assets")
-# Framework shims: identical in every such app, so they add noise, not identity.
-_BRIDGE_SCRIPTS = frozenset(
-    {"cordova.js", "cordova_plugins.js", "native-bridge.js", "capacitor.js"}
-)
-_WEB_TEXT_SUFFIXES = (".html", ".htm", ".xhtml", ".js", ".css")
-_MAX_WEB_FILES = 24
-_MAX_WEB_BYTES = 4_000_000
+_WEB_ROOTS = ("public", "www")
+_WEB_TEXT_SUFFIXES = (".html", ".htm", ".xhtml", ".css", *SCRIPT_SUFFIXES)
+#: The Rust decoder writes no more than this, so for its output nothing is left
+#: out: any lower limit is one that padding files could use up.
+_MAX_WEB_BYTES = 256 * 1024 * 1024
+#: Libraries bring dozens of layouts that sort before most app layouts.
+_MAX_LAYOUT_FILES = 400
 
-_HTML_TAG = re.compile(r"<[^>]+>")
+_HTML_TAG = re.compile(r"<[^<>]+>")
+#: Any tag but these leaves the text around it on one line: "S<b>B</b>I" is "SBI".
+_INLINE_TAG = re.compile(
+    r"</?(?!(?:address|article|aside|audio|blockquote|body|br|button|canvas|center|dd|details|"
+    r"dialog|dir|div|dl|dt|embed|fieldset|figcaption|figure|footer|form|frame|frameset|"
+    r"h[1-6]|head|header|hgroup|hr|html|iframe|img|input|legend|li|link|main|menu|meta|nav|"
+    r"object|ol|optgroup|option|p|picture|pre|search|section|select|summary|svg|"
+    r"table|tbody|td|textarea|tfoot|th|thead|title|tr|ul|video|xmp)[\s/>])[a-z][^<>]*>",
+    re.IGNORECASE,
+)
 # Visible text a WebView renders that is not a text node: placeholders, labels
 # and submit captions all read as UI copy to a victim.
 _HTML_TEXT_ATTR = re.compile(
-    r"\b(?:placeholder|title|alt|aria-label|value|label)\s*=\s*[\"']([^\"']{3,80})[\"']",
+    r"\b(?:placeholder|title|alt|aria-label|value|label)\s*=\s*"
+    r"(?:\"([^\"]{3,80})\"|'([^']{3,80})'|([^\s\"'<>]{3,80}))",
     re.IGNORECASE,
 )
 _WS = re.compile(r"\s+")
@@ -104,7 +122,7 @@ def _parse_strings_xml(path: Path) -> dict[str, str]:
             continue
         name = child.attrib.get("name")
         if name and child.text:
-            mapping[name] = child.text.strip()
+            mapping[name] = as_displayed(child.text).strip()
     return mapping
 
 
@@ -190,11 +208,11 @@ def extract_css_colors(text: str) -> List[str]:
     ranking away.
     """
     colors: List[str] = []
-    for match in _CSS_HEX.finditer(text):
-        colors.append(_expand_hex(match.group(0)[1:]).lower())
-    for match in _CSS_RGB.finditer(text):
+    for value in dict.fromkeys(_CSS_HEX.findall(text)):
+        colors.append(_expand_hex(value[1:]).lower())
+    for channels in dict.fromkeys(_CSS_RGB.findall(text)):
         try:
-            rgb = [min(255, int(match.group(i))) for i in (1, 2, 3)]
+            rgb = [min(255, int(value)) for value in channels]
         except ValueError:
             continue
         colors.append("#{:02x}{:02x}{:02x}".format(*rgb))
@@ -207,7 +225,7 @@ def extract_html_strings(html: str) -> List[str]:
     seen: Set[str] = set()
 
     def _add(value: str) -> None:
-        text = _WS.sub(" ", value).strip()
+        text = _WS.sub(" ", as_displayed(unescape(value))).strip()
         if not (3 <= len(text) <= 80) or not re.search(r"[A-Za-z]{2,}", text):
             return
         key = text.lower()
@@ -216,43 +234,45 @@ def extract_html_strings(html: str) -> List[str]:
             found.append(text)
 
     for match in _HTML_TEXT_ATTR.finditer(html):
-        _add(match.group(1))
-    for chunk in _HTML_TAG.split(html):
-        _add(chunk)
+        _add(next(filter(None, match.groups())))
+    for text in dict.fromkeys((html, _INLINE_TAG.sub("", html))):
+        for chunk in dict.fromkeys(_HTML_TAG.split(text)):
+            _add(chunk)
     return found
 
 
 def iter_web_asset_files(decode_dir: Path) -> Iterable[Tuple[Path, str]]:
     """Yield ``(path, kind)`` for each web-bundle file worth parsing.
 
-    ``kind`` is one of ``html`` / ``js`` / ``css``. The first web root that
-    exists wins, so a Capacitor app's ``assets/public`` is read without also
-    re-reading the whole of ``assets``.
+    ``kind`` is one of ``html`` / ``js`` / ``css``. The usual web roots come
+    first, but an app may load its pages from any folder in ``assets``, and give
+    its own script the name of a framework one.
     """
-    emitted = 0
-    for relative in _WEB_ROOTS:
-        root = decode_dir / Path(relative)
-        if not root.is_dir():
-            continue
-        for path in sorted(root.rglob("*")):
-            if not path.is_file():
-                continue
-            suffix = path.suffix.lower()
-            if suffix not in _WEB_TEXT_SUFFIXES:
-                continue
-            if path.name.lower() in _BRIDGE_SCRIPTS:
-                continue
-            try:
-                if path.stat().st_size > _MAX_WEB_BYTES:
-                    continue
-            except OSError:
-                continue
-            kind = "css" if suffix == ".css" else ("js" if suffix == ".js" else "html")
-            yield path, kind
-            emitted += 1
-            if emitted >= _MAX_WEB_FILES:
-                return
+    root = decode_dir / "assets"
+    if not root.is_dir():
         return
+
+    def usual_first(path: Path) -> Tuple[bool, Path]:
+        return path.relative_to(root).parts[0] not in _WEB_ROOTS, path
+
+    files = sorted(
+        (path.stat().st_size, path) for path in root.rglob("*")
+        if path.suffix.lower() in _WEB_TEXT_SUFFIXES
+        and path.is_file()
+    )
+    # Smallest first, so that padding cannot use up what is left for the rest.
+    chosen: List[Path] = []
+    budget = _MAX_WEB_BYTES
+    for size, path in files:
+        if not size:
+            continue
+        budget -= min(size, MAX_BUNDLE_CHARS)
+        if budget < 0:
+            break
+        chosen.append(path)
+    for path in sorted(chosen, key=usual_first):
+        suffix = path.suffix.lower()
+        yield path, "css" if suffix == ".css" else ("js" if suffix in SCRIPT_SUFFIXES else "html")
 
 
 def extract_web_bundle(decode_dir: Path) -> UIProfile:
@@ -275,80 +295,102 @@ def extract_web_bundle(decode_dir: Path) -> UIProfile:
                 strings.append(value.strip())
 
     for path, kind in iter_web_asset_files(decode_dir):
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+        text = read_asset(path)
         if kind == "html":
-            _add_strings(extract_html_strings(text))
+            markup, script = split_scripts(text)
+            _add_strings(extract_html_strings(markup))
+            _add_strings(extract_ui_strings(script))
             colors.extend(extract_css_colors(text))
         elif kind == "js":
             # The bundle is minified: labels survive as string/template
             # literals, which needs the quote-aware scanner, not a regex.
             _add_strings(extract_ui_strings(text))
-            colors.extend(extract_css_colors(text))
+            colors.extend(extract_css_colors(plain_script(text)))
         else:
             colors.extend(extract_css_colors(text))
 
     return UIProfile(
         source="web_bundle",
-        strings=strings[:150],
+        strings=keep_relevant(strings),
         view_sequence=[],
         colors=list(dict.fromkeys(colors))[:40],
     )
 
 
-def extract_from_decode_dir(decode_dir: Path) -> UIProfile:
-    """Build a UIProfile from an apktool output directory."""
+def resource_colors(res: Path) -> List[str]:
+    """Colours written in any resource file, in path order."""
+    colors: Dict[str, None] = {}
+    files = (p for p in res.rglob("*") if p.suffix.lower() == ".xml")
+    for path in sorted(files, key=lambda p: p.parts):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        colors.update(dict.fromkeys(_COLOR_HEX.findall(text)))
+    return list(colors)[:1000]
+
+
+def layout_files(decode_dir: Path) -> List[Path]:
+    """Every layout, the default ones first, then those for one screen or SDK."""
+    folders = (decode_dir / "res").glob("layout*/*")
+    found = (p for p in folders if p.suffix.lower() == ".xml")
+    return sorted(found, key=lambda p: (len(p.parent.name), p.parts))[:_MAX_LAYOUT_FILES]
+
+
+def extract_from_decode_dir(
+    decode_dir: Path, colors_in_use: Optional[Sequence[str]] = None
+) -> UIProfile:
+    """
+    Build a UIProfile from an apktool output directory.
+
+    ``colors_in_use`` comes from ``native_static.decode``, which does not write
+    every resource file. Without it the files are searched here.
+    """
+    if colors_in_use is None:
+        colors_in_use = resource_colors(decode_dir / "res")
     res = decode_dir / "res"
     values = res / "values"
     string_table = _parse_strings_xml(values / "strings.xml")
-    for extra in res.glob("values-*/strings.xml"):
-        string_table.update(_parse_strings_xml(extra))
+    # Baselines are in English. A translation may add a missing label, but must
+    # not replace the original, or any extra language would hide the UI text.
+    english: Set[str] = set()
+    for extra in sorted(res.glob("values-*/strings.xml")):
+        translated = _parse_strings_xml(extra)
+        if extra.parent.name.startswith(("values-en", "values-b+en")):
+            english.update(translated.values())
+        string_table = {**translated, **string_table}
 
     colors: List[str] = []
     colors.extend(_parse_colors_xml(values / "colors.xml"))
-    for extra in res.glob("values-*/colors.xml"):
+    for extra in sorted(res.glob("values-*/colors.xml")):
         colors.extend(_parse_colors_xml(extra))
 
     seq: List[str] = []
-    strings: Set[str] = set(string_table.values())
-    layout_dir = res / "layout"
-    if layout_dir.is_dir():
-        for layout_file in sorted(layout_dir.glob("*.xml"))[:40]:
-            try:
-                root = ET.parse(layout_file).getroot()
-                _walk_layout(root, seq, strings, string_table)
-            except ET.ParseError:
-                continue
-
-    # Banking-relevant strings from all res XML
-    for xml_path in res.rglob("*.xml"):
+    strings: Set[str] = set(string_table.values()) | english
+    for layout_file in layout_files(decode_dir):
         try:
-            text = xml_path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+            root = ET.parse(layout_file).getroot()
+            _walk_layout(root, seq, strings, string_table)
+        except (ET.ParseError, OSError):
             continue
-        for m in _STRING_REF.findall(text):
-            if m in string_table:
-                strings.add(string_table[m])
-        for m in _COLOR_HEX.findall(text):
-            colors.append(m.lower())
+
+    colors.extend(filter(None, map(android_color_to_rgb_hex, colors_in_use)))
 
     asset_hashes: List[str] = []
     for drawable in (res / "drawable", res / "drawable-hdpi", res / "mipmap-hdpi"):
         if not drawable.is_dir():
             continue
-        for img in sorted(drawable.glob("*"))[:15]:
-            if img.suffix.lower() in (".png", ".webp", ".jpg"):
-                try:
-                    digest = hashlib.sha256(img.read_bytes()).hexdigest()
-                    asset_hashes.append(digest[:16])
-                except OSError:
-                    pass
+        images = (p for p in drawable.glob("*") if p.suffix.lower() in (".png", ".webp", ".jpg"))
+        for img in sorted(images)[:15]:
+            try:
+                digest = hashlib.sha256(img.read_bytes()).hexdigest()
+                asset_hashes.append(digest[:16])
+            except OSError:
+                pass
 
-    filtered_strings = sorted(
+    filtered_strings = keep_relevant(sorted(
         s for s in strings if len(s) >= 3 and (_BANKING_STRING_HINTS.search(s) or len(s) <= 64)
-    )[:120]
+    ))
 
     # Ordered colour list: native `colors.xml` first (it is the app's own
     # declaration), then the web palette. `dict.fromkeys` keeps first-seen
@@ -358,8 +400,7 @@ def extract_from_decode_dir(decode_dir: Path) -> UIProfile:
 
     web = extract_web_bundle(decode_dir)
     if web.strings or web.colors:
-        merged = list(dict.fromkeys(filtered_strings + web.strings))
-        filtered_strings = merged[:150]
+        filtered_strings = keep_relevant(filtered_strings + web.strings)
         native_colors = list(dict.fromkeys(native_colors + web.colors))
         source = "apktool_layout+web_bundle" if seq else "web_bundle"
 
@@ -368,7 +409,7 @@ def extract_from_decode_dir(decode_dir: Path) -> UIProfile:
     if not filtered_strings:
         mined = mine_from_decode_dir(decode_dir)
         if mined:
-            filtered_strings = mined[:150]
+            filtered_strings = mined
             source = "dex_constant_pool"
 
     return UIProfile(

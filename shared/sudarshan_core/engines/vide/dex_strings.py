@@ -28,7 +28,12 @@ import struct
 from pathlib import Path
 from typing import Iterable, List, Set
 
+from sudarshan_core import native
+
 logger = logging.getLogger(__name__)
+
+# rust-engine/vide/src/dex.rs; the Python below is the fallback.
+_rust_labels = native.function("dex_labels")
 
 _DEX_MAGIC = b"dex\n"
 
@@ -173,11 +178,13 @@ def iter_dex_strings(blob: bytes) -> Iterable[str]:
             continue
         # string_data_item: uleb128 utf16_size, then NUL-terminated MUTF-8.
         _, cursor = _read_uleb128(blob, data_off)
-        end = blob.find(b"\x00", cursor)
+        # Look no further than a label can reach: thousands of entries may point
+        # into one region that never ends, and searching it for each took hours.
+        end = blob.find(b"\x00", cursor, cursor + 513)
         if end < 0:
             continue
         raw = blob[cursor:end]
-        if not raw or len(raw) > 512:
+        if not raw:
             continue
         try:
             yield raw.decode("utf-8", errors="strict")
@@ -234,6 +241,8 @@ def mine_banking_strings(
     earliest; ranking by evidence strength means the budget goes to the labels
     that identify the app.
     """
+    if _rust_labels:
+        return _rust_labels(list(dex_paths), limit)
     scored: List[tuple[int, int, str]] = []
     seen: Set[str] = set()
     order = 0

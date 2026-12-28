@@ -49,6 +49,7 @@ def keep_relevant(strings: Iterable[str], limit: int = MAX_LABELS) -> List[str]:
     if len(distinct) <= limit:
         return distinct
     labels, names, longest = _vocabulary()
+    first_words = {name.split()[0] for name in names if name}
     shared: List[str] = []
     named: List[str] = []
     rest: List[str] = []
@@ -61,6 +62,9 @@ def keep_relevant(strings: Iterable[str], limit: int = MAX_LABELS) -> List[str]:
             shared.append(value)
             continue
         words = key.split()[:_MAX_WORDS]
+        if first_words.isdisjoint(words):
+            rest.append(value)
+            continue
         found = next(
             (
                 name

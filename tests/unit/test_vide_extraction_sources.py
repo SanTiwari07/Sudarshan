@@ -68,7 +68,7 @@ def capacitor_apk(tmp_path):
     (public / "index.html").write_text(INDEX_HTML, encoding="utf-8")
     (public / "assets" / "index-abc123.css").write_text(TOKENS_CSS, encoding="utf-8")
     (public / "assets" / "index-abc123.js").write_text(BUNDLE_JS, encoding="utf-8")
-    # Bridge shims must be ignored: they are identical in every Capacitor app.
+    # Bridge shims are read too, or a clone could name its own script after one.
     (public / "cordova.js").write_text("var cordova = {};" * 40, encoding="utf-8")
     return tmp_path
 

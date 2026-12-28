@@ -20,7 +20,9 @@ which do see real structure.
 
 from __future__ import annotations
 
+import os
 import re
+from itertools import chain
 from pathlib import Path
 from typing import Iterator, List, Optional, Set, Tuple
 
@@ -36,6 +38,7 @@ from sudarshan_core.engines.vide.ui_profile import UIProfile
 # rust-engine/vide/src/js.rs; the Python below is the fallback.
 _rust_ui_strings = native.function("js_ui_strings")
 _rust_tags = native.function("js_tags")
+_rust_plain = native.function("js_plain")
 
 _QUOTES = ("`", '"', "'")
 # jsx(`div`, ...) / jsxs(`h1`, ...) / createElement("div", ...) and the minified
@@ -62,7 +65,6 @@ _MOSTLY_WORDS = re.compile(r"^[A-Za-z0-9 &?!.,'’()/₹%+-]{2,60}$")
 
 #: Translations are bundled as JSON, whose strings are written the same way.
 SCRIPT_SUFFIXES = (".js", ".mjs", ".json")
-_SCRIPT_START = re.compile(r"<script\b", re.IGNORECASE)
 _SCRIPT_END = re.compile(r"</script", re.IGNORECASE)
 
 MAX_BUNDLE_CHARS = 16_000_000
@@ -73,56 +75,101 @@ _MAX_TAGS = 400
 # "\x53BI" shows as "SBI", so an escape would hide a label only from us. Every
 # escape is matched, so that "\\u200b" is a backslash and then plain text.
 _JS_ESCAPE = re.compile(
-    r"\\(?:u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})"
-    r"|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]{1,6})\}|(\r\n|[\s\S]))"
+    r"\\(?:"
+    r"(?:u([dD][89abAB][0-9a-fA-F]{2})|u\{0*([dD][89abAB][0-9a-fA-F]{2})\})"
+    r"\\(?:u([dD][c-fC-F][0-9a-fA-F]{2})|u\{0*([dD][c-fC-F][0-9a-fA-F]{2})\})"
+    r"|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{0*([0-9a-fA-F]{1,6})\}"
+    r"|([0-3][0-7]{0,2}|[4-7][0-7]?)|(\r\n|[\s\S]))"
 )
-_CONTROL_ESCAPES = frozenset("bfnrtv")
 
 
 def _unescape(match: "re.Match[str]") -> str:
-    high, low, *codes, char = match.groups()
-    if high:
-        char = chr(0x10000 + ((int(high, 16) & 0x3FF) << 10) + (int(low, 16) & 0x3FF))
-    elif not char:
+    high, high_braced, low, low_braced, *codes, octal, char = match.groups()
+    if high or high_braced:
+        code = (int(high or high_braced, 16) & 0x3FF) << 10
+        code += 0x10000 + (int(low or low_braced, 16) & 0x3FF)
+    elif octal:
+        code = int(octal, 8)
+    elif char:
+        if char == "\\":
+            return match[0]
+        if char in "fnrtv":
+            return " "
+        # "b" is a backspace. After a line break the string just goes on.
+        if char in "b\r\n\u2028\u2029":
+            return ""
+        code = ord(char)
+    else:
         code = int(next(filter(None, codes)), 16)
-        char = chr(code) if code < 0x110000 else ""
-    elif char == "\\" or char in _CONTROL_ESCAPES:
-        return match[0] if char == "\\" else " "
-    elif char in "\r\n\u2028\u2029":  # the string goes on in the next line
+    if code > 0x10FFFF:
         return ""
-    if not as_displayed(char):
-        return ""
+    char = as_displayed(chr(code))
     # A quote or a backslash would change where the string ends.
     if char == "'":
         return "’"
-    return char if char.isprintable() and char not in '"`\\' else " "
+    if char and (char in '"`\\' or char.isspace() or "\ud800" <= char <= "\udfff"):
+        return " "
+    return char
 
 
 def read_asset(path: Path) -> str:
     """Start of a bundled web file, or nothing if it cannot be read."""
     try:
-        text = path.read_bytes()[:MAX_BUNDLE_CHARS].decode("utf-8", "replace")
+        with path.open("rb") as file:
+            # `read` reserves what it is asked for, however short the file is.
+            size = min(MAX_BUNDLE_CHARS, os.fstat(file.fileno()).st_size)
+            return file.read(size).decode("utf-8", "replace")
     except OSError:
         return ""
-    if path.suffix.lower() in SCRIPT_SUFFIXES:
-        text = _without_escapes(text)
-    return as_displayed(text)
 
 
-def _without_escapes(script: str) -> str:
-    return _JS_ESCAPE.sub(_unescape, script) if "\\" in script else script
+def plain_script(script: str) -> str:
+    """The script with its escapes replaced by what they show."""
+    if _rust_plain:
+        return _rust_plain(script)
+    return as_displayed(_JS_ESCAPE.sub(_unescape, script) if "\\" in script else script)
+
+
+_MARKUP_START = re.compile(r"<!--|<script\b", re.IGNORECASE)
+_COMMENT_END = re.compile(r"--!?>")
+_TAG_END = re.compile(r">|=\s*([\"'])")
+
+
+def _after_tag(html: str, index: int) -> int:
+    """Where the start tag ends. A quoted value may contain ">"."""
+    while found := _TAG_END.search(html, index):
+        index = found.end()
+        if not found[1]:
+            return index
+        close = html.find(found[1], index)
+        if close < 0:
+            break
+        index = close + 1
+    return len(html)
 
 
 def split_scripts(html: str) -> Tuple[str, str]:
-    """A page's markup and the scripts written in it, which may be the whole app."""
+    """
+    A page's markup, without comments, and the scripts written in it.
+
+    The scripts may be the whole app. A comment is not shown, and `<script>` in
+    one does not start a script.
+    """
     markup: List[str] = []
     scripts: List[str] = []
     end = 0
-    while (tag := _SCRIPT_START.search(html, end)) and (start := html.find(">", tag.end()) + 1):
+    while tag := _MARKUP_START.search(html, end):
+        markup.append(html[end:tag.start()])
+        if tag[0] == "<!--":
+            close = _COMMENT_END.search(html, tag.end() - 2)  # "<!-->" is a whole one
+            end = close.end() if close else len(html)
+            continue
+        start = _after_tag(html, tag.end())
         close = _SCRIPT_END.search(html, start)
-        markup.append(html[end:start])
+        # Without its tag, the text before and after a script would run together.
+        markup.append("<script>")
         end = close.start() if close else len(html)
-        scripts.append(_without_escapes(html[start:end]))
+        scripts.append(html[start:end])
     markup.append(html[end:])
     return "".join(markup), "\n".join(scripts)
 
@@ -186,13 +233,107 @@ def iter_string_literals(text: str) -> Iterator[str]:
             index += 1
 
 
+_WORD = re.compile(r"[A-Za-z0-9_$\u0080-\U0010ffff]+")
+_LINE_END = re.compile("[\n\r\u2028\u2029]")
+_BEFORE_REGEX = frozenset(
+    "return typeof case in of do else void delete instanceof new throw yield await extends".split()
+)
+
+
+def _regex_end(text: str, index: int) -> int:
+    """Index of the "/" that ends the regular expression, or of the line's end."""
+    in_class = False
+    while index < len(text) and text[index] not in "\n\r" and (in_class or text[index] != "/"):
+        if text[index] == "\\":
+            index += 1
+        elif text[index] == "[":
+            in_class = True
+        elif text[index] == "]":
+            in_class = False
+        index += 1
+    return index
+
+
+def iter_code_literals(text: str) -> Iterator[str]:
+    """
+    The same literals, found by reading the script as JavaScript: comments and
+    regular expressions are passed over, and ``${}`` is read as code.
+
+    Those are where the simple scan loses its place: a comment with three quotes
+    in it, in front of the app's code, made it read every label as code and the
+    code as labels. This scan in turn can take a division for a regular
+    expression, so both are used.
+    """
+    index, regex_next, in_template, no_regex_before = 0, True, False, 0
+    braces: List[bool] = []  # one per open brace: does it close a "${"?
+    length = len(text)
+    while index < length:
+        if in_template:
+            cursor = index
+            while cursor < length and text[cursor] != "`" and not text.startswith("${", cursor):
+                cursor += 2 if text[cursor] == "\\" else 1
+            if cursor >= length:
+                return
+            yield text[index:cursor]
+            in_template = False
+            regex_next = text[cursor] != "`"
+            index = cursor + 1
+            if regex_next:
+                braces.append(True)
+                index += 1
+            continue
+        char = text[index]
+        if text.startswith("/*", index):
+            close = text.find("*/", index + 2)
+            index = close + 2 if close >= 0 else length
+            continue
+        if text.startswith("//", index):
+            line = _LINE_END.search(text, index)
+            index = line.start() if line else length
+            continue
+        if char == "/" and regex_next and index >= no_regex_before:
+            cursor = _regex_end(text, index + 1)
+            if text[cursor:cursor + 1] == "/":
+                index, regex_next = cursor, False
+            else:
+                no_regex_before = cursor
+        elif char in "\"'":
+            cursor = index + 1
+            while cursor < length and text[cursor] not in (char, "\n"):
+                cursor += 2 if text[cursor] == "\\" else 1
+            if text[cursor:cursor + 1] == char:
+                yield text[index + 1:cursor]
+            index, regex_next = cursor, False
+        elif char == "`":
+            in_template = True
+        elif char == "{":
+            braces.append(False)
+            regex_next = True
+        elif char == "}":
+            in_template = bool(braces) and braces.pop()
+            regex_next = True
+        elif char in ")]":
+            regex_next = False
+        elif char in " \t\n\r\f\v":
+            pass
+        elif word := _WORD.match(text, index):
+            index, regex_next = word.end(), word[0] in _BEFORE_REGEX
+            continue
+        else:
+            regex_next = True
+        index += 1
+
+
 def extract_ui_strings(bundle: str) -> List[str]:
     """Human-readable UI labels from a minified JS bundle."""
     if _rust_ui_strings:
         return _rust_ui_strings(bundle)
     found: List[str] = []
     seen: Set[str] = set()
-    for raw in iter_string_literals(bundle):
+    literals = chain(
+        iter_string_literals(plain_script(bundle)), map(plain_script, iter_code_literals(bundle))
+    )
+    for raw in literals:
         text = " ".join(raw.split())
         if not _is_ui_string(text):
             continue
@@ -210,7 +351,7 @@ def extract_jsx_tags(bundle: str) -> List[str]:
     """HTML tag names from compiled JSX / createElement calls."""
     if _rust_tags:
         return _rust_tags(bundle)
-    return [m.group(1).lower() for m in _JSX_TAG_RE.finditer(bundle)][:_MAX_TAGS]
+    return [m.group(1).lower() for m in _JSX_TAG_RE.finditer(plain_script(bundle))][:_MAX_TAGS]
 
 
 def build_bundle_ast(bundle: str) -> Optional[ViewNode]:

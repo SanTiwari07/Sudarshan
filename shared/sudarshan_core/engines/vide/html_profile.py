@@ -7,6 +7,8 @@ from html import unescape
 from typing import List, Set
 
 from sudarshan_core.engines.vide.fuzzy import as_displayed
+from sudarshan_core.engines.vide.js_bundle import extract_ui_strings, split_scripts
+from sudarshan_core.engines.vide.layout_extractor import extract_html_strings
 from sudarshan_core.engines.vide.relevance import keep_relevant
 from sudarshan_core.engines.vide.ui_profile import UIProfile
 
@@ -21,7 +23,8 @@ def profile_from_html(html: str, source: str = "html") -> UIProfile:
         return UIProfile(source=source)
 
     tags: List[str] = [m.group(1).lower() for m in _TAG_RE.finditer(html)]
-    strings: Set[str] = set()
+    markup, scripts = split_scripts(html)
+    strings: Set[str] = {*extract_html_strings(markup), *extract_ui_strings(scripts)}
     for phrase in re.split(r"<[^<>]+>|\n", html):
         phrase = _WS.sub(" ", as_displayed(unescape(phrase))).strip()
         if not phrase:

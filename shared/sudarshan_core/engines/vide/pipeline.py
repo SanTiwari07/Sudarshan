@@ -42,6 +42,7 @@ from sudarshan_core.engines.vide.forensics import confidence_tier, tier_label
 from sudarshan_core.engines.vide.html_profile import profile_from_html
 from sudarshan_core.engines.vide.js_bundle import (
     build_bundle_ast,
+    plain_script,
     profile_from_js_bundle,
     read_asset,
 )
@@ -90,18 +91,12 @@ def extract_html_from_assets(decode_dir: Path) -> List[str]:
 def extract_js_bundles(decode_dir: Path) -> List[str]:
     """
     Bundled JS from ``assets/`` - where a Capacitor app keeps its entire UI.
-
-    Skips the Cordova/Capacitor bridge shims, which are framework code shared by
-    every such app and would add identical noise to every profile.
     """
     bundles: List[str] = []
     assets = decode_dir / "assets"
     if not assets.is_dir():
         return bundles
     for path in sorted(p for p in assets.rglob("*") if p.suffix.lower() == ".js"):
-        name = path.name.lower()
-        if name in ("cordova.js", "cordova_plugins.js", "native-bridge.js"):
-            continue
         text = read_asset(path)
         if len(text) < 200:
             continue
@@ -128,7 +123,7 @@ def extract_styles_from_assets(decode_dir: Path) -> List[str]:
     for path in sorted(assets.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in (".css", ".js"):
             continue
-        hits = _COLOR_HEX_RE.findall(read_asset(path))
+        hits = _COLOR_HEX_RE.findall(plain_script(read_asset(path)))
         if hits:
             blobs.append(" ".join(hits[:400]))
         if len(blobs) >= 15:

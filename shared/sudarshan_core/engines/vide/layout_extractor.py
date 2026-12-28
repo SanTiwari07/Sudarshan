@@ -32,6 +32,7 @@ from sudarshan_core.engines.vide.js_bundle import (
     MAX_BUNDLE_CHARS,
     SCRIPT_SUFFIXES,
     extract_ui_strings,
+    plain_script,
     read_asset,
     split_scripts,
 )
@@ -68,20 +69,19 @@ _BANKING_STRING_HINTS = re.compile(
 # Where a Capacitor build puts its web root, most specific first. ``assets/``
 # itself is included so a Cordova-era or hand-rolled shell is still covered.
 _WEB_ROOTS = ("public", "www")
-# Framework shims: identical in every such app, so they add noise, not identity.
-_BRIDGE_SCRIPTS = frozenset(
-    {"cordova.js", "cordova_plugins.js", "native-bridge.js", "capacitor.js"}
-)
 _WEB_TEXT_SUFFIXES = (".html", ".htm", ".xhtml", ".css", *SCRIPT_SUFFIXES)
-#: A bound on what is read, not on how many files are looked at: two dozen empty
-#: stylesheets that sort first used to hide the app's whole UI.
-_MAX_WEB_BYTES = 64_000_000
-#: What opening a file costs at least, so that countless tiny ones add up.
-_MIN_WEB_FILE_BYTES = 4_000
+#: The Rust decoder writes no more than this, so for its output nothing is left
+#: out: any lower limit is one that padding files could use up.
+_MAX_WEB_BYTES = 256 * 1024 * 1024
 #: Libraries bring dozens of layouts that sort before most app layouts.
 _MAX_LAYOUT_FILES = 400
 
 _HTML_TAG = re.compile(r"<[^<>]+>")
+#: Tags that change how text looks and not where it stands: "S<b>B</b>I" is "SBI".
+_INLINE_TAG = re.compile(
+    r"</?(?:a|abbr|b|big|bdi|bdo|em|font|i|ins|mark|small|span|strong|sub|sup|u|wbr)\b[^<>]*>",
+    re.IGNORECASE,
+)
 # Visible text a WebView renders that is not a text node: placeholders, labels
 # and submit captions all read as UI copy to a victim.
 _HTML_TEXT_ATTR = re.compile(
@@ -203,11 +203,11 @@ def extract_css_colors(text: str) -> List[str]:
     ranking away.
     """
     colors: List[str] = []
-    for match in _CSS_HEX.finditer(text):
-        colors.append(_expand_hex(match.group(0)[1:]).lower())
-    for match in _CSS_RGB.finditer(text):
+    for value in dict.fromkeys(_CSS_HEX.findall(text)):
+        colors.append(_expand_hex(value[1:]).lower())
+    for channels in dict.fromkeys(_CSS_RGB.findall(text)):
         try:
-            rgb = [min(255, int(match.group(i))) for i in (1, 2, 3)]
+            rgb = [min(255, int(value)) for value in channels]
         except ValueError:
             continue
         colors.append("#{:02x}{:02x}{:02x}".format(*rgb))
@@ -230,8 +230,9 @@ def extract_html_strings(html: str) -> List[str]:
 
     for match in _HTML_TEXT_ATTR.finditer(html):
         _add(match.group(1))
-    for chunk in _HTML_TAG.split(html):
-        _add(chunk)
+    for text in dict.fromkeys((html, _INLINE_TAG.sub("", html))):
+        for chunk in dict.fromkeys(_HTML_TAG.split(text)):
+            _add(chunk)
     return found
 
 
@@ -239,7 +240,8 @@ def iter_web_asset_files(decode_dir: Path) -> Iterable[Tuple[Path, str]]:
     """Yield ``(path, kind)`` for each web-bundle file worth parsing.
 
     ``kind`` is one of ``html`` / ``js`` / ``css``. The usual web roots come
-    first, but an app may load its pages from any folder in ``assets``.
+    first, but an app may load its pages from any folder in ``assets``, and give
+    its own script the name of a framework one.
     """
     root = decode_dir / "assets"
     if not root.is_dir():
@@ -251,7 +253,6 @@ def iter_web_asset_files(decode_dir: Path) -> Iterable[Tuple[Path, str]]:
     files = sorted(
         (path.stat().st_size, path) for path in root.rglob("*")
         if path.suffix.lower() in _WEB_TEXT_SUFFIXES
-        and path.name.lower() not in _BRIDGE_SCRIPTS
         and path.is_file()
     )
     # Smallest first, so that padding cannot use up what is left for the rest.
@@ -260,7 +261,7 @@ def iter_web_asset_files(decode_dir: Path) -> Iterable[Tuple[Path, str]]:
     for size, path in files:
         if not size:
             continue
-        budget -= max(min(size, MAX_BUNDLE_CHARS), _MIN_WEB_FILE_BYTES)
+        budget -= min(size, MAX_BUNDLE_CHARS)
         if budget < 0:
             break
         chosen.append(path)
@@ -299,7 +300,7 @@ def extract_web_bundle(decode_dir: Path) -> UIProfile:
             # The bundle is minified: labels survive as string/template
             # literals, which needs the quote-aware scanner, not a regex.
             _add_strings(extract_ui_strings(text))
-            colors.extend(extract_css_colors(text))
+            colors.extend(extract_css_colors(plain_script(text)))
         else:
             colors.extend(extract_css_colors(text))
 

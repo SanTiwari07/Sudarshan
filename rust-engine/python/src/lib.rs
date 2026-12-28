@@ -82,15 +82,18 @@ mod sudarshan_native {
     }
 
     #[pyfunction]
-    fn js_ui_strings(bundle: Text) -> Vec<String> {
-        js::ui_strings(&bundle.0)
-            .into_iter()
-            .map(Into::into)
-            .collect()
+    fn js_ui_strings(py: Python<'_>, bundle: Text) -> Vec<String> {
+        py.detach(|| js::ui_strings(&bundle.0))
     }
 
     #[pyfunction]
-    fn js_tags(bundle: Text) -> Vec<String> {
-        js::tags(&bundle.0).into_iter().map(Into::into).collect()
+    fn js_tags(py: Python<'_>, bundle: Text) -> Vec<String> {
+        py.detach(|| js::tags(&bundle.0))
+    }
+
+    /// The script with its escapes replaced by what they show.
+    #[pyfunction]
+    fn js_plain(py: Python<'_>, script: Text) -> String {
+        py.detach(|| js::plain(&script.0).into_owned())
     }
 }

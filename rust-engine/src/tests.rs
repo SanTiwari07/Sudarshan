@@ -124,3 +124,28 @@ fn escaped_text_is_always_valid_xml() {
         "a&lt;é&gt;\n"
     );
 }
+
+#[test]
+fn a_script_is_found_however_its_address_is_written() {
+    for (tag, name) in [
+        (r#"<script src="/assets/app.js">"#, "app.js"),
+        ("<SCRIPT defer SRC = 'a/b.dat?v=1#x'>", "b.dat"),
+        ("<script/src=app.dat>", "app.dat"),
+        (r#"<script src="/a/app%2edat">"#, "app.dat"),
+        (r#"<script src="/a/app&#46;dat">"#, "app.dat"),
+        (r#"<script src="/a/app&#x2E;dat">"#, "app.dat"),
+        (r#"<script src="&sol;app&period;dat">"#, "app.dat"),
+        (
+            r#"<script title=">" type="module" src="/a/app.dat">"#,
+            "app.dat",
+        ),
+        (r#"<script src=" /a/my app.dat ">"#, "my app.dat"),
+        ("<script\n  data-x='<'\n  src\n=\napp.dat\n>", "app.dat"),
+    ] {
+        assert_eq!(script_sources(tag), [name], "{tag}");
+    }
+    assert!(script_sources("<script>src='a.js'</script><scripts src=b.js><img src=c>").is_empty());
+    let many = script_sources(&"<script src=a.js></script><script src=\"b".repeat(100_000));
+    assert!(!many.is_empty());
+    script_sources(&"<script a=\"".repeat(200_000));
+}

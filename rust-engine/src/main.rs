@@ -21,7 +21,10 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        LazyLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 use sudarshan_vide::resources as facts;
 
@@ -40,19 +43,90 @@ fn is_page(path: &str) -> bool {
     path.starts_with("assets/") && matches!(ext.as_str(), "html" | "htm" | "xhtml")
 }
 
+/// The text of an attribute: `&#46;`, `&#x2e;` and `&period;` are a dot.
+fn unescape_html(value: &str) -> String {
+    static REFERENCE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"&(?:#[xX]([0-9a-fA-F]+)|#([0-9]+)|([a-zA-Z]+));?").unwrap());
+    REFERENCE
+        .replace_all(value, |c: &regex::Captures| {
+            let code = match (c.get(1), c.get(2)) {
+                (Some(hex), _) => u32::from_str_radix(hex.as_str(), 16).ok(),
+                (_, Some(number)) => number.as_str().parse().ok(),
+                _ => None,
+            };
+            let named = match c.get(3).map_or("", |m| m.as_str()) {
+                "amp" => Some('&'),
+                "period" => Some('.'),
+                "sol" => Some('/'),
+                "lowbar" | "UnderBar" => Some('_'),
+                "num" => Some('#'),
+                "percnt" => Some('%'),
+                "quest" => Some('?'),
+                _ => None,
+            };
+            let shown = code.and_then(char::from_u32).or(named);
+            shown.map_or_else(|| c[0].to_owned(), String::from)
+        })
+        .into_owned()
+}
+
+fn percent_decode(value: &str) -> String {
+    let b = value.as_bytes();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < b.len() {
+        let code = (b[i] == b'%')
+            .then(|| b.get(i + 1..i + 3))
+            .flatten()
+            .filter(|d| d.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|d| u8::from_str_radix(std::str::from_utf8(d).ok()?, 16).ok());
+        out.push(code.unwrap_or(b[i]));
+        i += if code.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The file name in the `src` of every `<script>` in the page.
+fn script_sources(page: &str) -> Vec<String> {
+    static SCRIPT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<script[\s/]").unwrap());
+    // An attribute, whose quoted value may hold `>` and spaces, or the tag's end.
+    static ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"[\s/]*(?:(>)|([^\s/>=]+|=)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"'][^\s>]*)))?)"#,
+        )
+        .unwrap()
+    });
+    let mut found = vec![];
+    let mut at = 0;
+    while let Some(tag) = SCRIPT.find_at(page, at) {
+        at = tag.end();
+        while let Some(part) = ATTRIBUTE.captures_at(page, at) {
+            at = part.get(0).unwrap().end();
+            if part.get(1).is_some() {
+                break;
+            }
+            if !part[2].eq_ignore_ascii_case("src") {
+                continue;
+            }
+            let value = (3..6).find_map(|i| part.get(i)).map_or("", |v| v.as_str());
+            let url = unescape_html(value);
+            let path = url.split(['?', '#']).next().unwrap_or("").trim();
+            if let Some(name) = percent_decode(path).rsplit('/').next()
+                && !name.is_empty()
+            {
+                found.push(name.to_owned());
+            }
+        }
+    }
+    found
+}
+
 /// File names the app's own pages load as scripts. Those may end in anything.
 fn page_scripts(files: &[Entry]) -> Result<HashSet<String>> {
-    let source = Regex::new(r#"(?i)<script\b[^<>]*?\ssrc\s*=\s*["']?([^"'\s<>?#]+)"#)?;
     let found = files
         .par_iter()
         .filter(|e| is_page(e.name))
-        .map(|e| {
-            let page = e.read()?;
-            Ok(source
-                .captures_iter(&String::from_utf8_lossy(&page))
-                .filter_map(|c| Some(c[1].rsplit('/').next()?.to_owned()))
-                .collect::<Vec<_>>())
-        })
+        .map(|e| Ok(script_sources(&String::from_utf8_lossy(&e.read()?))))
         .collect::<Result<Vec<_>>>()?;
     Ok(found.into_iter().flatten().collect())
 }
@@ -139,10 +213,19 @@ fn decode(
             };
             let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
             if path.starts_with("assets/") {
-                if is_page(path) || matches!(ext.as_str(), "css" | "js" | "mjs" | "json") {
-                    write(dir, path, &read(e)?)?;
-                } else if scripts.contains(name) {
-                    write(dir, &format!("{path}.js"), &read(e)?)?;
+                let web = is_page(path) || matches!(ext.as_str(), "css" | "js" | "mjs" | "json");
+                // Whatever it is called, a file loaded as a script is one.
+                let script =
+                    scripts.contains(name) && !matches!(ext.as_str(), "js" | "mjs" | "json");
+                if web || script {
+                    let data = read(e)?;
+                    if web {
+                        write(dir, path, &data)?;
+                    }
+                    if script {
+                        charge(data.len())?;
+                        write(dir, &format!("{path}.js"), &data)?;
+                    }
                 }
                 return Ok(None);
             }

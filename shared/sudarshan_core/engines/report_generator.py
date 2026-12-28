@@ -2248,7 +2248,7 @@ def _build_execution_assertions(r: Dict, idx: _FindingIndex) -> str:
     ]
     for row in rows:
         reached = bool(_get(row, "fired"))
-        detail = _get(row, "evidence") if reached else _get(row, "remediation")
+        detail = (_get(row, "evidence") if reached else _get(row, "remediation")) or "\u2014"
         mark = (
             '<span class="sev sev-low" style="margin-left:0">Reached</span>'
             if reached
@@ -2257,7 +2257,7 @@ def _build_execution_assertions(r: Dict, idx: _FindingIndex) -> str:
         body.append(
             f'<tr><td><b>{_esc(_get(row, "label", default=""))}</b></td>'
             f"<td>{mark}</td>"
-            f'<td>{_esc(str(detail or "\u2014")[:300])}</td></tr>'
+            f'<td>{_esc(str(detail)[:300])}</td></tr>'
         )
     body.append("</tbody></table>")
     body.append(

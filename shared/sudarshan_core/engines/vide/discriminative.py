@@ -61,7 +61,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
 from sudarshan_core.engines.vide.color_match import (
     IDENTICAL_DELTA_E,
@@ -114,13 +114,19 @@ _WORD_RE = re.compile(r"[a-z0-9]+")
 #: "Sign in" with "Remember me" is every login page there is.
 _COMMON_LABELS = frozenset(
     {
-        "all accounts", "amazon", "apply", "apply now", "av", "bills", "cards",
-        "details", "enter id", "experience", "explore", "forgot",
-        "forgot password", "invest", "login to continue",
-        "login to your account", "money", "new user register",
-        "please log in to continue", "register now", "remember me", "scan qr",
-        "sign in", "statement", "statements", "to access your account",
-        "trouble login", "username", "view details",
+        "all accounts", "amazon", "any qr", "apply", "apply now", "av", "bills",
+        "cards", "details", "enter id", "enter mpin to login",
+        "enter registered mobile number", "experience", "explore", "fd rd",
+        "forgot", "forgot password", "forgot pin", "invest", "login password",
+        "login to continue", "login to your account", "login with user id",
+        "login with your user id", "mini statement", "money",
+        "new user register", "open a digital account", "pay cards",
+        "please log in to continue", "pre approved personal loan",
+        "register now", "remember me", "salary credit", "scan qr", "sign in",
+        "statement", "statements", "to access your account", "transfer money",
+        "trouble login", "username", "username or mobile number",
+        "view all transactions", "view details", "view statement",
+        "view statements",
     }
 )
 
@@ -350,6 +356,10 @@ class CorpusDiscriminators:
         # Longest phrase first: "union bank of india" is tested before "bank of
         # india", and the shorter one never sees the string.
         candidates.sort(key=lambda pair: (-len(pair[1].key), pair[0], pair[1].key))
+        own_words = {
+            institution: frozenset(w for p in entry.identity for w in p.key.split())
+            for institution, entry in self._by_institution.items()
+        }
 
         counts: Dict[str, Dict[str, int]] = {}
         titles: Dict[str, Dict[str, int]] = {}
@@ -367,7 +377,7 @@ class CorpusDiscriminators:
                 )
                 of_bank = titles.setdefault(institution, {})
                 of_bank[phrase.key] = of_bank.get(phrase.key, 0) + is_title(
-                    phrase.key, haystack
+                    phrase.key, haystack, own_words[institution]
                 )
                 found.setdefault(institution, {})[phrase.key] = phrase
                 # A string names one bank. Stop at the longest phrase it carries.
@@ -496,22 +506,33 @@ def _raw_identity_keys(baseline: "object") -> Dict[str, Tuple[str, str]]:
 _CAMEL_RE = re.compile(r"(?<=[a-z])(?=[A-Z0-9])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 #: What surrounds a bank's name where an app presents itself: "Welcome to",
-#: "Net Banking", "Customer Care". "Cashback on HDFC Bank Cards" only mentions it.
+#: "Net Banking", "Customer Care". "Cashback on HDFC Bank Cards" only mentions
+#: it, and so do "Powered by Axis Bank" and "Pay with HDFC Bank".
 _TITLE_WORDS = _GENERIC_IDENTITY_WORDS | frozenset(
     {
-        "about", "account", "by", "care", "customer", "explore", "for", "from",
-        "hello", "in", "internet", "into", "log", "login", "netbanking", "new",
-        "official", "on", "our", "personal", "portal", "powered", "secure",
-        "service", "services", "sign", "signin", "support", "to", "use",
-        "using", "version", "welcome", "with", "your",
+        "alert", "alerts", "business", "care", "connect", "corporate", "crn",
+        "customer", "explore", "for", "hello", "in", "internet", "into", "kyc",
+        "lite", "log", "login", "m", "netbanking", "new", "official", "on",
+        "open", "our", "passbook", "personal", "plus", "portal", "retail",
+        "savings", "secure", "sign", "signin", "to", "update", "upi",
+        "verification", "verify", "version", "welcome", "your",
     }
 )
 
 
-def is_title(key: str, text: str) -> bool:
-    """Is ``text`` the name ``key`` with nothing but words from a title around it?"""
+def is_title(key: str, text: str, own_words: FrozenSet[str] = frozenset()) -> bool:
+    """
+    Is ``text`` the name ``key`` with nothing but words from a title around it?
+
+    ``own_words`` are the words of the bank's other names: "SBI YONO".
+    """
     rest = f" {text} ".replace(f" {key} ", " ", 1).split()
-    return all(word in _TITLE_WORDS or word.strip("v").isdigit() for word in rest)
+    if rest and text.startswith("pay "):
+        return False
+    return all(
+        word in _TITLE_WORDS or word in own_words or word.strip("v").isdigit()
+        for word in rest
+    )
 
 
 def _identity_sources(baseline: "object") -> List[Tuple[str, str]]:
@@ -548,9 +569,12 @@ def _identity_sources(baseline: "object") -> List[Tuple[str, str]]:
 #: apps bundle, says "the union of the acting entity", and that alone once made
 #: a video player a Union Bank clone. A graphing app has a button "Axis" and a
 #: music app a genre "Indie". Such a word names the bank only next to one of
-#: these: "Axis Bank", "BOB UPI", "INDIE Pay".
+#: these: "Axis Bank", "BOB UPI", "INDIE Pay", "BOB Retail Banking".
 _ORDINARY_WORDS = frozenset({"axis", "bob", "indie", "indus", "lotus", "union"})
-_BANKING_WORDS = ("bank", "banking", "netbanking", "pay", "upi")
+_BANKING_RE = re.compile(
+    r" (?:(?:business|corporate|digital|internet|mobile|net|personal|retail) )?"
+    r"(?:bank|banking|netbanking|pay|upi) "
+)
 
 #: Package segments shorter than this are abbreviations that mean something else
 #: in other apps ("msf", "csam", "fss"). They count only inside an identifier.
@@ -568,7 +592,8 @@ def names_bank(key: str, origin: str, value: str, text: str) -> bool:
     if f" {key} " not in f" {text} ":
         return False
     if key in _ORDINARY_WORDS:
-        return any(f" {key} {word} " in f" {text} " for word in _BANKING_WORDS)
+        after = f" {text} ".split(f" {key}")[1:]
+        return any(_BANKING_RE.match(rest) for rest in after)
     if origin == "package" and len(key) < _MIN_PACKAGE_WORD_CHARS:
         return bool(_IDENTIFIER_RE.fullmatch(value.strip()))
     # "Reserve Bank of India" does not name Bank of India.

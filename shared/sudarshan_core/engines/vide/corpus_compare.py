@@ -112,6 +112,10 @@ MIN_EXCLUSIVE_HITS = 2  # unless the app names the bank
 STANDALONE_THRESHOLD = 0.45  # see compare.STANDALONE_THRESHOLD
 # To report "looks like some bank" when nothing says which one.
 UNATTRIBUTED_THRESHOLD = 0.60
+# Nearly every label and colour of one bank. A share trading app with the usual
+# banking words and the bank's blue reaches 0.61, most of our test clones 0.81
+# or more.
+FULL_COPY_THRESHOLD = 0.80
 # How many texts must say a bank's name for the app to wear it rather than
 # mention it. Any app that deals with money mentions banks, in its offers and
 # lists, so unless the app is a near copy only titles count: "Welcome to YONO
@@ -618,12 +622,15 @@ def compare_against_corpus(
         titles = {bank: sum(p.titles for p in names) for bank, names in identity_hits.items()}
         own_titles = titles.pop(best.institution_id, 0)
         wears_name = own_titles - max(titles.values(), default=0) >= MIN_NAME_MENTIONS
-    # HDFC's app has the label "HDFC Bank". Any app may show that name.
+    # HDFC's app has the label "HDFC Bank". Any app may show that name, so it is
+    # copied text only when nearly everything else is copied too.
     names = {p.key for p in own_names}
     kinds = [
         kind
         for kind, _, text in (h.partition(":") for h in best.attribution.exclusive_hits)
-        if kind != "label" or near_copy or normalize(text) not in names
+        if kind != "label"
+        or best.confidence >= FULL_COPY_THRESHOLD
+        or normalize(text) not in names
     ]
     copies_text = (
         "label" in kinds

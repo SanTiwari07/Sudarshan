@@ -33,7 +33,6 @@ from sudarshan_core.engines.vide.corpus_compare import (
 )
 from sudarshan_core.engines.vide.corpus_compare import (
     MIN_SHAPE_EVIDENCE,
-    STANDALONE_THRESHOLD,
     UNATTRIBUTED_THRESHOLD,
     CorpusVerdict,
     compare_against_corpus,
@@ -352,8 +351,7 @@ def build_findings(
         and corpus_verdict.best.confidence >= CORPUS_DETECTION_THRESHOLD
         # A password manager or a wallet has a login form and a balance too.
         and corpus_verdict.best.confidence
-        >= (STANDALONE_THRESHOLD if corpus_verdict.ambiguity_reason == "margin"
-            else UNATTRIBUTED_THRESHOLD)
+        >= UNATTRIBUTED_THRESHOLD
     ):
         findings.append(
             {
@@ -615,7 +613,7 @@ def run_vide_analysis(
             detected=(
                 corpus_verdict.ambiguity_reason == "margin"
                 and corpus_verdict.best is not None
-                and corpus_verdict.best.confidence >= STANDALONE_THRESHOLD
+                and corpus_verdict.best.confidence >= UNATTRIBUTED_THRESHOLD
             ),
             institution_id="",
             institution_display="",

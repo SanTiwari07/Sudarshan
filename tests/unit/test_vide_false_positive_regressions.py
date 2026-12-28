@@ -261,6 +261,24 @@ _PAYMENT_APP = [
     # A password manager.
     ([*_LOGIN, "Enter MPIN", "Unlock", "Kotak Net Banking", "Kotak 811", "Kotak Mahindra Bank debit card",
       "SBI", "HDFC Bank", "Account Number", "IFSC Code", "Customer ID"], ["#ed1c24", "#003366"]),
+    # A shop's checkout.
+    ([*_LOGIN, "Enter 6-Digit MPIN", "Available Balance", "Account Number", "IFSC Code", "Pay Now",
+      "Credit Cards", "Net Banking", "UPI", "Pay with HDFC Bank", "HDFC Bank NetBanking", *_BANKS],
+     ["#2874f0", "#fb641b"]),
+    # A branch finder.
+    ([*_LOGIN, "Account Number", "IFSC Code", "HDFC Bank Customer Care", "HDFC Bank Support", *_BANKS],
+     ["#004c8f", "#ffffff"]),
+    # A loan comparison with a featured bank, and labels any finance app has.
+    (["Login", "Mobile Number", "Enter OTP", "Password", "Forgot Password?",
+      "Pre-Approved Personal Loan", "View All Transactions", "View Statements", "Credit Cards",
+      "Fixed Deposits", "Account Number", "IFSC Code", "Powered by Axis Bank", "Axis Bank Services",
+      "Compare Loans"], ["#97144d", "#da1884", "#ffffff"]),
+    ([*_LOGIN, "Markets", "News", "Portfolio", "Fixed Deposits", "Credit Cards", "Available Balance",
+      "Account Number", "About HDFC Bank", "HDFC Bank Services"], ["#004c8f", "#ffffff"]),
+    ([*_PAYMENT_APP, "Powered by ICICI Bank", "ICICI Bank Support", "From ICICI Bank Account"],
+     ["#f37021"]),
+    ([*_LOGIN, "Available Balance", "Your HDFC Bank Account", "HDFC Bank Account", "From HDFC Bank"],
+     ["#004c8f"]),
 ])
 def test_mentioning_banks_is_not_posing_as_one(strings, colors):
     result = run_vide_analysis(suspect_profile=UIProfile(source="t", strings=strings, colors=colors))
@@ -289,6 +307,35 @@ _SBI_SCREEN = ("YONO SBI", "State Bank of India", "Login with MPIN", "Enter 6-Di
 def test_a_login_screen_seen_at_runtime_is_recognised(dynamic, bank):
     result = run_vide_analysis(dynamic_result=dynamic)
     assert [f["institution_id"][-3:] for f in result["findings"]] == [bank]
+
+
+@pytest.mark.parametrize("titles, bank", [
+    (("SBI YONO", "SBI Retail Banking", "Verify SBI KYC"), "SBI"),
+    (("HDFC Bank Retail", "Verify your HDFC Bank KYC"), "HDFC"),
+    (("ICICI Bank iMobile", "ICICI Bank Retail"), "ICICI"),
+    (("Axis Bank Open", "Axis Bank Retail Login"), "AXIS"),
+    (("Bank of Baroda M-Connect", "BOB Retail Banking"), "BOB"),
+    (("PNB Retail Banking", "PNB M-Passbook"), "PNB"),
+    (("Bank of India Retail Banking", "Bank of India KYC Update"), "BOI"),
+    (("Kotak 811 Savings", "Kotak CRN Login"), "KOTAK"),
+    (("IndusInd Bank", "IndusInd Retail Banking"), "INDUS"),
+    (("Union Bank Vyom Login", "Union Bank Retail Banking"), "UNION"),
+])
+def test_headings_a_fake_bank_screen_uses_name_the_bank(titles, bank):
+    screen = _screen(*titles, *_LOGIN, "Enter 6-Digit MPIN", "Available Balance", "Fund Transfer")
+    findings = run_vide_analysis(dynamic_result=screen)["findings"]
+    assert [f["institution_id"].rsplit("-", 1)[-1] for f in findings] == [bank]
+
+
+def test_a_near_copy_of_every_bank_is_not_named_after_one_mention():
+    strings = [
+        *_LOGIN, "Enter 6-Digit MPIN", "Portfolio", "Available Balance", "Account Number",
+        "IFSC Code", "Transfer Funds", "Transaction History", "View Statements", "Fixed Deposits",
+        "Beneficiary", "Customer ID", "HDFC Bank", "ICICI Bank", "Pay Bills", "Accounts", "Profile",
+    ]
+    profile = UIProfile(source="t", strings=strings, colors=["#004c8f", "#ed232a", "#f37021"])
+    findings = run_vide_analysis(suspect_profile=profile)["findings"]
+    assert all(f["institution_id"] == "" for f in findings)
 
 
 def test_naming_other_banks_does_not_hide_a_near_copy():

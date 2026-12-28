@@ -35,8 +35,8 @@
       </rect>
       <text x="210" y="108" font-size="12" fill="#2563eb" font-family="'JetBrains Mono', Consolas, Menlo, monospace">01</text>
       <text x="210" y="136" font-size="18" font-weight="600" fill="#0f172a">Decompile</text>
-      <text x="210" y="164" font-size="12" fill="#64748b" font-family="'JetBrains Mono', Consolas, Menlo, monospace">androguard · jadx</text>
-      <text x="210" y="184" font-size="12" fill="#64748b" font-family="'JetBrains Mono', Consolas, Menlo, monospace">apktool · apk repair</text>
+      <text x="210" y="164" font-size="12" fill="#64748b" font-family="'JetBrains Mono', Consolas, Menlo, monospace">rust apk reader</text>
+      <text x="210" y="184" font-size="12" fill="#64748b" font-family="'JetBrains Mono', Consolas, Menlo, monospace">apk repair</text>
       <text x="210" y="204" font-size="12" fill="#64748b" font-family="'JetBrains Mono', Consolas, Menlo, monospace">bank clone check</text>
     </g>
     <g>

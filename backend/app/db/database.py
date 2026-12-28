@@ -541,7 +541,7 @@ _HASH_PREFIX = re.compile(r"[0-9a-f]{8,63}")
 
 async def find_case_ref(sha256: str) -> Optional[Dict[str, Any]]:
     """
-    The full hash and owner of the case `sha256` names, without its report.
+    The full hash, owner and assignee of the case `sha256` names, without its report.
 
     A shortened hash is accepted when it has at least 8 hex digits and names
     exactly one case. It used to be put in a LIKE pattern as it came, so "%",
@@ -549,24 +549,24 @@ async def find_case_ref(sha256: str) -> Optional[Dict[str, Any]]:
     """
     async with _connect() as db:
         async with db.execute(
-            "SELECT sha256, analyst_id FROM cases WHERE sha256 = ?", (sha256,)
+            "SELECT sha256, analyst_id, assigned_to FROM cases WHERE sha256 = ?", (sha256,)
         ) as cur:
             rows = list(await cur.fetchall())
         prefix = str(sha256 or "").lower()
         if not rows and prefix != sha256:
             async with db.execute(
-                "SELECT sha256, analyst_id FROM cases WHERE sha256 = ?", (prefix,)
+                "SELECT sha256, analyst_id, assigned_to FROM cases WHERE sha256 = ?", (prefix,)
             ) as cur:
                 rows = list(await cur.fetchall())
         if not rows and _HASH_PREFIX.fullmatch(prefix):
             async with db.execute(
-                "SELECT sha256, analyst_id FROM cases WHERE sha256 LIKE ? LIMIT 2",
+                "SELECT sha256, analyst_id, assigned_to FROM cases WHERE sha256 LIKE ? LIMIT 2",
                 (f"{prefix}%",),
             ) as cur:
                 rows = list(await cur.fetchall())
     if len(rows) != 1:
         return None
-    return {"sha256": rows[0][0], "analyst_id": rows[0][1]}
+    return {"sha256": rows[0][0], "analyst_id": rows[0][1], "assigned_to": rows[0][2]}
 
 
 async def get_case(sha256: str) -> Optional[Dict[str, Any]]:
@@ -601,8 +601,11 @@ def _case_filter_sql(
     params: list = []
 
     if analyst_id is not None:
-        clauses.append("(analyst_id = ? OR sha256 IN (SELECT sha256 FROM analysis_jobs WHERE analyst_id = ?))")
-        params.extend([analyst_id, analyst_id])
+        clauses.append(
+            "(analyst_id = ? OR assigned_to = ?"
+            " OR sha256 IN (SELECT sha256 FROM analysis_jobs WHERE analyst_id = ?))"
+        )
+        params.extend([analyst_id] * 3)
 
     if q:
         needle = f"%{q.strip().lower()}%"
@@ -691,7 +694,7 @@ async def filter_visible_case_ids(
     analyst_id: int,
     case_ids: List[str],
 ) -> set:
-    """Batch-check which case_ids belong to analyst_id in a single DB connection."""
+    """Batch-check which case_ids analyst_id owns, was assigned or started."""
     unique_ids = list({cid for cid in case_ids if cid})
     if not unique_ids:
         return set()
@@ -699,8 +702,8 @@ async def filter_visible_case_ids(
     visible: set = set()
     async with _connect() as db:
         async with db.execute(
-            f"SELECT sha256 FROM cases WHERE analyst_id = ? AND sha256 IN ({placeholders})",
-            (analyst_id, *unique_ids),
+            f"SELECT sha256 FROM cases WHERE (analyst_id = ? OR assigned_to = ?) AND sha256 IN ({placeholders})",
+            (analyst_id, analyst_id, *unique_ids),
         ) as cur:
             for row in await cur.fetchall():
                 visible.add(row[0])

@@ -22,8 +22,9 @@ async def assert_case_visible(user: dict, case_row: dict) -> None:
         return
     # A case without an owner is not in any analyst's list, so it is not theirs
     # to open or change by its hash either.
-    owner = case_row.get("analyst_id")
-    if owner is not None and int(owner) == scope:
+    # A lead who assigns a case hands it over, for as long as it is assigned.
+    allowed = (case_row.get("analyst_id"), case_row.get("assigned_to"))
+    if any(who is not None and int(who) == scope for who in allowed):
         return
     if not await analyst_started(scope, str(case_row.get("sha256") or "")):
         raise HTTPException(status_code=404, detail="Case not found.")

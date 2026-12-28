@@ -109,6 +109,26 @@ async def test_an_analyst_who_submitted_the_same_app_keeps_access(as_user):
     assert (await as_user(OTHER, "GET", f"/report/iocs/{SHA}")).status_code == 200
 
 
+async def test_an_assigned_case_is_open_to_its_analyst_until_it_is_taken_back(as_user):
+    paths = [f"/cases/{SHA}", f"/cases/{SHA}/notes", f"/chat/history/{SHA}", f"/report/iocs/{SHA}"]
+
+    async def seen():
+        codes = {(await as_user(OTHER, "GET", path)).status_code for path in paths}
+        listed = (await as_user(OTHER, "GET", "/cases")).json()
+        assert await db.count_cases(analyst_id=OTHER["id"]) == listed["total"]
+        assert (await db.filter_visible_case_ids(OTHER["id"], [SHA]) == {SHA}) == bool(listed["total"])
+        return codes, listed["total"]
+
+    assert await seen() == ({404}, 0)
+    app.dependency_overrides[require_soc_lead] = lambda: LEAD
+    assert (await as_user(LEAD, "PATCH", f"/cases/{SHA}/assign", json={"assigned_to": OTHER["id"]})).status_code == 200
+    assert await seen() == ({200}, 1)
+    assert (await as_user(OTHER, "POST", f"/cases/{SHA}/notes", json={"text": "looked"})).status_code == 200
+    assert (await as_user(OWNER, "GET", f"/cases/{SHA}")).status_code == 200
+    assert (await as_user(LEAD, "PATCH", f"/cases/{SHA}/assign", json={"assigned_to": None})).status_code == 200
+    assert await seen() == ({404}, 0)
+
+
 @pytest.mark.parametrize("ref", ["%25", "_", "a", "ab12cd3", "%25" * 8, "ab12cd3_", "ab12cd34%25"])
 async def test_a_wildcard_or_short_prefix_names_no_case(as_user, ref):
     for path in (f"/report/iocs/{ref}", f"/cases/{ref}", f"/cases/{ref}/notes"):

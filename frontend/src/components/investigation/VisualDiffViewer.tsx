@@ -43,7 +43,7 @@ function ColorRow({ match }: { match: VideColorMatch }) {
   return (
     <li className="flex items-center justify-between gap-3 py-1.5 border-b border-slate-100 last:border-0">
       <Swatch hex={match.baseline} label="baseline" />
-      <span className="text-slate-500 text-[13px] shrink-0">?</span>
+      <span className="text-slate-500 text-[13px] shrink-0" aria-hidden>→</span>
       <Swatch hex={match.suspect} label="suspect" />
       <span
         className={`text-[13px] font-medium shrink-0 ${
@@ -71,7 +71,7 @@ function AstTree({ node, depth = 0 }: { node: VideAstNode; depth?: number }) {
             className="text-slate-500 hover:text-slate-700 text-[13px] w-3 shrink-0"
             aria-label={open ? 'Collapse' : 'Expand'}
           >
-            {open ? '?' : '?'}
+            {open ? '▾' : '▸'}
           </button>
         ) : (
           <span className="w-3 shrink-0" />

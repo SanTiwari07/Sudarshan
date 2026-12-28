@@ -1036,7 +1036,7 @@ function InvestigationChatBody({ data }: { data: FraudCardData }) {
               accumulated += dataStr;
               schedulePaint();
             } else if (currentEvent === 'error') {
-              accumulated += (accumulated ? '\n\n' : '') + `> [!CRITICAL]\n> ${dataStr.trim()}`;
+              accumulated += (accumulated ? '\n\n' : '') + `> [!WARNING] ${dataStr.trim().replace(/\s+/g, ' ')}`;
               schedulePaint();
             } else if (currentEvent === 'done' || currentEvent === 'end') {
               // Terminator payload, not answer text.
@@ -1071,7 +1071,7 @@ function InvestigationChatBody({ data }: { data: FraudCardData }) {
        */
       if (stalled && accumulated.trim()) {
         accumulated +=
-          `\n\n> [!WARNING]\n> The answer stopped early - the assistant went quiet for ` +
+          `\n\n> [!WARNING] The answer stopped early - the assistant went quiet for ` +
           `${Math.round(IDLE_TIMEOUT_MS / 1000)} seconds. Ask again to get the rest.`;
       }
       paint();

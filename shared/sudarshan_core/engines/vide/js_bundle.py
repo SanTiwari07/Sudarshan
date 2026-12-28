@@ -129,27 +129,35 @@ def plain_script(script: str) -> str:
     return as_displayed(_JS_ESCAPE.sub(_unescape, script) if "\\" in script else script)
 
 
-_MARKUP_START = re.compile(r"<!--|</?([a-zA-Z][^\s/>]*)")
+#: A comment, a tag, or what a browser skips like a comment: "<?php ?>", "<!x>", "</>".
+_MARKUP_START = re.compile(r"<!--|</?([a-zA-Z][^ \t\n\f\r/>]*)|<(?:[!?]|/(?![a-zA-Z]))[^>]*>?")
 _COMMENT_END = re.compile(r"--!?>")
+#: What HTML calls a space. Python's own list is longer and has characters that can be in a name.
 _SPACE = r"[ \t\n\f\r]"
+_WORD = r"[^ \t\n\f\r"  # to be closed with "]", after more to leave out
 #: The rest of a start tag, attribute by attribute: a quote is a quote only
 #: straight after "=", and what it quotes may contain ">".
 _TAG_REST = re.compile(
-    rf"(?:{_SPACE}|/|[^\s/>][^\s/>=]*+"
-    rf"(?:{_SPACE}*+={_SPACE}*+(?:\"[^\"]*+\"|'[^']*+'|(?=>)|[^\s\"'>][^\s>]*+))?+)*+>"
+    rf"(?:{_SPACE}|/|{_WORD}/>]{_WORD}/>=]*+"
+    rf"(?:{_SPACE}*+={_SPACE}*+(?:\"[^\"]*+\"|'[^']*+'|(?=>)|{_WORD}\"'>]{_WORD}>]*+))?+)*+>"
 )
 #: Whatever is in these is text up to their end tag, even if it looks like a tag.
 _RAW_TEXT = frozenset({"script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes"})
 #: Text and tags that need no care, which is nearly all of a page.
 _PLAIN_MARKUP = re.compile(
-    rf"(?:[^<]++|</?(?!(?:{'|'.join(sorted(_RAW_TEXT))})[\s/>])[a-zA-Z]"
+    rf"(?:[^<]++|</?(?!(?:{'|'.join(sorted(_RAW_TEXT))})(?:{_SPACE}|[/>]))[a-zA-Z]"
     rf"(?:[^<>\"'=]++|={_SPACE}*+(?:\"[^\"<>]*+\"|'[^'<>]*+'|[^\s\"'<>=]++))*+>)*+",
     re.IGNORECASE,
 )
-_RAW_END = {name: re.compile(rf"</{name}(?=[\s/>])", re.IGNORECASE) for name in _RAW_TEXT}
+_RAW_END = {name: re.compile(rf"</{name}(?={_SPACE}|[/>])", re.IGNORECASE) for name in _RAW_TEXT}
+#: From here on a <style> or <script> can be part of a drawing, where what is in
+#: it is read as tags and shown.
+_DRAWING = re.compile(r"<(?:svg|math)(?=[ \t\n\f\r/>])", re.IGNORECASE)
+_HAS_TAG = re.compile(r"<[a-zA-Z]")
+_MAX_NESTED = 4
 
 
-def split_scripts(html: str) -> Tuple[str, str]:
+def split_scripts(html: str, _depth: int = 0) -> Tuple[str, str]:
     """
     A page's markup, without comments, and the scripts written in it.
 
@@ -159,7 +167,11 @@ def split_scripts(html: str) -> Tuple[str, str]:
     """
     markup: List[str] = []
     scripts: List[str] = []
+    styles: List[str] = []
     end, length = 0, len(html)
+    drawing = _DRAWING.search(html)
+    drawing_from = 0 if _depth else drawing.start() if drawing else length
+    unclosed: Set[str] = set()
 
     def escaped(text: str) -> str:
         return text.replace("<", "&lt;").replace(">", "&gt;")
@@ -170,6 +182,9 @@ def split_scripts(html: str) -> Tuple[str, str]:
             close = _COMMENT_END.search(html, tag.end() - 2)  # "<!-->" is a whole one
             end = close.end() if close else length
             continue
+        if not tag[1]:
+            end = tag.end()
+            continue
         rest = _TAG_REST.match(html, tag.end())
         if not rest:  # A tag that never ends is not shown, nor is what follows.
             end = length
@@ -179,14 +194,22 @@ def split_scripts(html: str) -> Tuple[str, str]:
         name = tag[1].lower()
         if name not in _RAW_TEXT or tag[0][1] == "/":
             continue
-        close = _RAW_END[name].search(html, end)
+        in_drawing = tag.start() >= drawing_from
+        close = None if name in unclosed else _RAW_END[name].search(html, end)
+        if not close and in_drawing:
+            unclosed.add(name)
+            continue
+        if in_drawing and _depth < _MAX_NESTED and _HAS_TAG.search(html, end, close.start()):
+            markup.append(split_scripts(html[end:close.start()], _depth + 1)[0])
         start, end = end, close.start() if close else length
         if name == "script":
             scripts.append(html[start:end])
+        elif name == "style":  # Kept, as it can hold a label, but not in mid-word.
+            styles.append(f"<br>{escaped(html[start:end])}")
         else:
             markup.append(escaped(html[start:end]))
     markup.append(html[end:])
-    return "".join(markup), "\n".join(scripts)
+    return "".join(markup + styles), "\n".join(scripts)
 
 
 def _is_ui_string(value: str) -> bool:

@@ -55,6 +55,17 @@ def test_label_in_a_script(ui_strings, script):
     '<meta content="<!--"><h1>YONO SBI</h1>',
     '<style><p title="</style><h1>YONO SBI</h1><p class="">',
     "<img alt=x><b>YONO SBI</b><img alt=y>",
+    "<p>YO</>NO SBI</p>",
+    "<p>YO</ x>NO SBI</p>",
+    "<p>YO<?php x ?>NO SBI</p>",
+    "<p>YO<!x>NO SBI</p>",
+    "<p>YO<script>1</script>NO SBI</p>",
+    "<p>YO<style>a{}</style>NO SBI</p>",
+    "<p \x0b><h1>YONO SBI</h1>",
+    "<p \xa0><h1>YONO SBI</h1>",
+    "<svg><style><h1>YONO SBI</h1>",
+    "<svg><script><h1>YONO SBI</h1></script>",
+    "<svg></svg><math><style><svg><style><h1>YONO SBI</h1></style>",
 ])
 def test_label_split_by_markup_that_does_not_show(html):
     page = f"<html><body>{html}</body></html>"

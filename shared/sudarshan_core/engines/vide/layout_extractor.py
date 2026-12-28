@@ -82,7 +82,7 @@ _INLINE_TAG = re.compile(
     r"</?(?!(?:address|article|aside|audio|blockquote|body|br|button|canvas|center|dd|details|"
     r"dialog|dir|div|dl|dt|embed|fieldset|figcaption|figure|footer|form|frame|frameset|"
     r"h[1-6]|head|header|hgroup|hr|html|iframe|img|input|legend|li|link|main|menu|meta|nav|"
-    r"object|ol|optgroup|option|p|picture|pre|script|search|section|select|style|summary|svg|"
+    r"object|ol|optgroup|option|p|picture|pre|search|section|select|summary|svg|"
     r"table|tbody|td|textarea|tfoot|th|thead|title|tr|ul|video|xmp)[\s/>])[a-z][^<>]*>",
     re.IGNORECASE,
 )

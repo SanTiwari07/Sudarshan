@@ -1025,10 +1025,22 @@ class ReportPDF:
         if d.threat_intel_status.value != "AVAILABLE":
             return out + [self._p("No outside database was checked for this case, so this part was left out of the "
                                   "score. That says nothing about the file either way.")]
-        rows = [("VirusTotal", str(d.vt_detection_ratio.value)
-                 + (" engines flag this file" if d.vt_total_engines.value else "")),
-                ("AlienVault OTX", f"{d.otx_pulse_count.value} reports mention it"),
-                ("AbuseIPDB", f"The worst address scores {d.abuseipdb_score.value:.0f} of 100")]
+        tc = _dict(self.facts.raw.get("threat_correlation"))
+        silent = [str(name) for name in _list(tc.get("sources_unavailable"))]
+
+        def said(name: str, known: Any, answer: str) -> str:
+            if name not in silent:
+                return answer
+            return f"{answer} (earlier answer)" if known else "Did not answer"
+
+        ratio, engines = str(d.vt_detection_ratio.value), d.vt_total_engines.value
+        rows = [(name, said(name, known, answer)) for name, known, answer in (
+            ("VirusTotal", engines or tc.get("vt_hash_in_database") is False,
+             ratio + (" engines flag this file" if engines else "")),
+            ("AlienVault OTX", d.otx_pulse_count.value, f"{d.otx_pulse_count.value} reports mention it"),
+            ("AbuseIPDB", d.abuseipdb_score.value,
+             f"The worst address scores {d.abuseipdb_score.value:.0f} of 100"),
+        )]
         if d.correlated_family.value not in ("", "None"):
             rows.append(("Family they name", str(d.correlated_family.value)))
         return out + [self._facts(rows)]

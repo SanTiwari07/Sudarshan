@@ -34,6 +34,7 @@ from sudarshan_core.engines.frida_sandbox import artifact_dir_for, get_sandbox_s
 from sudarshan_core.engines.risk_engine import calculate_risk_score
 from sudarshan_core.engines.vide.pipeline import safe_run_vide_analysis
 from sudarshan_core.engines.vide.ui_profile import UIProfile
+from sudarshan_core.async_tools import finish
 from sudarshan_core.models.schemas import (
     AnalysisResponse,
     CodeFinding,
@@ -138,6 +139,7 @@ def _flags_to_dict(flags: Any) -> Dict[str, Any]:
 
 def _build_correlation_model(raw: Dict) -> ThreatCorrelationResult:
     """Convert raw correlator dict → Pydantic model."""
+    raw = {name: value for name, value in (raw or {}).items() if value is not None}
     ioc_list = []
     for ioc in raw.get("ioc_reputation", []):
         try:
@@ -150,6 +152,11 @@ def _build_correlation_model(raw: Dict) -> ThreatCorrelationResult:
         sha256_total=raw.get("sha256_total", 0),
         vt_detection_ratio=raw.get("vt_detection_ratio", 0.0),
         vt_malicious_vendors=raw.get("vt_malicious_vendors", []),
+        vt_hash_in_database=raw.get("vt_hash_in_database"),
+        vt_family=raw.get("vt_family"),
+        otx_pulse_count=raw.get("otx_pulse_count", 0),
+        otx_pulses=raw.get("otx_pulses", []),
+        abuseipdb_checked_empty=raw.get("abuseipdb_checked_empty", False),
         ioc_reputation=ioc_list,
         known_family=raw.get("known_family"),
         campaign=raw.get("campaign"),
@@ -166,6 +173,7 @@ def _build_correlation_model(raw: Dict) -> ThreatCorrelationResult:
 def _build_dynamic_analysis_model(dynamic_result: Optional[Dict]) -> Optional[DynamicAnalysisResult]:
     if not dynamic_result:
         return None
+    dynamic_result = {name: value for name, value in dynamic_result.items() if value is not None}
     bfci_ev = dynamic_result.get("bfci_evidence", [])
     if not isinstance(bfci_ev, list):
         bfci_ev = []
@@ -1291,6 +1299,10 @@ async def _receive_apk_for_job(file: UploadFile, job_id: str) -> tuple[str, str]
     except Exception as exc:
         await _release_reserved_job(job_id, f"upload failed: {type(exc).__name__}")
         raise
+    except asyncio.CancelledError:
+        # The client went away. This task may be cancelled again while it waits.
+        await finish(_release_reserved_job(job_id, "upload cancelled"))
+        raise
 
 
 async def _receive_apk(file: UploadFile) -> tuple[str, str]:
@@ -1347,7 +1359,8 @@ async def _receive_apk(file: UploadFile) -> tuple[str, str]:
 
                 # Hashing and writing 8 MB both hold up every other request if
                 # they run on the event loop.
-                await asyncio.to_thread(lambda: (hasher.update(chunk), tmp.write(chunk)))
+                # A thread cannot be cancelled, so the file stays open until it ends.
+                await finish(asyncio.to_thread(lambda: (hasher.update(chunk), tmp.write(chunk))))
 
             if first:
                 raise HTTPException(status_code=400, detail="Empty upload.")
@@ -1370,7 +1383,7 @@ async def _receive_apk(file: UploadFile) -> tuple[str, str]:
             
         return object_key, sha256
 
-    except Exception:
+    except BaseException:  # A cancelled upload leaves nothing behind either.
         if temp_path:
             try:
                 os.remove(temp_path)
@@ -1426,7 +1439,7 @@ def _build_response(result: Dict[str, Any], job_id: Optional[str] = None) -> Ana
 
     scenario_rows = [
         ThreatScenarioRow(**row)
-        for row in result.get("threat_scenario_table", [])
+        for row in result.get("threat_scenario_table") or []
     ]
 
     dynamic_result = result.get("dynamic_result")

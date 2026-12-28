@@ -183,6 +183,13 @@ class ThreatCorrelationResult(BaseModel):
     sha256_total: int = 0
     vt_detection_ratio: float = 0.0
     vt_malicious_vendors: List[str] = Field(default_factory=list)
+    # False when VirusTotal has never seen the file; None when it did not say.
+    vt_hash_in_database: Optional[bool] = None
+    vt_family: Optional[str] = None
+    otx_pulse_count: int = 0
+    otx_pulses: List[Dict[str, Any]] = Field(default_factory=list)
+    # There was no IP address to ask AbuseIPDB about.
+    abuseipdb_checked_empty: bool = False
     ioc_reputation: List[IOCReputation] = Field(default_factory=list)
     known_family: Optional[str] = None
     campaign: Optional[str] = None

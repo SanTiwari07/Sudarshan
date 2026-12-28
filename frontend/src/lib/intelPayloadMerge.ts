@@ -29,6 +29,7 @@ export function isVtCaseDetailComplete(corr: ThreatCorrelation | undefined): boo
 export function isOtxCaseDetailComplete(corr: ThreatCorrelation | undefined): boolean {
   if (!sourcesQueried(corr, /otx|alienvault/i)) return false;
   if (!corr) return false;
+  if (corr.otx_pulse_count != null) return true;
   return corr.ioc_reputation?.some((i) => i.otx_pulses != null) ?? false;
 }
 
@@ -66,7 +67,9 @@ function vtFromCase(corr: ThreatCorrelation): IntelApiPayload['virus_total'] {
 }
 
 function otxFromCase(corr: ThreatCorrelation): IntelApiPayload['alienvault'] {
-  const pulses = corr.ioc_reputation?.reduce((max, i) => Math.max(max, i.otx_pulses ?? 0), 0) ?? 0;
+  const pulses =
+    corr.otx_pulse_count ||
+    (corr.ioc_reputation?.reduce((max, i) => Math.max(max, i.otx_pulses ?? 0), 0) ?? 0);
   return {
     available: sourcesQueried(corr, /otx|alienvault/i),
     pulse_count: pulses,

@@ -13,6 +13,7 @@ and AI-grounded threat summary.
 
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -22,9 +23,11 @@ from pydantic import BaseModel
 
 from app.auth.auth import require_analyst
 from sudarshan_core.engines.classification_engine import classify_family
+from sudarshan_core.engines.risk_engine import _coerce_score, _text_list
 from sudarshan_core.models.schemas import StaticAnalysisFlags
 from sudarshan_core.services.threat_correlator import (
     correlate, _get_vt_key, _get_otx_key, _get_abuseipdb_key, extract_dynamic_urls,
+    keep_earlier_answers,
 )
 from app.services.case_intel_enrichment import should_recorrelate_threat_intel
 
@@ -108,16 +111,29 @@ class IntelligenceResponse(BaseModel):
 
 # ─── Helper Functions ────────────────────────────────────────────────────────
 
+_IPV4 = re.compile(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$")
+
+
+def _listed(value: Any) -> List[Any]:
+    return value if isinstance(value, list) else []
+
+
 def _extract_all_iocs(report: Dict[str, Any]) -> List[IOCItem]:
     """Gather unique IOCs from static, dynamic, network, and correlator outputs."""
-    seen = set()
-    items: List[IOCItem] = []
+    items: Dict[str, IOCItem] = {}
+    ranks = {"malicious": 3, "suspicious": 2, "clean": 1}
 
-    def _add(type_: str, val: str, sev: str, src: str, rep: str = "unknown"):
-        if not val or val in seen:
+    def _add(type_: str, val: Any, sev: str, src: str, rep: str = "unknown"):
+        if not isinstance(val, str) or not val:
             return
-        seen.add(val)
-        items.append(IOCItem(type=type_, value=val, severity=sev, source=src, reputation=rep))
+        known = items.get(val)
+        if known is None:
+            items[val] = IOCItem(type=type_, value=val, severity=sev, source=src, reputation=rep)
+        elif ranks.get(rep, 0) > ranks.get(known.reputation, 0):
+            # Found in the file first, and then looked up: say what is known now.
+            known.severity, known.reputation = sev, rep
+            if src not in known.source:
+                known.source = f"{known.source}, {src}"
 
     # 1. SHA256 & Package
     sha = report.get("sha256", "")
@@ -128,8 +144,7 @@ def _extract_all_iocs(report: Dict[str, Any]) -> List[IOCItem]:
         _add("Package", pkg, "Medium" if report.get("targets_indian_banks") else "Info", "Androguard", "suspicious" if report.get("targets_indian_banks") else "unknown")
 
     # 2. Hardcoded URLs/IPs
-    urls = report.get("hardcoded_urls_ips", []) or []
-    for u in urls:
+    for u in _text_list(report.get("hardcoded_urls_ips")):
         if u.startswith("http://") or u.startswith("https://"):
             # Found in the file, not looked up: no reputation is known yet.
             if "telegram.org" in u or "api.telegram.org" in u:
@@ -138,7 +153,7 @@ def _extract_all_iocs(report: Dict[str, Any]) -> List[IOCItem]:
                 _add("Firebase URL", u, "Medium", "Static", "unknown")
             else:
                 _add("URL", u, "Medium", "Static", "unknown")
-        elif __import__("re").match(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$", u):
+        elif _IPV4.match(u):
             _add("IP", u, "Medium", "Static", "unknown")
         else:
             _add("Domain", u, "Medium", "Static", "unknown")
@@ -146,15 +161,13 @@ def _extract_all_iocs(report: Dict[str, Any]) -> List[IOCItem]:
     # 3. Dynamic Frida & Net Ingest IOCs
     dyn = report.get("dynamic_result") or {}
     if isinstance(dyn, dict):
-        net_flows = dyn.get("network_flows", []) or []
-        for flow in net_flows:
+        for flow in _listed(dyn.get("network_flows")):
             if isinstance(flow, dict):
-                dst = flow.get("dst_ip") or flow.get("host")
+                dst = str(flow.get("dst_ip") or flow.get("host") or "")
                 if dst:
-                    _add("IP" if __import__("re").match(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$", dst) else "Domain", dst, "Medium", "Network (mitmproxy)", "unknown")
+                    _add("IP" if _IPV4.match(dst) else "Domain", dst, "Medium", "Network (mitmproxy)", "unknown")
 
-        hooks = dyn.get("hook_events", []) or []
-        for h in hooks:
+        for h in _listed(dyn.get("hook_events")):
             if isinstance(h, dict) and "http" in str(h.get("data", "")).lower():
                 _add("URL", str(h.get("data")), "High", "Frida Dynamic", "suspicious")
 
@@ -167,17 +180,19 @@ def _extract_all_iocs(report: Dict[str, Any]) -> List[IOCItem]:
     # 5. Threat Correlation Reputations
     tc = report.get("threat_correlation") or {}
     if isinstance(tc, dict):
-        for ioc in tc.get("ioc_reputation", []) or []:
+        severity = {"malicious": "Critical", "suspicious": "High"}
+        for ioc in _listed(tc.get("ioc_reputation")):
             if isinstance(ioc, dict):
+                reputation = str(ioc.get("reputation") or "unknown")
                 _add(
-                    ioc.get("type", "Indicator"),
-                    ioc.get("indicator", ""),
-                    "Critical" if ioc.get("reputation") == "malicious" else "High",
-                    ioc.get("source", "Threat Intel"),
-                    ioc.get("reputation", "suspicious"),
+                    str(ioc.get("type") or "Indicator"),
+                    ioc.get("indicator"),
+                    severity.get(reputation, "Info"),
+                    str(ioc.get("source") or "Threat Intel"),
+                    reputation,
                 )
 
-    return items
+    return list(items.values())
 
 
 # ─── Main Endpoint ────────────────────────────────────────────────────────────
@@ -227,30 +242,31 @@ async def get_threat_intelligence(
 
     if should_recorrelate:
         try:
-            urls = rdict.get("hardcoded_urls_ips", [])
             dyn_urls = extract_dynamic_urls(rdict.get("dynamic_result"))
-            tc = await correlate(
+            latest = await correlate(
                 sha256_clean,
-                urls=urls,
+                urls=_text_list(rdict.get("hardcoded_urls_ips")),
                 package_name=package_name,
                 dynamic_urls=dyn_urls,
             )
+            tc = keep_earlier_answers(tc, latest)
             rdict["threat_correlation"] = tc
         except Exception as e:
             logger.warning(f"Live correlation execution failed: {e}")
 
     # 3. Deterministic Family Classification
     flags = StaticAnalysisFlags(
-        has_accessibility_abuse=rdict.get("has_accessibility_abuse", False),
-        has_sms_read_write=rdict.get("has_sms_read_write", False),
-        has_system_alert_window=rdict.get("has_system_alert_window", False),
-        targets_indian_banks=rdict.get("targets_indian_banks", False),
+        has_accessibility_abuse=bool(rdict.get("has_accessibility_abuse")),
+        has_sms_read_write=bool(rdict.get("has_sms_read_write")),
+        has_system_alert_window=bool(rdict.get("has_system_alert_window")),
+        targets_indian_banks=bool(rdict.get("targets_indian_banks")),
         # The rules read these too. Left empty, a Drinik case was shown here as
         # Xenomorph while its own report said Drinik.
-        dangerous_apis_found=rdict.get("dangerous_apis_found_raw")
-        or rdict.get("dangerous_apis_found") or [],
-        hardcoded_urls_ips=rdict.get("hardcoded_urls_ips") or [],
-        indian_bank_packages_found=rdict.get("indian_bank_packages_found") or [],
+        dangerous_apis_found=_text_list(
+            rdict.get("dangerous_apis_found_raw") or rdict.get("dangerous_apis_found")
+        ),
+        hardcoded_urls_ips=_text_list(rdict.get("hardcoded_urls_ips")),
+        indian_bank_packages_found=_text_list(rdict.get("indian_bank_packages_found")),
         has_reflection=bool(rdict.get("has_reflection")),
     )
     family_name, family_rule = classify_family(flags)
@@ -259,88 +275,76 @@ async def get_threat_intelligence(
         family_rule = "Family classified via static rule analysis"
 
     # 4. Sources Status Breakdown
+    vt_detections = int(_coerce_score(tc.get("sha256_detections"), "sha256_detections", hi=1000))
+    vt_total = int(_coerce_score(tc.get("sha256_total"), "sha256_total", hi=1000))
+    vt_ratio = _coerce_score(tc.get("vt_detection_ratio"), "vt_detection_ratio", hi=1.0)
+    otx_pulses = [p for p in _listed(tc.get("otx_pulses")) if isinstance(p, dict)]
+    # Only the first three pulses are kept, so their number is not the count.
+    otx_count = max(
+        int(_coerce_score(tc.get("otx_pulse_count"), "otx_pulse_count", hi=1e6)), len(otx_pulses)
+    )
+    abuse_scores = [
+        int(_coerce_score(ioc.get("abuse_score"), "abuse_score"))
+        for ioc in _listed(tc.get("ioc_reputation"))
+        if isinstance(ioc, dict) and ioc.get("source") == "AbuseIPDB"
+    ]
+    if vt_total > 0:
+        vt_message = f"{vt_detections}/{vt_total} engines detected as malicious ({(vt_ratio*100):.0f}%)"
+    elif tc.get("vt_hash_in_database") is False:
+        vt_message = "API connected - hash not in VirusTotal yet (upload sample for vendor scan)"
+    else:
+        vt_message = "Hash lookup returned no engine stats"
+
+    queried = set(_text_list(tc.get("sources_queried")))
+    silent = set(_text_list(tc.get("sources_unavailable")))
+    if tc.get("abuseipdb_checked_empty"):
+        queried.add("AbuseIPDB")
     sources_status: List[SourceStatus] = []
-    active_sources: List[str] = []
-
-    # VirusTotal Status
-    vt_detections = tc.get("sha256_detections", 0)
-    vt_total = tc.get("sha256_total", 0)
-    vt_ratio = tc.get("vt_detection_ratio", 0.0)
-    if vt_key:
-        if vt_total > 0:
-            sources_status.append(SourceStatus(
-                name="VirusTotal",
-                status="active",
-                message=f"{vt_detections}/{vt_total} engines detected as malicious ({(vt_ratio*100):.0f}%)"
-            ))
-            active_sources.append("VirusTotal")
-        elif tc.get("vt_hash_in_database") is False:
-            sources_status.append(SourceStatus(
-                name="VirusTotal",
-                status="active",
-                message="API connected - hash not in VirusTotal yet (upload sample for vendor scan)"
-            ))
-            active_sources.append("VirusTotal")
+    step_status: Dict[str, str] = {}
+    for name, key, setting, known, message in (
+        (
+            "VirusTotal", vt_key, "VIRUSTOTAL_API_KEY",
+            vt_total > 0 or tc.get("vt_hash_in_database") is False, vt_message,
+        ),
+        (
+            "AlienVault OTX", otx_key, "OTX_API_KEY",
+            otx_count > 0, f"{otx_count} threat pulses correlated",
+        ),
+        (
+            "AbuseIPDB", abuse_key, "ABUSEIPDB_API_KEY", bool(abuse_scores),
+            f"{len(abuse_scores)} IP address(es) checked" if abuse_scores
+            else "No IP addresses to check",
+        ),
+    ):
+        # What a source said earlier still counts. Silence is not a clean result.
+        if name in queried and (known or name not in silent):
+            status, step = "active", "completed"
+            if name in silent:
+                message += " (earlier answer; it did not answer now)"
+        elif not key:
+            status, step, message = "missing_key", "skipped", f"{setting} not configured in .env"
         else:
-            sources_status.append(SourceStatus(
-                name="VirusTotal",
-                status="active",
-                message="Hash lookup returned no engine stats"
-            ))
-            active_sources.append("VirusTotal")
-    else:
-        sources_status.append(SourceStatus(
-            name="VirusTotal",
-            status="missing_key",
-            message="VIRUSTOTAL_API_KEY not configured in .env"
-        ))
-
-    # AlienVault OTX Status
-    otx_pulses = tc.get("otx_pulses", [])
-    if otx_key:
-        sources_status.append(SourceStatus(
-            name="AlienVault OTX",
-            status="active",
-            message=f"{len(otx_pulses)} threat pulses correlated"
-        ))
-        active_sources.append("AlienVault OTX")
-    else:
-        sources_status.append(SourceStatus(
-            name="AlienVault OTX",
-            status="missing_key",
-            message="OTX_API_KEY not configured in .env"
-        ))
-
-    # AbuseIPDB Status
-    if abuse_key:
-        sources_status.append(SourceStatus(
-            name="AbuseIPDB",
-            status="active",
-            message="IP reputation service active"
-        ))
-        active_sources.append("AbuseIPDB")
-    else:
-        sources_status.append(SourceStatus(
-            name="AbuseIPDB",
-            status="missing_key",
-            message="ABUSEIPDB_API_KEY not configured in .env"
-        ))
+            status, step, message = "error", "failed", f"{name} did not answer. Try again later."
+        sources_status.append(SourceStatus(name=name, status=status, message=message))
+        step_status[name] = step
+    active_sources = [s.name for s in sources_status if s.status == "active"]
+    messages = {s.name: s.message for s in sources_status}
 
     # 5. Extract Detailed Vendor & Source Data
     vt_detail = VirusTotalDetail(
-        available=bool(vt_key),
+        available="VirusTotal" in active_sources,
         malicious=vt_detections,
         total=vt_total,
         ratio=vt_ratio,
         permalink=f"https://www.virustotal.com/gui/file/{sha256_clean}",
-        vendors=tc.get("vt_malicious_vendors", []),
+        vendors=_text_list(tc.get("vt_malicious_vendors")),
         reputation=int(tc.get("reputation", 0) if isinstance(tc.get("reputation"), (int, float)) else 0),
         suggested_label=tc.get("vt_family") or tc.get("known_family"),
     )
 
     otx_detail = AlienVaultDetail(
-        available=bool(otx_key),
-        pulse_count=len(otx_pulses),
+        available="AlienVault OTX" in active_sources,
+        pulse_count=otx_count,
         # Only a campaign the correlator actually attributed. This previously
         # invented "Indian Banking Campaign" from a static bank-package flag,
         # or "Android Trojan Campaign" from the mere existence of OTX pulses.
@@ -349,9 +353,9 @@ async def get_threat_intelligence(
     )
 
     abuseipdb_detail = AbuseIPDBDetail(
-        available=bool(abuse_key),
-        confidence=int(tc.get("correlation_confidence", 0) * 100),
-        reports=len(tc.get("malicious_ips", [])),
+        available="AbuseIPDB" in active_sources,
+        confidence=max(abuse_scores, default=0),
+        reports=len(_text_list(tc.get("malicious_ips"))),
     )
 
     # 6. Gather Comprehensive IOCs
@@ -366,25 +370,25 @@ async def get_threat_intelligence(
             step="Static Analysis & Extraction",
             status="completed",
             timestamp=ts_str,
-            detail=f"Analyzed {package_name}; extracted {len(rdict.get('hardcoded_urls_ips', []))} hardcoded endpoints."
+            detail=f"Analyzed {package_name}; extracted {len(_text_list(rdict.get('hardcoded_urls_ips')))} hardcoded endpoints."
         ),
         TimelineStep(
             step="VirusTotal Hash Lookup",
-            status="completed" if vt_key else "skipped",
+            status=step_status["VirusTotal"],
             timestamp=ts_str,
-            detail=f"{vt_detections}/{vt_total} detections returned." if vt_key else "Skipped (VIRUSTOTAL_API_KEY not configured)."
+            detail=messages["VirusTotal"],
         ),
         TimelineStep(
             step="AlienVault OTX Pulse Lookup",
-            status="completed" if otx_key else "skipped",
+            status=step_status["AlienVault OTX"],
             timestamp=ts_str,
-            detail=f"{len(otx_pulses)} pulses found." if otx_key else "Skipped (OTX_API_KEY not configured)."
+            detail=messages["AlienVault OTX"],
         ),
         TimelineStep(
             step="AbuseIPDB IP Reputation",
-            status="completed" if abuse_key else "skipped",
+            status=step_status["AbuseIPDB"],
             timestamp=ts_str,
-            detail="Checked IP reputations." if abuse_key else "Skipped (ABUSEIPDB_API_KEY not configured)."
+            detail=messages["AbuseIPDB"],
         ),
         TimelineStep(
             step="IOC Graph Correlation",
@@ -427,12 +431,7 @@ async def get_threat_intelligence(
             f"Deterministic risk score {rdict.get('final_risk_score', 0):.1f}/100"
             f" - {rdict.get('risk_band') or 'not scored'}.",
         ]
-        if vt_key and vt_total > 0:
-            facts.append(f"VirusTotal: {vt_detections}/{vt_total} engines flagged this file.")
-        elif vt_key:
-            facts.append("VirusTotal: no detections recorded for this hash.")
-        else:
-            facts.append("VirusTotal: not queried (no API key configured).")
+        facts.append(f"VirusTotal: {messages['VirusTotal'].rstrip('.')}.")
 
         if family_name and family_name != "Unknown":
             facts.append(f"Matched family signature: {family_name}.")
@@ -449,7 +448,7 @@ async def get_threat_intelligence(
     threat_score = float(tc.get("threat_score") or rdict.get("final_risk_score") or 0.0)
 
     return IntelligenceResponse(
-        available=bool(tc.get("available") or vt_key),
+        available=bool(tc.get("available")),
         mode="dynamic" if dynamic_available else "static",
         sha256=sha256_clean,
         package_name=package_name,

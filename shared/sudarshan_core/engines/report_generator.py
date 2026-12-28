@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from sudarshan_core import brand as BRAND
+from sudarshan_core.engines.risk_engine import sample_attributable_evasion
 from sudarshan_core.engines.report_shape import (
     EVIDENCE_RECORD,
     SCREENSHOT,
@@ -971,6 +972,13 @@ def _build_stei(r: Dict) -> str:
         ("IR", "Infrastructure Risk", "axis-ir", 0.05),
     ]
     dropped = {str(a).upper() for a in (_get(frs_bd, "stei_axes_excluded") or [])}
+    # The weights of this case: they grow when an axis is left out.
+    used = _get(frs_bd, "stei_weights_used")
+    if isinstance(used, dict) and used:
+        axis_defs = [
+            (key, label, cls, float(used.get(key.lower()) or 0.0))
+            for key, label, cls, _ in axis_defs
+        ]
 
     rows = (
         '<div class="stei-row ledger-head">'
@@ -1094,17 +1102,29 @@ def _build_score_ledger(r: Dict) -> str:
     floors = [
         ("verdict_floored_for_visibility", "sandbox visibility was insufficient"),
         ("verdict_floored_for_evasion", "the sample resisted instrumentation"),
-        ("verdict_floored_for_static_evidence", "static evidence alone met the floor"),
+        ("verdict_floored_for_static_evidence",
+         "the file shows strong fraud capability and the run did not refute it"),
         ("verdict_floored_for_incomplete_exercise", "the run did not exercise the sample"),
     ]
     applied = [text for key, text in floors if _get(frs_bd, key)]
+    try:
+        static_floor = float(_get(frs_bd, "static_floor_score") or 0.0)
+    except (TypeError, ValueError):
+        static_floor = 0.0
     floor_note = ""
     if applied:
         floor_note = (
             '<p class="section-lead mt12" style="margin-bottom:0">'
-            'A verdict floor was applied because ' + _esc("; ".join(applied)) +
-            '. The floor raises the score above the weighted sum; it never lowers it.'
+            'The verdict was raised from Safe because ' + _esc("; ".join(applied)) +
+            '. This changes the verdict, not the score.'
             '</p>'
+        )
+    if _get(frs_bd, "static_floor_applied"):
+        floor_note += (
+            '<p class="section-lead mt12" style="margin-bottom:0">'
+            'The sandbox run was incomplete, so it was not allowed to lower the score. '
+            'The score is the one from the axes without the run'
+            + (f' ({static_floor:.1f})' if static_floor else '') + '.</p>'
         )
 
     return (
@@ -1183,7 +1203,9 @@ def _build_key_findings(r: Dict) -> str:
             add(sev, "Manifest", str(_get(mf, "title", default=""))[:110],
                 str(_get(mf, "description", default=""))[:130])
 
-    anti_analysis = _get(_get(r, "dynamic_analysis") or {}, "anti_analysis_events") or []
+    anti_analysis = sample_attributable_evasion(
+        _get(_get(r, "dynamic_analysis") or {}, "anti_analysis_events")
+    )
     for aa in anti_analysis[:3]:
         add("HIGH", "Anti-analysis",
             str(_get(aa, "technique", default=str(aa)))[:110],
@@ -1526,20 +1548,30 @@ def _build_threat_intel(r: Dict, idx: _FindingIndex) -> str:
         )
     else:
         ratio_pct = vt_ratio * 100 if vt_ratio <= 1.0 else vt_ratio
-        num_cls = "rep-malicious" if sha_det > 0 else "rep-clean"
-        ratio_cls = "rep-malicious" if ratio_pct > 30 else ("rep-suspicious" if ratio_pct > 0 else "rep-clean")
+        # Green is for a clean answer, not for no answer.
+        clean = "rep-clean" if sha_tot > 0 else "rep-unknown"
+        num_cls = "rep-malicious" if sha_det > 0 else clean
+        ratio_cls = "rep-malicious" if ratio_pct > 30 else ("rep-suspicious" if ratio_pct > 0 else clean)
+        detections = f"{sha_det}/{sha_tot}" if sha_tot > 0 else "&mdash;"
+        ratio = f"{ratio_pct:.0f}%" if sha_tot > 0 else "&mdash;"
         ts_cls = "rep-malicious" if threat_score > 50 else "rep-suspicious"
 
         html += (
             f'<div class="grid-3 mb8">'
-            f'<div class="intel-stat"><div class="intel-num {num_cls}">{sha_det}/{sha_tot}</div>'
+            f'<div class="intel-stat"><div class="intel-num {num_cls}">{detections}</div>'
             f'<div class="intel-sub">VT Detections</div></div>'
-            f'<div class="intel-stat"><div class="intel-num {ratio_cls}">{ratio_pct:.0f}%</div>'
+            f'<div class="intel-stat"><div class="intel-num {ratio_cls}">{ratio}</div>'
             f'<div class="intel-sub">Detection Ratio</div></div>'
             f'<div class="intel-stat"><div class="intel-num {ts_cls}">{threat_score:.0f}</div>'
             f'<div class="intel-sub">Threat Intel Score</div></div>'
             f'</div>'
         )
+        if no_answer:
+            html += (
+                f'<p class="section-lead">{_esc(", ".join(str(n) for n in no_answer))} did not '
+                f'answer the last time it was asked. Any result shown for it is from an earlier '
+                f'lookup, and no result does not mean clean.</p>'
+            )
 
         if known_family:
             fid = idx.next("INTEL", f"Known malware family: {known_family}")
@@ -1619,7 +1651,7 @@ def _build_dynamic(r: Dict, evidence_json: Optional[Dict], idx: _FindingIndex) -
     """
     dyn = _get(r, "dynamic_analysis") or {}
     attack_timeline = _get(dyn, "attack_timeline") or []
-    anti_analysis = _get(dyn, "anti_analysis_events") or []
+    anti_analysis = sample_attributable_evasion(_get(dyn, "anti_analysis_events"))
 
     ev_records: List[Dict] = []
     if isinstance(evidence_json, dict):

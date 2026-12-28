@@ -175,6 +175,93 @@ def test_a_failed_file_lookup_is_retried_even_if_a_link_was_answered(sources, mo
     assert enrichment.should_recorrelate_threat_intel(result)
 
 
+def _known(sources, monkeypatch):
+    """A case for which all three services had something bad to say."""
+    from app.services import case_intel_enrichment as enrichment
+
+    for name in ("_get_vt_key", "_get_otx_key", "_get_abuseipdb_key"):
+        monkeypatch.setattr(enrichment, name, lambda: "k")
+    answers, _ = sources
+    answers["/files/"] = _vt(last_analysis_stats={"malicious": 45, "undetected": 15})
+    answers["/file/"] = {"pulse_info": {"pulses": [{"name": f"p{i}", "tags": ["anubis"]} for i in range(4)]}}
+    answers["abuseipdb"] = {"data": {"abuseConfidenceScore": "90"}}
+    return answers, _look_up(["http://8.8.4.4/"])
+
+
+@pytest.mark.parametrize("down", [["/files/"], ["/file/"], ["abuseipdb"], ["/files/", "abuseipdb"]])
+def test_an_outage_of_some_services_keeps_what_they_said(sources, monkeypatch, down):
+    answers, before = _known(sources, monkeypatch)
+    for part in down:
+        answers[part] = httpx.ConnectTimeout("down")
+    tc._MEM_CACHE.clear()
+    latest = _look_up(["http://8.8.4.4/"])
+    assert latest["threat_score"] < before["threat_score"]
+    after = tc.keep_earlier_answers(before, latest)
+    assert len(after.pop("sources_unavailable")) == len(down)
+    before.pop("sources_unavailable")
+    for field, value in before.items():
+        assert (sorted(after[field]) if field == "sources_queried" else after[field]) == (
+            sorted(value) if field == "sources_queried" else value), field
+
+
+@pytest.mark.parametrize("pulses", [[None], [{"tags": None}], [{"tags": [123]}], "x"])
+def test_an_odd_cached_answer_is_survivable(sources, monkeypatch, pulses):
+    async def cached(_indicator, kind):
+        return {"found": True, "pulse_count": 1, "pulses": pulses} if kind == "otx_hash" else None
+
+    monkeypatch.setattr(tc, "_cached_lookup", cached)
+    assert _look_up()["otx_pulse_count"] == 1
+
+
+async def _intelligence(monkeypatch, case, latest):
+    from app.routes import intelligence, report
+
+    async def lookup(*_a, **_k):
+        return latest
+
+    async def stored(sha, _user):
+        return sha, {"sha256": SHA, "package_name": "a.b", **case}
+
+    for name in ("_get_vt_key", "_get_otx_key", "_get_abuseipdb_key"):
+        monkeypatch.setattr(intelligence, name, lambda: "k")
+    monkeypatch.setattr(intelligence, "should_recorrelate_threat_intel", lambda _tc: True)
+    monkeypatch.setattr(intelligence, "correlate", lookup)
+    monkeypatch.setattr(report, "authorized_report", stored)
+    return await intelligence.get_threat_intelligence(SHA, user={"id": 1})
+
+
+SILENT = {"sources_unavailable": ["VirusTotal", "AlienVault OTX", "AbuseIPDB"]}
+
+
+async def test_silence_is_not_shown_as_a_clean_result(monkeypatch):
+    answer = await _intelligence(monkeypatch, {}, {**tc._empty_result(), **SILENT})
+    assert {s.status for s in answer.sources_status} == {"error"}
+    assert answer.sources == [] and not answer.virus_total.available
+    known = {**tc._empty_result(), "available": True, "sha256_detections": 45, "sha256_total": 60,
+             "sources_queried": ["VirusTotal"]}
+    answer = await _intelligence(monkeypatch, {"threat_correlation": known}, {**tc._empty_result(), **SILENT})
+    assert (answer.virus_total.malicious, answer.virus_total.total) == (45, 60)
+    assert [s.status for s in answer.sources_status] == ["active", "error", "error"]
+
+
+async def test_a_bad_reputation_replaces_an_unknown_one(monkeypatch):
+    url = "http://bad.test/x"
+    latest = {**tc._empty_result(), "ioc_reputation": [
+        {"indicator": url, "type": "URL", "reputation": "malicious", "source": "VirusTotal"}]}
+    case = {"hardcoded_urls_ips": [None, 123, url], "has_accessibility_abuse": None}
+    answer = await _intelligence(monkeypatch, case, latest)
+    (ioc,) = [i for i in answer.iocs if i.value == url]
+    assert (ioc.reputation, ioc.severity) == ("malicious", "Critical")
+
+
+def test_a_report_does_not_paint_a_missing_answer_green():
+    partly = {**tc._empty_result(), "available": True, "sources_queried": ["AlienVault OTX"],
+              "sources_unavailable": ["VirusTotal"]}
+    html = _build_threat_intel({"threat_correlation": partly}, None)
+    assert "0/0" not in html and "rep-clean" not in html
+    assert "VirusTotal did not answer the last time" in html
+
+
 # ── what the gateway passes on ────────────────────────────────────────────────
 
 def _engine_answer():
@@ -201,6 +288,11 @@ def test_the_upload_answer_says_as_much_as_the_saved_case():
         assert answer[key] == engine[key], key
     missing = set(engine["frs_breakdown"]) - set(answer["frs_breakdown"])
     assert not missing
+    odd = {"threat_scenario_table": None, "threat_correlation": {"vt_family": "x", "campaign": None, "sha256_total": None},
+           "dynamic_result": {"available": True, "dynamic_status": None, "dynamic_coverage": None, "crashes": None}}
+    answer = _build_response({**_RESPONSE_DEFAULTS, **engine, **odd, "sha256": SHA}).model_dump()
+    assert answer["threat_correlation"]["vt_family"] == "x"
+    assert not set(tc._empty_result()) - set(answer["threat_correlation"])
 
 
 @pytest.mark.asyncio

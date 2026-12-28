@@ -109,6 +109,57 @@ def test_an_app_that_quits_is_not_called_safe():
     assert result["risk_band"] != "Safe"
 
 
+@pytest.mark.parametrize("ordinary", [
+    {"network_logs": ["GET https://api.example/x"]},
+    {"activities_triggered": ["Main"]},
+    {"api_calls": ["View.onClick"], "bfci": 4.0, "bfci_components": {"network": 80}},
+])
+@pytest.mark.parametrize("engine", ["frida", "mobsf"])
+def test_one_ordinary_act_before_quitting_changes_nothing(engine, ordinary):
+    run = _run(**{"anti_analysis_events": [QUIT], "engine": engine, **ordinary})
+    assert calculate_risk_score({}, dynamic_result=run)["risk_band"] != "Safe"
+    hidden = calculate_risk_score({"has_concealed_payload": True}, dynamic_result=run)
+    assert hidden["risk_band"] != "Safe"
+    assert hidden["frs_breakdown"]["verdict_floored_for_visibility"]
+    strong = dict(SIGNALS, **BANK)
+    static = calculate_risk_score(strong, family="SOVA", all_permissions=PERMS)
+    fought = calculate_risk_score(strong, family="SOVA", all_permissions=PERMS, dynamic_result=run)
+    assert fought["final_risk_score"] >= static["final_risk_score"]
+
+
+def test_an_app_that_closes_after_everything_was_tried_did_not_quit():
+    done = {"coverage_ratio": 0.9, "dynamic_complete": True, "dynamic_valid": True}
+    run = _run(anti_analysis_events=[QUIT], api_calls=["View.onClick"], dynamic_coverage=done)
+    assert not calculate_risk_score({}, dynamic_result=run)["frs_breakdown"]["verdict_floored_for_evasion"]
+
+
+def test_the_text_says_only_what_was_seen():
+    probe = {"hook": "Debug.isDebuggerConnected", "severity": "HIGH"}
+    for event, ends in ((QUIT, True), (probe, False)):
+        lines = calculate_risk_score({}, dynamic_result=_run(anti_analysis_events=[event]))[
+            "risk_explanation"]["component_evidence"]["dynamic"]
+        assert any("end its own process" in line for line in lines) is ends
+
+
+@pytest.mark.parametrize("bfci", [float("inf"), 10 ** 400, "nan"])
+def test_an_impossible_total_does_not_make_a_run_conclusive(bfci):
+    assert not calculate_risk_score({}, dynamic_result=_run(bfci=bfci))["frs_breakdown"]["dynamic_conclusive"]
+
+
+@pytest.mark.parametrize("key", ["hook", "method"])
+def test_our_own_disguise_is_never_the_apps_behaviour(key):
+    ours = {key: "Build.<static fields>", "severity": "CRITICAL"}
+    for run in (_run(anti_analysis_events=[ours]), _run(api_calls=["Build.<static fields>"])):
+        assert not calculate_risk_score({}, dynamic_result=run)["frs_breakdown"]["dynamic_conclusive"]
+    odd = calculate_risk_score({}, dynamic_result=_run(anti_analysis_events=[QUIT, {"hook": ["x"]}]))
+    assert odd["risk_band"] != "Safe"
+
+
+def test_a_stored_sum_is_not_described_anew():
+    stored = {"stei": 40.0, "axes_used": {"stei": 1.0}, "axes_excluded": ["dynamic"], "dynamic_conclusive": False}
+    assert reconcile_frs_breakdown(stored, _run(bfci=60.0)).items() >= stored.items()
+
+
 def _blank_run(events):
     return _run(anti_analysis_events=events,
                 launch_timeline={"first_activity": None, "first_window": None})
@@ -181,6 +232,8 @@ def test_no_single_bad_field_stops_the_score(bad):
 
 
 def test_an_unreadable_confidence_changes_nothing():
+    assert (calculate_risk_score(SIGNALS, ai_confidence=False)["final_risk_score"]
+            == calculate_risk_score(SIGNALS)["final_risk_score"])
     flags = dict(SIGNALS)
     plain = calculate_risk_score(flags)["final_risk_score"]
     for bad in (None, float("nan"), "x"):

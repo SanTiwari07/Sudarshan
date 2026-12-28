@@ -89,7 +89,10 @@ def _tidy_flags(flags: Any) -> Dict[str, Any]:
     else:
         raw = {
             name: getattr(flags, name, None)
-            for name in (*_BOOL_FLAGS, *_LIST_FLAGS, "obfuscation_score")
+            for name in (
+                *_BOOL_FLAGS, *_LIST_FLAGS, "obfuscation_score",
+                "visual_impersonation_confidence", "visual_impersonation_institution",
+            )
         }
     for name in _BOOL_FLAGS:
         raw[name] = bool(raw.get(name))
@@ -569,7 +572,7 @@ def _coerce_score(value: Any, field: str, lo: float = 0.0, hi: float = 100.0) ->
     """
     try:
         score = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         if value is not None:
             logger.warning(f"[RiskEngine] Non-numeric {field}={value!r} - treated as 0.0")
         return 0.0
@@ -687,8 +690,13 @@ def _is_harness_attributed(event: Any) -> bool:
         return True
     if str(event.get("category") or data.get("category") or "").upper() == "HARNESS_ACTION":
         return True
-    hook = event.get("hook") or data.get("hook") or ""
-    return hook in _HARNESS_ATTRIBUTED_HOOKS
+    return _event_hook(event) in _HARNESS_ATTRIBUTED_HOOKS
+
+
+def _event_hook(event: Dict) -> str:
+    """The hook an event names, whichever of the three places it uses."""
+    data = event.get("data") if isinstance(event.get("data"), dict) else {}
+    return str(event.get("hook") or event.get("method") or data.get("hook") or "")
 
 
 def sample_attributable_evasion(events: Any) -> List[Dict]:
@@ -767,7 +775,7 @@ def _count_observed_sample_behavior(dynamic: Dict) -> int:
     # Subtracting by name rather than mapping names to categories: the result
     # already tells us which bucket each hook landed in, so no second table is
     # needed and none can drift.
-    _discounted: set = set()
+    _discounted: set = set(_HARNESS_ATTRIBUTED_HOOKS)
     _buckets = dynamic.get("frida_events")
     if isinstance(_buckets, dict):
         for _name, _events in _buckets.items():
@@ -781,10 +789,8 @@ def _count_observed_sample_behavior(dynamic: Dict) -> int:
             for _event in _events or []:
                 if not isinstance(_event, dict):
                     continue
-                _data = _event.get("data") if isinstance(_event.get("data"), dict) else {}
-                _hook = _event.get("hook") or _data.get("hook")
-                if _hook:
-                    _discounted.add(str(_hook))
+                if _hook := _event_hook(_event):
+                    _discounted.add(_hook)
 
     observed = 0
     for field in _OBSERVED_BEHAVIOR_FIELDS:
@@ -877,12 +883,7 @@ def _dynamic_behavior_is_conclusive(dynamic: Dict) -> bool:
     """Whether observable sample behaviour exceeds the conclusive threshold."""
     observed = _count_observed_sample_behavior(dynamic)
     behavioural_records = _count_behavioural_evidence_records(dynamic)
-    try:
-        bfci_val = float(dynamic.get("bfci") or 0.0)
-    except (TypeError, ValueError):
-        bfci_val = 0.0
-
-    if bfci_val >= _BFCI_SUBSTANTIVE:
+    if _coerce_score(dynamic.get("bfci"), "bfci") >= _BFCI_SUBSTANTIVE:
         return True
 
     if observed < _MIN_DYNAMIC_EVENTS and behavioural_records < _MIN_DYNAMIC_EVENTS:
@@ -927,6 +928,16 @@ def reconcile_frs_breakdown(
         correlation_available = (
             _coerce_score(frs_breakdown.get("correlation"), "correlation") > 0
         )
+
+    if isinstance(used, dict) and used and "dynamic_conclusive" in frs_breakdown:
+        # This says how the stored score was added up. Rules that changed since
+        # do not change that sum.
+        return {
+            "dynamic_ran": dynamic_available,
+            "dynamic_available": dynamic_available,
+            "dynamic_exclusion_reason": dynamic_exclusion_reason(dynamic_result),
+            **frs_breakdown,
+        }
 
     axes = [
         ("stei", 0.25, True),
@@ -1041,14 +1052,11 @@ def _evasive_explains_the_silence(events: Any) -> bool:
     showed no screen has not explained the missing screen; an app that called
     System.exit has.
     """
-    for event in events or []:
-        if not isinstance(event, dict):
-            continue
-        data = event.get("data") if isinstance(event.get("data"), dict) else {}
-        hook = str(event.get("hook") or event.get("method") or data.get("hook") or "")
-        if any(marker in hook for marker in _ACTIVE_EVASION_HOOKS):
-            return True
-    return False
+    return any(
+        marker in _event_hook(event)
+        for event in events or [] if isinstance(event, dict)
+        for marker in _ACTIVE_EVASION_HOOKS
+    )
 
 
 def _evasion_is_substantive(events: Any) -> bool:
@@ -1059,16 +1067,10 @@ def _evasion_is_substantive(events: Any) -> bool:
     Killing your own process when hooks appear is a different act, and it is one
     we directly observed.
     """
-    for event in events or []:
-        if not isinstance(event, dict):
-            continue
-        if str(event.get("severity", "")).upper() in _SUBSTANTIVE_EVASION_SEVERITIES:
-            return True
-        data = event.get("data") if isinstance(event.get("data"), dict) else {}
-        hook = str(event.get("hook") or event.get("method") or data.get("hook") or "")
-        if any(marker in hook for marker in _ACTIVE_EVASION_HOOKS):
-            return True
-    return False
+    return _evasive_explains_the_silence(events) or any(
+        str(event.get("severity", "")).upper() in _SUBSTANTIVE_EVASION_SEVERITIES
+        for event in events or [] if isinstance(event, dict)
+    )
 
 
 def dynamic_exclusion_reason(dynamic: Optional[Dict]) -> Optional[str]:
@@ -1244,18 +1246,27 @@ def _dynamic_run_was_conclusive(dynamic: Optional[Dict]) -> bool:
 
 
 
-def _resistance_is_all_we_saw(dynamic: Optional[Dict]) -> bool:
+def _app_cut_the_run_short(dynamic: Optional[Dict]) -> bool:
     """
-    True when the run is scored only because the app fought the sandbox.
+    True when the run is scored mainly because the app fought the sandbox.
 
     That is evidence against the app. It is not a look at what the app does, so
     it must not lower a score or stand in for having seen the hidden code run.
+    One ordinary act before an app ends itself does not change that.
     """
     if not isinstance(dynamic, dict) or not dynamic.get("available"):
         return False
+    if not _dynamic_behavior_is_conclusive(dynamic):
+        return dynamic_exclusion_reason(dynamic) is None
+    # Any app may close itself once everything planned for it has been tried.
+    coverage = _dynamic_coverage_block(dynamic)
+    explored = coverage["dynamic_complete"] and coverage["dynamic_coverage_ratio"] >= 0.5
     return (
-        not _dynamic_behavior_is_conclusive(dynamic)
-        and dynamic_exclusion_reason(dynamic) is None
+        not explored
+        and _coerce_score(dynamic.get("bfci"), "bfci") < _BFCI_SUBSTANTIVE
+        and _evasive_explains_the_silence(
+            sample_attributable_evasion(dynamic.get("anti_analysis_events"))
+        )
     )
 
 
@@ -1272,11 +1283,8 @@ def _calculate_dynamic_score(dynamic: Optional[Dict]) -> Tuple[float, List[str]]
     if not dynamic or not dynamic.get("available"):
         return 0.0, ["Dynamic analysis not available - using static-only mode"]
 
-    engine = dynamic.get("engine", "mobsf")
-
-    # ── Frida path: proper BFCI formula ───────────────────────────────────────
-    if engine == "frida":
-        score, evidence = _calculate_bfci_from_frida(dynamic)
+    score, evidence = _observed_behaviour_score(dynamic)
+    if score < _EVASION_RESISTANCE_SCORE:
         # A run whose only sample-attributable observation is substantive
         # evasion scores on the resistance instead of on BFCI, which is
         # legitimately 0.0 - none of the fraud buckets fired, and that stays
@@ -1289,21 +1297,24 @@ def _calculate_dynamic_score(dynamic: Optional[Dict]) -> Tuple[float, List[str]]
         # It is a minimum, not a replacement for a zero: an app that fights the
         # sandbox AND shows a little fraud must not score below one that only
         # fights it.
-        if score < _EVASION_RESISTANCE_SCORE:
-            evasion_events = sample_attributable_evasion(
-                dynamic.get("anti_analysis_events")
-            )
-            if evasion_events and _evasion_is_substantive(evasion_events):
-                return _EVASION_RESISTANCE_SCORE, evidence + [
-                    f"Sample actively resisted analysis: "
-                    f"{len(evasion_events)} anti-analysis action(s) attributable "
-                    f"to the app, including attempts to terminate its own "
-                    f"process when instrumentation was detected. Scored "
-                    f"{_EVASION_RESISTANCE_SCORE:.0f}/100 on the dynamic axis - "
-                    f"BFCI remains {score:.1f}, because the sample cut short "
-                    f"what could be observed."
-                ]
-        return score, evidence
+        evasion_events = sample_attributable_evasion(dynamic.get("anti_analysis_events"))
+        if _evasion_is_substantive(evasion_events):
+            quits = _evasive_explains_the_silence(evasion_events)
+            return _EVASION_RESISTANCE_SCORE, evidence + [
+                f"Sample actively resisted analysis: "
+                f"{len(evasion_events)} anti-analysis action(s) attributable to the app"
+                + (", including attempts to end its own process" if quits else "")
+                + f". Scored {_EVASION_RESISTANCE_SCORE:.0f}/100 on the dynamic axis - "
+                f"observed behaviour alone scores {score:.1f}."
+            ]
+    return score, evidence
+
+
+def _observed_behaviour_score(dynamic: Dict) -> Tuple[float, List[str]]:
+    """What the app was seen doing, without points for fighting the sandbox."""
+    # ── Frida path: proper BFCI formula ───────────────────────────────────────
+    if dynamic.get("engine", "mobsf") == "frida":
+        return _calculate_bfci_from_frida(dynamic)
 
     # ── MobSF path: flat-bonus approximation ──────────────────────────────────
     score = 0.0
@@ -1559,8 +1570,8 @@ def calculate_risk_score(
     # Apply AI confidence multiplier (1.0 or 1.2)
     # An unreadable multiplier means "no adjustment", not "halve the score".
     try:
-        ai_multiplier = float(ai_confidence)
-    except (TypeError, ValueError):
+        ai_multiplier = 1.0 if isinstance(ai_confidence, bool) else float(ai_confidence)
+    except (TypeError, ValueError, OverflowError):
         ai_multiplier = 1.0
     if not math.isfinite(ai_multiplier):
         ai_multiplier = 1.0
@@ -1579,10 +1590,12 @@ def calculate_risk_score(
     static_score = min(static_frs * ai_multiplier, 100.0)
 
     _reported_bfci = _coerce_score((dynamic_result or {}).get("bfci"), "bfci")
-    resistance_only = _resistance_is_all_we_saw(dynamic_result)
+    cut_short = _app_cut_the_run_short(dynamic_result)
     # What the app was seen doing, as distinct from the points it gets for
     # fighting the sandbox.
-    behaviour_score = _reported_bfci if resistance_only else max(dynamic_score, _reported_bfci)
+    behaviour_score = _reported_bfci
+    if dynamic_result and dynamic_result.get("available"):
+        behaviour_score = max(_reported_bfci, _observed_behaviour_score(dynamic_result)[0])
 
     # ── Static Floor for Incomplete Dynamic Analysis ───────────────────────────
     # A failed or incomplete dynamic run must NEVER reduce the overall risk score below
@@ -1602,7 +1615,7 @@ def calculate_risk_score(
             dyn_status in _INCOMPLETE_DYNAMIC_STATUSES
             or (has_cov and (not dyn_complete or dyn_coverage_ratio < 0.5))
             # An app that stopped the run was not looked at, whatever the status.
-            or resistance_only
+            or cut_short
         )
 
         if is_incomplete_dynamic and final_score < static_score:
@@ -1778,7 +1791,7 @@ def calculate_risk_score(
         band == "Safe"
         and evasion_event_count > 0
         and (
-            resistance_only
+            cut_short
             or evasion_reason in {"EVASION_ONLY", "NO_UI_RENDERED", "INSTRUMENTATION_FAILED"}
         )
     ):
@@ -1786,7 +1799,7 @@ def calculate_risk_score(
         evasion_floored = True
         dynamic_evidence.append(
             f"VERDICT FLOORED: the sample performed {evasion_event_count} "
-            "anti-analysis check(s) and then produced no observable behaviour, so "
+            "anti-analysis check(s) and the run then showed next to nothing, so "
             "the sandbox run cannot certify it. Evasion is not evidence of safety."
         )
 

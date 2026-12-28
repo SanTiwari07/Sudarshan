@@ -180,6 +180,7 @@ def _empty_result() -> Dict[str, Any]:
         "suspicious_domains": [],
         "malicious_ips": [],
         "otx_pulses": [],
+        "otx_pulse_count": 0,
         "correlation_confidence": 0.0,
         "sources_queried": [],
         # Sources with a key that were asked and gave no usable answer.
@@ -194,6 +195,15 @@ def _dict(value: Any) -> Dict[str, Any]:
 
 def _list(value: Any) -> List[Any]:
     return value if isinstance(value, list) else []
+
+
+def _number(value: Any) -> float:
+    """A score a source sent, which may be text; 0 for anything else."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return min(max(number, 0.0), 100.0) if number == number else 0.0
 
 
 def _distinct(values) -> List[Any]:
@@ -429,7 +439,7 @@ async def _abuseipdb_check_ip(ip: str) -> Dict[str, Any]:
             )
             r.raise_for_status()
             d = _dict(_dict(r.json()).get("data"))
-            score = d.get("abuseConfidenceScore") or 0
+            score = int(_number(d.get("abuseConfidenceScore")))
             result = {
                 "ip": ip,
                 "found": True,
@@ -506,6 +516,91 @@ def _indicators(values: List[str]) -> List[str]:
         if ind and ind not in out:
             out.append(ind)
     return out
+
+
+def _add_up(result: Dict[str, Any]) -> None:
+    """Set the threat score, and what it is made of, from the answers in `result`."""
+    lines: List[str] = []
+    score = 0.0
+
+    if result["vt_detection_ratio"] > 0:
+        points = min(result["vt_detection_ratio"] * 40, 40.0)
+        score += points
+        lines.append(f"VT detection: {result['vt_detection_ratio']:.0%} (+{points:.1f})")
+
+    if result["otx_pulse_count"] > 0:
+        # Only the first three pulses are kept, so counting those capped this at 15.
+        points = min(result["otx_pulse_count"] * 5, 20.0)
+        score += points
+        lines.append(f"OTX pulses: {result['otx_pulse_count']} (+{points:.1f})")
+
+    malicious = sum(1 for ioc in result["ioc_reputation"] if ioc.get("reputation") == "malicious")
+    if malicious > 0:
+        points = min(malicious * 10, 20.0)
+        score += points
+        lines.append(f"Malicious network addresses: {malicious} (+{points:.1f})")
+
+    result["threat_score"] = min(score, 100.0)
+    if result["available"] and not lines:
+        if result.get("vt_hash_in_database") is False:
+            lines.append("VT: SHA-256 not present in VirusTotal database")
+        elif result["sha256_total"] > 0 and result["sha256_detections"] == 0:
+            lines.append(f"VT: 0/{int(result['sha256_total'])} detections (clean reputation)")
+        elif result["sources_queried"]:
+            lines.append("Threat intelligence queried — no malicious indicators matched")
+    result["threat_score_sources"] = lines
+    result["correlation_confidence"] = min(len(result["sources_queried"]) / 3, 1.0)
+
+
+#: What each source says about the file itself.
+_SOURCE_FIELDS = {
+    "VirusTotal": (
+        "vt_hash_in_database", "sha256_detections", "sha256_total", "vt_detection_ratio",
+        "vt_family", "vt_malicious_vendors",
+    ),
+    "AlienVault OTX": ("otx_pulses", "otx_pulse_count", "campaign"),
+    "AbuseIPDB": (),
+}
+
+
+def keep_earlier_answers(earlier: Any, latest: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    `latest`, with what a source said before wherever it gave no answer now.
+
+    An outage is not a new finding: 45 of 60 engines did not become 0 of 0. The
+    source stays in `sources_unavailable`, so it is asked again.
+    """
+    earlier = _dict(earlier)
+    silent = _list(latest.get("sources_unavailable"))
+    known = [name for name in _list(earlier.get("sources_queried")) if name in _SOURCE_FIELDS]
+    kept = [name for name in known if name in silent]
+    if not kept:
+        return latest
+    result = {**_empty_result(), **latest}
+    for name in kept:
+        for field in _SOURCE_FIELDS[name]:
+            if earlier.get(field) is not None:
+                result[field] = earlier[field]
+    asked = {(ioc.get("source"), ioc.get("indicator")) for ioc in result["ioc_reputation"]}
+    result["ioc_reputation"] = result["ioc_reputation"] + [
+        ioc for ioc in _list(earlier.get("ioc_reputation"))
+        if isinstance(ioc, dict) and ioc.get("source") in kept
+        and (ioc.get("source"), ioc.get("indicator")) not in asked
+    ]
+    for field in ("suspicious_domains", "malicious_ips"):
+        shown = {ioc.get("indicator") for ioc in result["ioc_reputation"]}
+        result[field] = _distinct(
+            result[field] + [v for v in _list(earlier.get(field)) if v in shown]
+        )
+    result["known_family"] = (
+        result["vt_family"] or latest.get("known_family") or earlier.get("known_family")
+    )
+    result["sources_queried"] = _distinct(_list(latest.get("sources_queried")) + kept)
+    result["available"] = True
+    _add_up(result)
+    # Older records have the score of a source without its details.
+    result["threat_score"] = max(result["threat_score"], _number(earlier.get("threat_score")))
+    return result
 
 
 async def correlate(
@@ -597,16 +692,16 @@ async def correlate(
         sources_queried.append("AlienVault OTX")
     if otx_hash.get("found") and otx_hash.get("pulse_count", 0) > 0:
         result["available"] = True
-        result["otx_pulses"] = otx_hash.get("pulses", [])
+        result["otx_pulses"] = [p for p in _list(otx_hash.get("pulses")) if isinstance(p, dict)]
         result["otx_pulse_count"] = otx_hash["pulse_count"]
         # Extract family from pulses
-        for pulse in otx_hash.get("pulses", []):
-            # Read again here because a cached answer can be from before.
+        # An answer in the cache can be from before this was checked on arrival.
+        for pulse in filter(lambda p: isinstance(p, dict), _list(otx_hash.get("pulses"))):
             families = _pulse_families(pulse.get("malware_families"))
             if families and not result["known_family"]:
                 result["known_family"] = families[0]
-            for tag in pulse.get("tags", []):
-                if any(f in tag.lower() for f in ["xenomorph", "cerberus", "anubis", "drinik", "joker", "spynote"]):
+            for tag in _list(pulse.get("tags")):
+                if isinstance(tag, str) and any(f in tag.lower() for f in ["xenomorph", "cerberus", "anubis", "drinik", "joker", "spynote"]):
                     result["campaign"] = tag
 
     # ── Process URL reputation ─────────────────────────────────────────────────
@@ -677,40 +772,8 @@ async def correlate(
     if sources_queried:
         result["available"] = True
 
-    # ── Threat Score Calculation ───────────────────────────────────────────────
-    score_components: List[str] = []
-    threat_score = 0.0
-
-    if result["vt_detection_ratio"] > 0:
-        vt_contribution = min(result["vt_detection_ratio"] * 40, 40.0)
-        threat_score += vt_contribution
-        score_components.append(f"VT detection: {result['vt_detection_ratio']:.0%} (+{vt_contribution:.1f})")
-
-    if result["otx_pulses"]:
-        # Only the first three pulses are kept, so counting those capped this at 15.
-        otx_contribution = min(result["otx_pulse_count"] * 5, 20.0)
-        threat_score += otx_contribution
-        score_components.append(f"OTX pulses: {result['otx_pulse_count']} (+{otx_contribution:.1f})")
-
-    malicious_urls = sum(1 for ioc in ioc_rep if ioc.get("reputation") == "malicious")
-    if malicious_urls > 0:
-        url_contribution = min(malicious_urls * 10, 20.0)
-        threat_score += url_contribution
-        score_components.append(f"Malicious network addresses: {malicious_urls} (+{url_contribution:.1f})")
-
-    result["threat_score"] = min(threat_score, 100.0)
-    if result["available"] and not score_components:
-        if result.get("vt_hash_in_database") is False:
-            score_components.append("VT: SHA-256 not present in VirusTotal database")
-        elif result.get("sha256_total", 0) > 0 and result.get("sha256_detections", 0) == 0:
-            score_components.append(
-                f"VT: 0/{int(result['sha256_total'])} detections (clean reputation)"
-            )
-        elif sources_queried:
-            score_components.append("Threat intelligence queried — no malicious indicators matched")
-    result["threat_score_sources"] = score_components
-    result["correlation_confidence"] = min(len(sources_queried) / 3, 1.0)
     result["sources_queried"] = sources_queried
+    _add_up(result)
 
     logger.info(
         f"Threat correlation complete: score={result['threat_score']:.1f} "

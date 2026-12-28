@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 # Heavy static/dynamic engines (Androguard, APKTool, JADX, Frida, VIDE, MobSF)
 # are imported lazily inside handlers/pipeline so importing this service while
 # idle does not pay Androguard's ~1s import & memory footprint.
+from sudarshan_core.async_tools import finish
 from sudarshan_core.engines.dynamic_budget import DYNAMIC_MAX_WALL_TIME_SECONDS
 
 # ─── Structured Logging Configuration ───────────────────────────────────────
@@ -929,7 +930,8 @@ async def analyze_upload(
                         detail=f"APK exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.",
                     )
 
-                await asyncio.to_thread(lambda: (hasher.update(chunk), tmp.write(chunk)))
+                # A thread cannot be cancelled, so the file stays open until it ends.
+                await finish(asyncio.to_thread(lambda: (hasher.update(chunk), tmp.write(chunk))))
 
             if first:
                 raise HTTPException(status_code=400, detail="Empty upload.")
@@ -944,7 +946,7 @@ async def analyze_upload(
         # was previously never cleaned, so the shared volume grew without bound.
         if temp_path and os.path.exists(temp_path):
             try:
-                await asyncio.to_thread(os.remove, temp_path)
+                await finish(asyncio.to_thread(os.remove, temp_path))
             except OSError as e:
                 logger.warning("[Engine] Could not remove temp upload %s: %s", temp_path, e)
 

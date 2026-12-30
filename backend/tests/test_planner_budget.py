@@ -558,3 +558,78 @@ def test_no_ui_without_self_termination_is_still_no_ui_rendered():
         "anti_analysis_events": [{"severity": "LOW", "method": "Build.MODEL"}],
     }
     assert dynamic_exclusion_reason(d) == "NO_UI_RENDERED"
+
+
+def test_self_termination_evasion_never_lowers_a_critical_static_verdict():
+    """
+    A trojan with a Critical static score that kills itself on launch must not
+    drop to High Risk because _EVASION_RESISTANCE_SCORE (45.0) is lower than
+    its static score.
+    """
+    from sudarshan_core.engines.risk_engine import calculate_risk_score
+
+    trojan_flags = {
+        "has_accessibility_abuse": True,
+        "has_sms_read_write": True,
+        "has_system_alert_window": True,
+        "targets_indian_banks": True,
+        "indian_bank_packages_found": [
+            "com.sbi.lotusintouch", "com.snapwork.hdfc", "com.csam.icici.bank.imobile",
+        ],
+        "dangerous_apis_found": ["DexClassLoader"],
+        "hardcoded_urls_ips": ["http://c2.example.test"],
+        "obfuscation_score": 0.9,
+        "has_reflection": True,
+    }
+    perms = [
+        "android.permission.BIND_ACCESSIBILITY_SERVICE",
+        "android.permission.READ_SMS",
+        "android.permission.RECEIVE_SMS",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+    ]
+    static_only = calculate_risk_score(
+        trojan_flags, ai_confidence=1.2, family="Drinik", all_permissions=perms,
+    )
+    assert static_only["final_risk_score"] >= 90.0
+    assert static_only["risk_band"] == "Critical"
+
+    # Self-termination with no UI rendered
+    no_ui_evasive = {
+        "available": True, "runtime_attempted": True, "engine": "frida",
+        "dynamic_status": "EVENTS_CAPTURED", "bfci": 0.0,
+        "launch_timeline": {"first_activity": None, "first_window": None},
+        "anti_analysis_events": [
+            {"severity": "CRITICAL", "method": "Process.killProcess"},
+        ],
+    }
+    with_no_ui = calculate_risk_score(
+        trojan_flags, ai_confidence=1.2, family="Drinik",
+        all_permissions=perms, dynamic_result=no_ui_evasive,
+    )
+    assert with_no_ui["final_risk_score"] >= static_only["final_risk_score"]
+    assert with_no_ui["risk_band"] == "Critical"
+    assert with_no_ui["frs_breakdown"]["static_floor_applied"] is True
+
+    # Self-termination even when launch_timeline is absent
+    evasive_only = _evasive([
+        {"severity": "CRITICAL", "method": "Process.killProcess"},
+    ])
+    with_evasion = calculate_risk_score(
+        trojan_flags, ai_confidence=1.2, family="Drinik",
+        all_permissions=perms, dynamic_result=evasive_only,
+    )
+    assert with_evasion["final_risk_score"] >= static_only["final_risk_score"]
+    assert with_evasion["risk_band"] == "Critical"
+    assert with_evasion["frs_breakdown"]["static_floor_applied"] is True
+
+
+def test_self_termination_still_raises_a_low_static_score():
+    """Active evasion must still raise low static scores above their baseline."""
+    from sudarshan_core.engines.risk_engine import calculate_risk_score
+
+    low_flags = {"has_reflection": True, "obfuscation_score": 0.6}
+    static_only = calculate_risk_score(low_flags, ai_confidence=1.0)
+    evasive = _evasive([{"severity": "CRITICAL", "method": "Process.killProcess"}])
+    with_evasion = calculate_risk_score(low_flags, ai_confidence=1.0, dynamic_result=evasive)
+    assert with_evasion["final_risk_score"] > static_only["final_risk_score"]
+    assert with_evasion["frs_breakdown"]["static_floor_applied"] is False

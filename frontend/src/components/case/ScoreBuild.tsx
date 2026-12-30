@@ -2,6 +2,7 @@ import type { FraudCardData } from '../../types/case';
 import { useInvestigationUI } from '../../context/InvestigationUIContext';
 import type { LedgerScope } from '../../types/investigation';
 import { scoreNote } from '../../lib/caseFacts';
+import { isInconclusive } from '../../lib/decision';
 import { getAxesUsed } from '../../lib/scoreLedger';
 import { formatScore } from '../../lib/verdictCopy';
 import Panel from '../ui/Panel';
@@ -59,7 +60,7 @@ export default function ScoreBuild({ data }: { data: FraudCardData }) {
           </li>
         )}
         <li className="flex items-center justify-between gap-4 pt-3 text-base font-semibold text-slate-900">
-          Final score
+          {isInconclusive(data) ? 'Total, not reliable enough to be a score' : 'Final score'}
           <span className="tabular-nums">{formatScore(data.final_risk_score)}</span>
         </li>
       </ul>

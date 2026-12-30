@@ -2,7 +2,7 @@
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Search, Inbox, FolderOpen, Plus, Smartphone,
-  RefreshCw, XCircle, UploadCloud, ChevronRight,
+  RefreshCw, XCircle, UploadCloud, ChevronRight, ArrowUp, ArrowDown, ChevronsUpDown,
 } from 'lucide-react';
 import PageHeader from '../components/ui/PageHeader';
 import { getToken } from './Login';
@@ -26,6 +26,8 @@ interface CaseSummary {
   dynamic_available: boolean;
   obfuscation_score: number;
   has_reflection: boolean;
+  /** The run did not earn its score. The case page says so too. */
+  inconclusive: boolean;
   created_at: string;
 }
 
@@ -42,7 +44,52 @@ const BANDS = [
   { value: 'high risk', label: 'High risk' },
   { value: 'suspicious', label: 'Suspicious' },
   { value: 'safe', label: 'Safe' },
+  { value: 'incomplete', label: 'Incomplete' },
 ];
+
+type SortKey = 'application' | 'verdict' | 'score' | 'family' | 'coverage' | 'scanned';
+type Sort = { key: SortKey; order: 'asc' | 'desc' };
+
+/** Names start at A. Verdicts, scores and dates start at the worst or newest. */
+const FIRST_ORDER: Record<SortKey, Sort['order']> = {
+  application: 'asc',
+  verdict: 'desc',
+  score: 'desc',
+  family: 'asc',
+  coverage: 'desc',
+  scanned: 'desc',
+};
+
+function SortHeader({
+  column, label, sort, onSort, className,
+}: {
+  column: SortKey;
+  label: string;
+  sort: Sort;
+  onSort: (column: SortKey) => void;
+  className: string;
+}) {
+  const active = sort.key === column;
+  const Icon = !active ? ChevronsUpDown : sort.order === 'asc' ? ArrowUp : ArrowDown;
+  return (
+    <th
+      className={className}
+      aria-sort={!active ? undefined : sort.order === 'asc' ? 'ascending' : 'descending'}
+    >
+      <button
+        type="button"
+        onClick={() => onSort(column)}
+        title={`Sort by ${label.toLowerCase()}`}
+        className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded font-medium hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+          active ? 'text-slate-900' : ''
+        }`}
+      >
+        {label}
+        <Icon className={`h-3.5 w-3.5 ${active ? 'text-blue-600' : 'text-slate-400'}`} aria-hidden />
+      </button>
+    </th>
+  );
+}
 
 const LIMIT = 15;
 
@@ -54,6 +101,7 @@ const BAND_TONE: Record<string, Tone> = {
   'high risk': { dot: 'bg-orange-500', bar: 'bg-orange-500', tile: 'bg-orange-50 text-orange-600' },
   suspicious: { dot: 'bg-amber-400', bar: 'bg-amber-400', tile: 'bg-amber-50 text-amber-600' },
   safe: { dot: 'bg-emerald-500', bar: 'bg-emerald-500', tile: 'bg-emerald-50 text-emerald-600' },
+  incomplete: { dot: 'bg-slate-400', bar: 'bg-slate-400', tile: 'bg-slate-100 text-slate-500' },
 };
 
 function toneFor(band: string | null | undefined): Tone {
@@ -62,7 +110,7 @@ function toneFor(band: string | null | undefined): Tone {
   if (b.includes('high')) return BAND_TONE['high risk'];
   if (b.includes('suspicious')) return BAND_TONE.suspicious;
   if (b.includes('safe')) return BAND_TONE.safe;
-  return { dot: 'bg-slate-400', bar: 'bg-slate-400', tile: 'bg-slate-100 text-slate-500' };
+  return BAND_TONE.incomplete;
 }
 
 export default function History() {
@@ -77,6 +125,7 @@ export default function History() {
   const [page, setPage] = useState(0);
   const [search, setSearch] = useState(searchParams.get('q') || '');
   const [filter, setFilter] = useState<string>('all');
+  const [sort, setSort] = useState<Sort>({ key: 'scanned', order: 'desc' });
   const [reloadKey, setReloadKey] = useState(0);
   const [bandCounts, setBandCounts] = useState<Record<string, number>>({});
 
@@ -95,7 +144,7 @@ export default function History() {
   // result set can leave the reader stranded on a page that no longer exists.
   useEffect(() => {
     setPage(0);
-  }, [appliedSearch, filter]);
+  }, [appliedSearch, filter, sort]);
 
   useEffect(() => {
     const q = searchParams.get('q');
@@ -115,6 +164,9 @@ export default function History() {
         const params = new URLSearchParams({
           limit: String(LIMIT),
           offset: String(page * LIMIT),
+          // The server sorts: this page holds only fifteen of the rows.
+          sort: sort.key,
+          order: sort.order,
         });
         if (appliedSearch) params.set('q', appliedSearch);
         if (filter !== 'all') params.set('band', filter);
@@ -137,11 +189,11 @@ export default function History() {
 
     run();
     return () => { cancelled = true; };
-  }, [page, appliedSearch, filter, navigate, reloadKey]);
+  }, [page, appliedSearch, filter, sort, navigate, reloadKey]);
 
   /*
    * Per-band totals for the summary tiles. One `limit=1` request per band -
-   * the server already counts, so this costs five tiny queries rather than
+   * the server already counts, so this costs six tiny queries rather than
    * pulling the whole registry to count client-side.
    */
   useEffect(() => {
@@ -170,6 +222,11 @@ export default function History() {
     navigate(`/history/${sha256}`);
   };
 
+  const handleSort = (key: SortKey) =>
+    setSort((s) =>
+      s.key === key ? { key, order: s.order === 'asc' ? 'desc' : 'asc' } : { key, order: FIRST_ORDER[key] },
+    );
+
   const totalPages = Math.max(1, Math.ceil(total / LIMIT));
   const filtered = Boolean(appliedSearch) || filter !== 'all';
 
@@ -192,7 +249,7 @@ export default function History() {
       />
 
       {/* Band summary. Each tile doubles as the filter for that band. */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
         {BANDS.map((b) => {
           const tone = BAND_TONE[b.value];
           const active = filter === b.value;
@@ -291,19 +348,19 @@ export default function History() {
             <table className="w-full">
               <thead className="bg-slate-50/70">
                 <tr className="text-left text-sm font-medium text-slate-600">
-                  <th className="px-5 py-3">Application</th>
-                  <th className="px-4 py-3">Verdict</th>
-                  <th className="px-4 py-3">Risk score</th>
-                  <th className="px-4 py-3">Family</th>
-                  <th className="px-4 py-3 hidden lg:table-cell">Coverage</th>
+                  <SortHeader column="application" label="Application" sort={sort} onSort={handleSort} className="px-5 py-3" />
+                  <SortHeader column="verdict" label="Verdict" sort={sort} onSort={handleSort} className="px-4 py-3" />
+                  <SortHeader column="score" label="Risk score" sort={sort} onSort={handleSort} className="px-4 py-3" />
+                  <SortHeader column="family" label="Family" sort={sort} onSort={handleSort} className="px-4 py-3" />
+                  <SortHeader column="coverage" label="Coverage" sort={sort} onSort={handleSort} className="px-4 py-3 hidden lg:table-cell" />
                   <th className="px-4 py-3 hidden 2xl:table-cell">SHA-256</th>
-                  <th className="px-4 py-3 hidden md:table-cell">Scanned</th>
+                  <SortHeader column="scanned" label="Scanned" sort={sort} onSort={handleSort} className="px-4 py-3 hidden md:table-cell" />
                   <th className="px-4 py-3" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {cases.map(c => {
-                  const tone = toneFor(c.risk_band);
+                  const tone = c.inconclusive ? BAND_TONE.incomplete : toneFor(c.risk_band);
                   const score = c.final_risk_score ?? 0;
                   return (
                     <tr
@@ -328,20 +385,24 @@ export default function History() {
                         </div>
                       </td>
                       <td className="px-4 py-3.5">
-                        <Badge label={c.risk_band || 'Safe'} variant="risk" />
+                        <Badge label={c.inconclusive ? 'Incomplete' : c.risk_band || 'Not assessed'} variant="risk" />
                       </td>
                       <td className="px-4 py-3.5">
-                        <div className="flex items-center gap-3 min-w-[9rem]">
-                          <span className="text-[15px] font-semibold text-slate-900 tabular-nums w-9">
-                            {formatScore(c.final_risk_score)}
-                          </span>
-                          <span className="h-1.5 flex-1 max-w-[6rem] rounded-full bg-slate-100 overflow-hidden">
-                            <span
-                              className={`block h-full rounded-full ${tone.bar}`}
-                              style={{ width: `${Math.min(100, Math.max(0, score))}%` }}
-                            />
-                          </span>
-                        </div>
+                        {c.inconclusive ? (
+                          <span className="text-sm text-slate-600">No score</span>
+                        ) : (
+                          <div className="flex items-center gap-3 min-w-[9rem]">
+                            <span className="text-[15px] font-semibold text-slate-900 tabular-nums w-9">
+                              {formatScore(c.final_risk_score)}
+                            </span>
+                            <span className="h-1.5 flex-1 max-w-[6rem] rounded-full bg-slate-100 overflow-hidden">
+                              <span
+                                className={`block h-full rounded-full ${tone.bar}`}
+                                style={{ width: `${Math.min(100, Math.max(0, score))}%` }}
+                              />
+                            </span>
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 text-sm text-slate-700">
                         {c.family_classification && c.family_classification !== 'Unknown' ? (

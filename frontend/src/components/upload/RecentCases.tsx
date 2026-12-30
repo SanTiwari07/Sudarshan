@@ -5,7 +5,7 @@ import { API_BASE } from '../../config';
 import { getToken } from '../../pages/Login';
 import { useAnalysis } from '../../context/AnalysisContext';
 import { formatScore } from '../../lib/verdictCopy';
-import { severityOf } from '../../theme/severity';
+import { caseSeverity } from '../../theme/severity';
 
 type RecentCase = {
   sha256: string;
@@ -13,6 +13,7 @@ type RecentCase = {
   app_name: string | null;
   final_risk_score: number | null;
   risk_band: string | null;
+  inconclusive: boolean;
   created_at: string;
 };
 
@@ -61,7 +62,7 @@ export default function RecentCases() {
       <ul className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
         {(cases ?? Array.from({ length: 3 }, () => null)).map((c, i) => {
           if (!c) return <li key={i} className="h-16 animate-pulse bg-slate-50" />;
-          const token = severityOf(c.risk_band);
+          const token = caseSeverity(c.risk_band, c.inconclusive);
           const Icon = token.icon;
           return (
             <li key={c.sha256}>
@@ -82,7 +83,11 @@ export default function RecentCases() {
                   <Icon className="h-4 w-4 shrink-0" aria-hidden />
                   {token.label}
                 </span>
-                <span className="text-right text-xl font-semibold tabular-nums text-slate-900">{formatScore(c.final_risk_score)}</span>
+                {c.inconclusive ? (
+                  <span className="whitespace-nowrap text-right text-sm text-slate-600">No score</span>
+                ) : (
+                  <span className="text-right text-xl font-semibold tabular-nums text-slate-900">{formatScore(c.final_risk_score)}</span>
+                )}
               </button>
             </li>
           );

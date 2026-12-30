@@ -64,6 +64,9 @@ export default function BatchJobRow({ job, onRetry, actionLoading }: BatchJobRow
     if (job.status !== 'COMPLETED') {
       return <span className="text-slate-400 font-mono text-xs">-</span>;
     }
+    if (job.inconclusive) {
+      return <Badge label="Incomplete" variant="risk" />;
+    }
     if (!job.risk_band) {
       return <span className="text-slate-400 font-mono text-xs">Analyzed</span>;
     }
@@ -73,6 +76,9 @@ export default function BatchJobRow({ job, onRetry, actionLoading }: BatchJobRow
   const renderScore = () => {
     if (job.status !== 'COMPLETED' || job.final_risk_score == null) {
       return <span className="text-slate-400 font-mono text-xs">-</span>;
+    }
+    if (job.inconclusive) {
+      return <span className="text-slate-600 text-xs whitespace-nowrap">No score</span>;
     }
     return (
       <span className="font-mono font-bold text-sm text-slate-800">

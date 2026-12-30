@@ -1,11 +1,13 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { API_BASE, authHeaders } from '../../config';
+import { isInconclusive } from '../../lib/decision';
 import type { BatchDetail, BatchJob } from '../../types/batch';
 
 interface CaseRiskCache {
   [sha256: string]: {
     final_risk_score: number | null;
     risk_band: string | null;
+    inconclusive: boolean;
   };
 }
 
@@ -54,6 +56,7 @@ export function useBatchProgress(batchId: string | null) {
                 caseCacheRef.current[sha256] = {
                   final_risk_score: cData.final_risk_score ?? null,
                   risk_band: cData.risk_band ?? null,
+                  inconclusive: isInconclusive(cData),
                 };
               }
             } catch {
@@ -68,8 +71,7 @@ export function useBatchProgress(batchId: string | null) {
         if (job.case_sha256 && caseCacheRef.current[job.case_sha256]) {
           return {
             ...job,
-            final_risk_score: caseCacheRef.current[job.case_sha256].final_risk_score,
-            risk_band: caseCacheRef.current[job.case_sha256].risk_band,
+            ...caseCacheRef.current[job.case_sha256],
           };
         }
         return job;
@@ -80,9 +82,12 @@ export function useBatchProgress(batchId: string | null) {
       let high_risk_count = 0;
       let suspicious_count = 0;
       let safe_count = 0;
+      let incomplete_count = 0;
 
       enrichedJobs.forEach((j) => {
-        if (j.status === 'COMPLETED' && j.risk_band) {
+        if (j.status === 'COMPLETED' && j.inconclusive) {
+          incomplete_count++;
+        } else if (j.status === 'COMPLETED' && j.risk_band) {
           const band = j.risk_band.toLowerCase();
           if (band.includes('critical')) critical_count++;
           else if (band.includes('high')) high_risk_count++;
@@ -98,6 +103,7 @@ export function useBatchProgress(batchId: string | null) {
         high_risk_count,
         suspicious_count,
         safe_count,
+        incomplete_count,
       });
       setError(null);
     } catch (err: any) {

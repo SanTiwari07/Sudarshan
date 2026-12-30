@@ -352,6 +352,26 @@ def _as_json(value: Any) -> Any:
     return str(value)
 
 
+def is_inconclusive(case: Dict[str, Any]) -> bool:
+    """
+    Did the engine decline to stand behind this run's score?
+
+    The case page answers this with `isInconclusive` in
+    frontend/src/lib/decision.ts and then shows "No score". The two must test
+    the same signals, or the case list disagrees with the case it opens.
+    """
+    assertions = case.get("execution_assertions")
+    frs = case.get("frs_breakdown")
+    assertions = assertions if isinstance(assertions, dict) else {}
+    frs = frs if isinstance(frs, dict) else {}
+    return bool(
+        case.get("verdict") == "INCOMPLETE_EXERCISE"
+        or assertions.get("incomplete_exercise")
+        or frs.get("verdict_floored_for_incomplete_exercise")
+        or frs.get("verdict_floored_for_evasion")
+    )
+
+
 async def save_case(sha256: str, result: Dict[str, Any], analyst_id: Optional[int] = None) -> None:
     """Persist an analysis result to the cases table."""
     # The result says when it was made. A case that is only being updated keeps
@@ -388,8 +408,8 @@ async def save_case(sha256: str, result: Dict[str, Any], analyst_id: Optional[in
                family_classification, final_risk_score, risk_band, confidence,
                dynamic_available, obfuscation_score, has_reflection, frs_breakdown,
                threat_scenario_table, intelligence_report, analyst_id, created_at,
-               raw_result)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               inconclusive, raw_result)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT (sha256) DO UPDATE SET
                package_name = EXCLUDED.package_name,
                app_name = EXCLUDED.app_name,
@@ -409,6 +429,7 @@ async def save_case(sha256: str, result: Dict[str, Any], analyst_id: Optional[in
                -- Whoever submits the app again sees the case through their job.
                analyst_id = COALESCE(cases.analyst_id, EXCLUDED.analyst_id),
                created_at = COALESCE(?, cases.created_at),
+               inconclusive = EXCLUDED.inconclusive,
                raw_result = EXCLUDED.raw_result
         """
         await db.execute(sql,
@@ -431,6 +452,7 @@ async def save_case(sha256: str, result: Dict[str, Any], analyst_id: Optional[in
                 intel_json,
                 analyst_id,
                 created_at or now,
+                1 if is_inconclusive(result) else 0,
                 raw_json,
                 created_at,
             ),
@@ -617,12 +639,46 @@ def _case_filter_sql(
         )
         params.extend([needle] * 4)
 
-    if band and band.lower() != "all":
-        clauses.append("LOWER(COALESCE(risk_band, '')) = ?")
-        params.append(band.strip().lower())
+    wanted = band.strip().lower() if band else "all"
+    if wanted == "incomplete":
+        clauses.append("inconclusive = 1")
+    elif wanted != "all":
+        # The list shows an incomplete case as "Incomplete", not under the band
+        # its unreliable score fell in, so it is not counted there either.
+        clauses.append("LOWER(COALESCE(risk_band, '')) = ? AND inconclusive = 0")
+        params.append(wanted)
 
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
     return where, params
+
+
+# What each heading of the case list sorts by. The expressions are fixed here and
+# only ever looked up by name, so nothing a caller sends reaches the SQL. NULL
+# means the list shows no value for that case; those go last in both directions.
+_CASE_SORTS = {
+    "application": "LOWER(COALESCE(NULLIF(app_name, ''), package_name))",
+    "verdict": (
+        "CASE WHEN inconclusive = 1 THEN NULL ELSE CASE LOWER(risk_band)"
+        " WHEN 'critical' THEN 4 WHEN 'high risk' THEN 3"
+        " WHEN 'suspicious' THEN 2 WHEN 'safe' THEN 1 END END"
+    ),
+    "score": "CASE WHEN inconclusive = 1 THEN NULL ELSE final_risk_score END",
+    "family": "NULLIF(NULLIF(LOWER(family_classification), 'unknown'), '')",
+    "coverage": "COALESCE(dynamic_available, 0)",
+    "scanned": "created_at",
+}
+
+
+def _case_order_sql(sort: str, descending: bool) -> str:
+    """ORDER BY for the case list. Ends in a unique column so pages never overlap."""
+    direction = "DESC" if descending else "ASC"
+    if sort == "scanned":
+        return f" ORDER BY created_at {direction}, sha256"
+    expression = _CASE_SORTS[sort]
+    return (
+        f" ORDER BY CASE WHEN {expression} IS NULL THEN 1 ELSE 0 END,"
+        f" {expression} {direction}, created_at DESC, sha256"
+    )
 
 
 async def list_cases(
@@ -648,6 +704,8 @@ async def list_case_summaries(
     analyst_id: Optional[int] = None,
     q: Optional[str] = None,
     band: Optional[str] = None,
+    sort: str = "scanned",
+    descending: bool = True,
 ) -> Tuple[int, List[Dict[str, Any]]]:
     """
     Fast paginated case summary listing + total count on a single connection.
@@ -659,8 +717,9 @@ async def list_case_summaries(
     summary_sql = (
         "SELECT sha256, package_name, app_name, version_name, apk_size, "
         "analysis_mode, family_classification, final_risk_score, risk_band, "
-        "confidence, dynamic_available, obfuscation_score, has_reflection, created_at "
-        f"FROM cases{where} ORDER BY created_at DESC LIMIT ? OFFSET ?"
+        "confidence, dynamic_available, obfuscation_score, has_reflection, created_at, "
+        "inconclusive "
+        f"FROM cases{where}{_case_order_sql(sort, descending)} LIMIT ? OFFSET ?"
     )
     async with _connect() as db:
         db.row_factory = aiosqlite.Row
@@ -675,6 +734,7 @@ async def list_case_summaries(
         d = dict(r)
         d["dynamic_available"] = bool(d.get("dynamic_available"))
         d["has_reflection"] = bool(d.get("has_reflection"))
+        d["inconclusive"] = bool(d.get("inconclusive"))
         out.append(d)
     return total, out
 
@@ -764,6 +824,7 @@ def _row_to_case(row: Dict) -> Dict[str, Any]:
 
     row["dynamic_available"] = bool(row.get("dynamic_available"))
     row["has_reflection"] = bool(row.get("has_reflection"))
+    row["inconclusive"] = bool(row.get("inconclusive"))
 
     if not raw:
         return _with_lifecycle_defaults(row)

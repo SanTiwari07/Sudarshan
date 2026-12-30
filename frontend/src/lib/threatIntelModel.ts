@@ -894,7 +894,8 @@ export type HistoricalCaseRow = {
   similarity: number;
   verdict: string;
   family: string;
-  risk: number;
+  /** Null when the run did not earn a score. */
+  risk: number | null;
   confidence: number;
   analyst: string;
 };

@@ -2,6 +2,7 @@ import type { FraudCardData } from '../../types/case';
 import type { InvestigationBundle, LedgerScope } from '../../types/investigation';
 import { useInvestigationUI } from '../../context/InvestigationUIContext';
 import { scoreNote } from '../../lib/caseFacts';
+import { isInconclusive } from '../../lib/decision';
 import { getAxesUsed, getSteiWeights } from '../../lib/scoreLedger';
 import { formatScore } from '../../lib/verdictCopy';
 import { exportLedgerCSV } from '../../utils/derive';
@@ -150,7 +151,7 @@ export default function ScoreLedgerSlideOver({ data, bundle }: { data: FraudCard
                   </div>
                 )}
                 <div className="flex justify-between gap-4 text-lg font-semibold text-slate-900">
-                  <dt>Final score</dt>
+                  <dt>{isInconclusive(data) ? 'Total, not reliable enough to be a score' : 'Final score'}</dt>
                   <dd className="tabular-nums">{formatScore(data.final_risk_score)}</dd>
                 </div>
               </dl>

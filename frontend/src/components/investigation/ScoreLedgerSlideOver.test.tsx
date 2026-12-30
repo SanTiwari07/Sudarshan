@@ -28,11 +28,11 @@ const data = {
   },
 } as unknown as FraudCardData;
 
-const show = (scope: string) =>
+const show = (scope: string, shown = data) =>
   render(
     <MemoryRouter initialEntries={[`/case/x?ledger=${scope}`]}>
       <InvestigationUIProvider>
-        <ScoreLedgerSlideOver data={data} bundle={{ ledgerLines: [] } as unknown as InvestigationBundle} />
+        <ScoreLedgerSlideOver data={shown} bundle={{ ledgerLines: [] } as unknown as InvestigationBundle} />
       </InvestigationUIProvider>
     </MemoryRouter>,
   );
@@ -44,6 +44,12 @@ describe('score working', () => {
       expect(screen.getByText(points)).toBeInTheDocument();
     }
     expect(screen.getByText('Not counted')).toBeInTheDocument();
+  });
+
+  it('does not call the total a score when the run did not earn one', () => {
+    show('full', { ...data, verdict: 'INCOMPLETE_EXERCISE' });
+    expect(screen.queryByText('Final score')).not.toBeInTheDocument();
+    expect(screen.getByText('Total, not reliable enough to be a score')).toBeInTheDocument();
   });
 
   it('does not credit points to a cause the engine never scored', () => {

@@ -26,6 +26,7 @@ export default function HistoricalCasesPanel({ data }: { data: FraudCardData }) 
           family_classification: string | null;
           final_risk_score: number | null;
           risk_band: string | null;
+          inconclusive: boolean;
           confidence: number | null;
           package_name: string | null;
         }[];
@@ -34,9 +35,9 @@ export default function HistoricalCasesPanel({ data }: { data: FraudCardData }) 
           .map((c) => ({
             sha256: c.sha256,
             similarity: scoreCaseSimilarity(data, c),
-            verdict: c.risk_band || '-',
+            verdict: c.inconclusive ? 'Incomplete' : c.risk_band || '-',
             family: c.family_classification || 'Unknown',
-            risk: c.final_risk_score ?? 0,
+            risk: c.inconclusive ? null : c.final_risk_score ?? 0,
             confidence: c.confidence ?? 0,
             analyst: '-',
           }))
@@ -89,7 +90,7 @@ export default function HistoricalCasesPanel({ data }: { data: FraudCardData }) 
                     <Badge label={r.verdict} variant="risk" />
                   </td>
                   <td className="px-4 py-2">{r.family}</td>
-                  <td className="px-4 py-2 text-right font-mono">{r.risk.toFixed(0)}</td>
+                  <td className="px-4 py-2 text-right font-mono">{r.risk === null ? 'No score' : r.risk.toFixed(0)}</td>
                   <td className="px-4 py-2 text-right font-mono">{r.confidence}%</td>
                 </tr>
               ))}

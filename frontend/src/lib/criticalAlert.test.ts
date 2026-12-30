@@ -17,7 +17,7 @@ describe('sound on a critical verdict', () => {
       }
       createGain() { return { gain: {}, connect: () => undefined }; }
     });
-    savePreferences({ autoExpandDrawers: true, soundAlerts: true });
+    savePreferences({ soundAlerts: true });
   });
   afterEach(() => vi.unstubAllGlobals());
 
@@ -33,7 +33,7 @@ describe('sound on a critical verdict', () => {
   });
 
   it('is silent when switched off', () => {
-    savePreferences({ autoExpandDrawers: true, soundAlerts: false });
+    savePreferences({ soundAlerts: false });
     alertIfCritical(result({ risk_band: 'Critical' }));
     expect(opened).not.toHaveBeenCalled();
   });

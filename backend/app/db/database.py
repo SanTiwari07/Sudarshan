@@ -1663,6 +1663,33 @@ async def list_batches(
     return [dict(r) for r in rows]
 
 
+async def batch_risk_counts(batch_ids: List[str]) -> Dict[str, Dict[str, int]]:
+    """
+    How the finished apps of each batch were judged, read from their cases.
+
+    A case whose run did not earn its score counts as incomplete and not under
+    its band, as in the case list.
+    """
+    if not batch_ids:
+        return {}
+    placeholders = ",".join("?" for _ in batch_ids)
+    sql = f"""
+        SELECT j.batch_id,
+               CASE WHEN c.inconclusive = 1 THEN 'incomplete'
+                    ELSE LOWER(COALESCE(c.risk_band, '')) END AS band,
+               COUNT(*) AS apps
+        FROM analysis_batch_jobs j JOIN cases c ON c.sha256 = j.case_sha256
+        WHERE j.status = 'COMPLETED' AND j.batch_id IN ({placeholders})
+        GROUP BY 1, 2
+    """
+    counts: Dict[str, Dict[str, int]] = {}
+    async with _connect() as db:
+        async with db.execute(sql, tuple(batch_ids)) as cur:
+            for row in await cur.fetchall():
+                counts.setdefault(row[0], {})[row[1]] = row[2]
+    return counts
+
+
 async def count_batches(created_by: Optional[int] = None) -> int:
     """Count total batches, optionally scoped to an analyst."""
     async with _connect() as db:

@@ -1,21 +1,16 @@
 /** The reader's own choices from the Settings page, kept in this browser. */
 export type Preferences = {
-  autoExpandDrawers: boolean;
   soundAlerts: boolean;
 };
 
 const KEY = 'sudarshan.preferences';
 
-const DEFAULTS: Preferences = { autoExpandDrawers: true, soundAlerts: false };
+const DEFAULTS: Preferences = { soundAlerts: false };
 
 export function loadPreferences(): Preferences {
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') ?? {};
-    return {
-      autoExpandDrawers:
-        typeof saved.autoExpandDrawers === 'boolean' ? saved.autoExpandDrawers : DEFAULTS.autoExpandDrawers,
-      soundAlerts: typeof saved.soundAlerts === 'boolean' ? saved.soundAlerts : DEFAULTS.soundAlerts,
-    };
+    return { soundAlerts: typeof saved.soundAlerts === 'boolean' ? saved.soundAlerts : DEFAULTS.soundAlerts };
   } catch {
     return { ...DEFAULTS };
   }

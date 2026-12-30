@@ -145,3 +145,26 @@ async def test_cases_stored_before_the_column_are_marked_on_upgrade(fresh_databa
         assert await run_migrations(conn) == ["0012_cases_inconclusive"]
     _, rows = await db.list_case_summaries()
     assert {r["app_name"] for r in rows if r["inconclusive"]} == {"old", "evasive"}
+
+
+async def test_batch_totals_count_each_finished_app_once(listed):
+    owner = await db.create_user("batch_owner", "not-a-hash", role="analyst")
+    # Carol's run was incomplete, and b2 has not reached echo yet.
+    jobs = {"b1": ["Alpha", "delta", "Carol"], "b2": ["Alpha", "beta", "echo"], "empty": []}
+    for batch_id, apps in jobs.items():
+        await db.create_batch(batch_id=batch_id, created_by=owner, total_jobs=len(apps))
+        for position, name in enumerate(apps):
+            job_id = f"{batch_id}-{name}"
+            await db.create_batch_job({
+                "job_id": job_id, "batch_id": batch_id, "filename": f"{name}.apk", "sha256": sha(name),
+                "queue_position": position, "created_at": "2026-12-30T00:00:00+00:00", "temp_path": "x",
+            })
+            if job_id != "b2-echo":  # still waiting
+                await db.update_batch_job(job_id, {"status": "COMPLETED", "case_sha256": sha(name)})
+
+    fields = ("critical_count", "high_risk_count", "suspicious_count", "safe_count", "incomplete_count")
+    expected = {"b1": [1, 1, 0, 0, 1], "b2": [0, 1, 0, 1, 0], "empty": [0, 0, 0, 0, 0]}
+    batches = (await listed(path="/batches")).json()["batches"]
+    assert {b["batch_id"]: [b[f] for f in fields] for b in batches} == expected
+    detail = (await listed(path="/batches/b1")).json()
+    assert [detail[f] for f in fields] == expected["b1"]

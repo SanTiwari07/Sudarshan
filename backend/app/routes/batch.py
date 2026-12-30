@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 from app.auth.auth import require_analyst
 from app.case_access import list_scope_analyst_id
 from app.db.database import (
+    batch_risk_counts,
     create_batch,
     create_batch_job,
     get_batch,
@@ -106,6 +107,12 @@ class BatchSummary(BaseModel):
     status: str
     current_job_id: Optional[str] = None
     progress_pct: int = 0
+    # Verdicts of the finished apps.
+    critical_count: int = 0
+    high_risk_count: int = 0
+    suspicious_count: int = 0
+    safe_count: int = 0
+    incomplete_count: int = 0
 
 
 class BatchListResponse(BaseModel):
@@ -133,7 +140,7 @@ class BatchControlResponse(BaseModel):
     message: str
 
 
-def _row_to_batch_summary(row: dict) -> BatchSummary:
+def _row_to_batch_summary(row: dict, risk: Dict[str, int]) -> BatchSummary:
     return BatchSummary(
         batch_id=row["batch_id"],
         created_by=row["created_by"],
@@ -147,6 +154,11 @@ def _row_to_batch_summary(row: dict) -> BatchSummary:
         status=row.get("status", "QUEUED"),
         current_job_id=row.get("current_job_id"),
         progress_pct=_batch_progress(row),
+        critical_count=risk.get("critical", 0),
+        high_risk_count=risk.get("high risk", 0),
+        suspicious_count=risk.get("suspicious", 0),
+        safe_count=risk.get("safe", 0),
+        incomplete_count=risk.get("incomplete", 0),
     )
 
 
@@ -268,12 +280,13 @@ async def list_batches_endpoint(
     scope_id = list_scope_analyst_id(user)
     total = await count_batches(created_by=scope_id)
     rows = await list_batches(limit=limit, offset=offset, created_by=scope_id)
+    risk = await batch_risk_counts([r["batch_id"] for r in rows])
 
     return BatchListResponse(
         total=total,
         limit=limit,
         offset=offset,
-        batches=[_row_to_batch_summary(r) for r in rows],
+        batches=[_row_to_batch_summary(r, risk.get(r["batch_id"], {})) for r in rows],
     )
 
 
@@ -291,9 +304,10 @@ async def get_batch_detail(
     _assert_batch_owner(user, batch)
 
     jobs = await get_batch_jobs(batch_id, limit, offset)
+    risk = await batch_risk_counts([batch_id])
 
     return BatchDetailResponse(
-        **_row_to_batch_summary(batch).model_dump(),
+        **_row_to_batch_summary(batch, risk.get(batch_id, {})).model_dump(),
         jobs=[_row_to_job_summary(j) for j in jobs],
     )
 

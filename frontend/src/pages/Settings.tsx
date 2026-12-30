@@ -111,16 +111,10 @@ export default function Settings() {
           </Panel>
 
           <Panel icon={Sliders} title="Workspace preferences">
-            <div className="divide-y divide-slate-100">
-              <Toggle
-                checked={preferences.autoExpandDrawers}
-                onChange={(autoExpandDrawers) => setPreferences((p) => ({ ...p, autoExpandDrawers }))}
-                title="Open evidence automatically"
-                description="Slide the evidence panel open when you select a finding or evidence reference."
-              />
+            <div>
               <Toggle
                 checked={preferences.soundAlerts}
-                onChange={(soundAlerts) => setPreferences((p) => ({ ...p, soundAlerts }))}
+                onChange={(soundAlerts) => setPreferences({ soundAlerts })}
                 title="Sound on critical verdict"
                 description="Play a short alert when an analysis finishes with a Critical verdict."
               />

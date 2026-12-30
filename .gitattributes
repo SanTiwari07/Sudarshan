@@ -17,3 +17,9 @@ entrypoint.sh   text eol=lf
 *.db            binary
 *.so            binary
 *.jar           binary
+
+# GitHub language statistics.
+# frida-compile output, built from the .js file next to each bundle.
+*.bundle.js     linguist-generated=true
+# Banking baseline corpus: a separate repository, checked out here.
+VIDE/baseline-library/** linguist-vendored=true

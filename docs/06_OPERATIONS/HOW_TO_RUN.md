@@ -314,7 +314,7 @@ PYTHONPATH="backend:shared" python scripts/preflight.py --container
 PYTHONPATH="backend:shared" python scripts/health_check.py        # --quick skips the MobSF scan
 
 # Dynamic pipeline self-test end to end
-PYTHONPATH="backend:shared" python scripts/verify_runtime_pipeline.py
+PYTHONPATH="backend:shared" python scripts/checks/verify_runtime_pipeline.py
 ```
 
 ### Test suite

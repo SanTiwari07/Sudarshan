@@ -16,7 +16,7 @@ Executes a full end-to-end self-test of the dynamic analysis pipeline across all
  11. Structured Report Artifact Generation
 
 Usage:
-  python scripts/verify_runtime_pipeline.py
+  python scripts/checks/verify_runtime_pipeline.py
 """
 
 import sys
@@ -28,7 +28,7 @@ from pathlib import Path
 import os
 
 # Add shared/ and backend/ to sys.path
-root_dir = Path(__file__).resolve().parents[1]
+root_dir = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root_dir / "shared"))
 sys.path.insert(0, str(root_dir / "backend"))
 

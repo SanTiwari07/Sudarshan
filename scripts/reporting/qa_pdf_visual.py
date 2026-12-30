@@ -1,5 +1,5 @@
 """
-scripts/qa_pdf_visual.py
+scripts/reporting/qa_pdf_visual.py
 ========================
 Generates a full-scale PDF Threat Investigation Report for QA,
 renders all pages to PNG images using pypdfium2, and saves them
@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 # Add project root and shared directory
-root_dir = Path(__file__).parents[1]
+root_dir = Path(__file__).parents[2]
 sys.path.insert(0, str(root_dir))
 sys.path.insert(0, str(root_dir / "shared"))
 
@@ -24,7 +24,7 @@ from sudarshan_core.engines.pdf_generator import build_pdf_report
 
 def run_visual_qa():
     # 1. Artifact output directory
-    artifact_dir = Path(__file__).parents[1] / "artifacts_qa"
+    artifact_dir = Path(__file__).parents[2] / "artifacts_qa"
     artifact_dir.mkdir(parents=True, exist_ok=True)
     
     pdf_path = artifact_dir / "sudarshan_investigation_report_qa.pdf"

@@ -1,4 +1,4 @@
-"""String extraction used by scripts/regenerate_fingerprints.py."""
+"""String extraction used by scripts/vide/regenerate_fingerprints.py."""
 
 import importlib.util
 import sys
@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-_SCRIPT = REPO_ROOT / "scripts" / "regenerate_fingerprints.py"
+_SCRIPT = REPO_ROOT / "scripts" / "vide" / "regenerate_fingerprints.py"
 
 
 def _load():

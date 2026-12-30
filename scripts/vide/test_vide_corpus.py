@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "shared"))
 
 from androguard.core.apk import APK
@@ -143,7 +143,7 @@ def analyze_apk(apk_path: Path, baselines) -> Dict[str, Any]:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dir", default=str(REPO_ROOT / "test apk"), help="Directory containing APKs")
+    parser.add_argument("--dir", default=str(REPO_ROOT / "tests" / "apks"), help="Directory containing APKs")
     parser.add_argument("--out", default=str(REPO_ROOT / "reports" / "vide_corpus_results.json"), help="Output JSON")
     args = parser.parse_args()
 

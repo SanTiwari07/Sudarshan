@@ -315,7 +315,7 @@ The axis is also left out when VirusTotal has never seen the file, unless other 
 
 **Impact.** VIDE detection is sound; VIDE *attribution* to a specific bank should not be relied on until the corpus carries discriminative fingerprints.
 
-**Workaround.** Point `BANKING_BASELINE_CORPUS_DIR` at a corpus with genuine per-institution fingerprints, and regenerate with `scripts/regenerate_fingerprints.py`.
+**Workaround.** Point `BANKING_BASELINE_CORPUS_DIR` at a corpus with genuine per-institution fingerprints, and regenerate with `scripts/vide/regenerate_fingerprints.py`.
 
 ---
 

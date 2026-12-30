@@ -2,13 +2,13 @@ import json
 import os
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 def generate_report():
     with open(REPO_ROOT / "reports" / "vide_corpus_results.json", 'r') as f:
         results = json.load(f)
     
-    with open(REPO_ROOT / "test apk" / "corpus_manifest.json", 'r') as f:
+    with open(REPO_ROOT / "tests" / "fixtures" / "corpus_manifest.json", 'r') as f:
         manifest = json.load(f)
         
     with open(REPO_ROOT / "reports" / "vide_corpus_matrix.json", 'r') as f:
@@ -33,7 +33,7 @@ def generate_report():
     md.append("  - **Fix**: Added `loadUrl` to the generic WebView hook intercept logic.")
     md.append("  - **Validation Result**: Pass (Static pipeline integration validated).")
     md.append("- **Bug**: Fake/Non-Independent Ground Truth (Root Cause: `test_vide_corpus.py` inferred identity from `APK.name`).")
-    md.append("  - **File**: `scripts/test_vide_corpus.py`, `scripts/generate_vide_report.py`")
+    md.append("  - **File**: `scripts/vide/test_vide_corpus.py`, `scripts/vide/generate_vide_report.py`")
     md.append("  - **Fix**: Generated a mapping using the corpus's actual `baselines_index.json` metadata linking identities regardless of APK filename.")
     md.append("  - **Validation Result**: Pass.\n")
 
@@ -71,9 +71,9 @@ def generate_report():
 
     md.append("## 13. EXACT FILES MODIFIED")
     md.append("- `shared/sudarshan_core/engines/vide/pipeline.py` (Fixed loadUrl)")
-    md.append("- `scripts/test_vide_corpus.py` (Fixed Ground Truth logic)")
-    md.append("- `scripts/validate_backend.py` (New: Assertion & Anti Evasion tester)")
-    md.append("- `scripts/generate_vide_report.py` (New: Matrix & Validations)\n")
+    md.append("- `scripts/vide/test_vide_corpus.py` (Fixed Ground Truth logic)")
+    md.append("- `scripts/checks/validate_backend.py` (New: Assertion & Anti Evasion tester)")
+    md.append("- `scripts/vide/generate_vide_report.py` (New: Matrix & Validations)\n")
 
     md.append("## 14. REMAINING LIMITATIONS")
     md.append("- Dynamic Capacitor Hooks fail on x86_64 AVD architectures via `frida-server`.\n")

@@ -27,9 +27,9 @@ title="..."/>``.
 
 Usage
 -----
-    python scripts/regenerate_fingerprints.py              # dry run: show diff
-    python scripts/regenerate_fingerprints.py --write      # apply
-    python scripts/regenerate_fingerprints.py --baseline BASE-01-SBI
+    python scripts/vide/regenerate_fingerprints.py              # dry run: show diff
+    python scripts/vide/regenerate_fingerprints.py --write      # apply
+    python scripts/vide/regenerate_fingerprints.py --baseline BASE-01-SBI
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ import zipfile
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "shared"))
 
 from sudarshan_core.engines.vide.corpus_loader import find_corpus_root  # noqa: E402

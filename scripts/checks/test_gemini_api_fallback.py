@@ -22,7 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
-_ROOT = Path(__file__).resolve().parent.parent
+_ROOT = Path(__file__).resolve().parents[2]
 _SHARED = _ROOT / "shared"
 _BACKEND = _ROOT / "backend"
 for _p in (_SHARED, _BACKEND):
@@ -268,7 +268,7 @@ def audit_architecture() -> Tuple[List[CheckResult], Dict[str, Any]]:
     # Hardcoded keys scan (simple pattern)
     hardcoded = []
     for py in _ROOT.rglob("*.py"):
-        if "test_" in py.name or py.parts[-2:] == ("scripts", "test_gemini_api_fallback.py"):
+        if "test_" in py.name or py.parts[-2:] == ("checks", "test_gemini_api_fallback.py"):
             continue
         try:
             text = py.read_text(encoding="utf-8", errors="replace")

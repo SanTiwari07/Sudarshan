@@ -72,8 +72,8 @@ Malware is **never fetched automatically**. For the Drinik end-to-end milestone:
 
    ```bash
    PYTHONPATH="backend:shared" python scripts/apk_ingest.py --drinik
-   PYTHONPATH="backend:shared" python scripts/validate_real_drinik_e2e.py
-   PYTHONPATH="backend:shared" python scripts/validate_real_drinik_e2e.py --dynamic   # needs ADB and an emulator
+   PYTHONPATH="backend:shared" python scripts/checks/validate_real_drinik_e2e.py
+   PYTHONPATH="backend:shared" python scripts/checks/validate_real_drinik_e2e.py --dynamic   # needs ADB and an emulator
    ```
 
 The fixtures in `backend/tests/case_study_fixtures.py` are static regression data. They are not evidence that live dynamic analysis worked, and should never be cited as such.
@@ -82,7 +82,7 @@ The fixtures in `backend/tests/case_study_fixtures.py` are static regression dat
 
 ## VIDE baseline APKs
 
-`VIDE_testapks/` holds ten built baseline applications — `BASE-01-SBI` through `BASE-10-UNION` — used by `scripts/verify_vide_corpus.py` and the VIDE attribution tests.
+`VIDE_testapks/` holds ten built baseline applications — `BASE-01-SBI` through `BASE-10-UNION` — used by `scripts/vide/verify_vide_corpus.py` and the VIDE attribution tests.
 
 > All ten currently produce identical fingerprints, and their palettes collide at ΔE 0. Only the bank name distinguishes one from another, so attribution against this set rests almost entirely on the string axis. Treat detection results from it as meaningful and attribution results as provisional. See [KNOWN_LIMITATIONS.md §5.3](../../../docs/05_SECURITY/KNOWN_SECURITY_LIMITATIONS.md).
 

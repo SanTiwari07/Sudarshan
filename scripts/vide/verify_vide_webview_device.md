@@ -27,11 +27,11 @@ Builds a minimal agent with the same `WebView.loadData` hook + emit schema as `b
 ```powershell
 cd shared\sudarshan_core\engines\frida_hooks
 npx frida-compile vide_live_probe.js -o vide_live_probe.bundle.js
-copy vide_live_probe.bundle.js ..\..\..\..\scripts\vide_live_probe.bundle.js
+cd ..\..\..\..
 
 adb -s 192.168.56.101:5555 install -r backend\test_sample.apk
 $env:PYTHONPATH = "backend;shared"
-python -u scripts\live_vide_webview_verify.py
+python -u scripts\vide\live_vide_webview_verify.py
 ```
 
 Pass criteria:

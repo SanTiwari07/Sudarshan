@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "shared"))
 
 from sudarshan_core.sandbox.config import frida_server_port  # noqa: E402
@@ -21,7 +21,7 @@ from sudarshan_core.sandbox.config import frida_server_port  # noqa: E402
 ADB_SERIAL = os.getenv("SUDARSHAN_ADB_SERIAL", "")
 FRIDA_PORT = int(frida_server_port())
 TARGET_PKG = os.getenv("VIDE_LIVE_TARGET_PKG", "com.android.insecurebankv2")
-PROBE_BUNDLE = REPO / "scripts" / "vide_live_probe.bundle.js"
+PROBE_BUNDLE = REPO / "shared" / "sudarshan_core" / "engines" / "frida_hooks" / "vide_live_probe.bundle.js"
 APK = REPO / "backend" / "test_sample.apk"
 
 

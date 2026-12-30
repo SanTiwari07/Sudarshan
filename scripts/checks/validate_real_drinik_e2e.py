@@ -6,9 +6,9 @@ Does NOT fabricate runtime events or substitute fixture scores for live APK outp
 Fails at the first stage that cannot be honestly verified.
 
 Usage:
-    PYTHONPATH=backend;shared python scripts/validate_real_drinik_e2e.py
-    PYTHONPATH=backend;shared python scripts/validate_real_drinik_e2e.py --apk path/to/drinik.apk
-    PYTHONPATH=backend;shared python scripts/validate_real_drinik_e2e.py --dynamic  # requires ADB+emulator
+    PYTHONPATH=backend;shared python scripts/checks/validate_real_drinik_e2e.py
+    PYTHONPATH=backend;shared python scripts/checks/validate_real_drinik_e2e.py --apk path/to/drinik.apk
+    PYTHONPATH=backend;shared python scripts/checks/validate_real_drinik_e2e.py --dynamic  # requires ADB+emulator
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "backend" / "tests"))
 
 from sudarshan_core.engines.classification_engine import classify_family

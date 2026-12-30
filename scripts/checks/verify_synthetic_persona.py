@@ -4,7 +4,7 @@ import json
 import subprocess
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "shared"))
 
 from sudarshan_core.engines.device_state_simulator import DeviceStateSimulator

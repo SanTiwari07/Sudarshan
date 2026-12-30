@@ -375,6 +375,11 @@ graph TB
 | [`shared/`](shared) | Core library: risk engine, BFCI v2, VIDE, Frida hooks |
 | [`frontend/`](frontend) | React 18 + Vite analyst console |
 | [`tests/`](tests) | Unit and integration suites |
+| [`scripts/`](scripts/README.md) | Setup, health and database commands, plus validation tools |
+| [`VIDE/`](VIDE/README.md) | Reference bank app designs used by the look-alike check |
+| [`harmless-bank-clones/`](harmless-bank-clones) | Safe look-alike apps to try a scan with |
+| [`deploy/`](deploy) | Container security profile |
+| [`assets/`](assets) | Images used in this README |
 | [`docs/`](docs/README.md) | Code-verified documentation portal |
 
 More: [System Architecture](docs/01_ARCHITECTURE/SYSTEM_ARCHITECTURE.md) · [Codebase Map](docs/01_ARCHITECTURE/CODEBASE_MAP.md) · [Data Flow](docs/01_ARCHITECTURE/DATA_FLOW.md)

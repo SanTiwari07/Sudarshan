@@ -103,7 +103,7 @@ def test_corpus_screens_carry_structural_signatures():
     assert login.brand_tokens["colorPrimary"] == "#1b4aa0"
 
     # Assert the shape of the fingerprint, not one literal label: exactStrings
-    # are regenerated from the shipped APK (scripts/regenerate_fingerprints.py),
+    # are regenerated from the shipped APK (scripts/vide/regenerate_fingerprints.py),
     # so pinning a specific string would break on every legitimate corpus
     # refresh. What must hold is that the login screen carries credential
     # labels at all.

@@ -11,10 +11,17 @@
 C:\Projects\Sudarshan\
 ├── backend/               # FastAPI Gateway, case store, auth, workers, and RAG
 ├── analysis-engine/       # Containerized analysis microservice (APKTool, JADX, Frida, ADB)
+├── rust-engine/           # Rust static engine: APK reading, decoding, bank comparison
 ├── shared/                # sudarshan_core: risk engine, VIDE, Frida hooks, schemas
 ├── frontend/              # React 18 / Vite 5 / TailwindCSS analyst dashboard
 ├── tests/                 # Unit and integration test suite (1,970 tests)
-├── scripts/               # Operator tooling, setup scripts, and admin utilities
+├── scripts/               # Operator commands: preflight, health, database, corpus scoring
+│   ├── checks/            # Hand-run end-to-end and live API checks
+│   ├── vide/              # Bank look-alike corpus and WebView verification
+│   └── reporting/         # PDF checks, slide deck, console screenshots
+├── VIDE/                  # Banking baseline corpus (reference app designs)
+├── harmless-bank-clones/  # Safe look-alike APKs for trying a scan
+├── assets/                # README images
 ├── deploy/                # Deployment configurations and Dockerfiles
 ├── docs/                  # Unified documentation portal
 ├── docker-compose.yml     # Standard service stack definition

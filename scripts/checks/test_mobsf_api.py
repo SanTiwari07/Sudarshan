@@ -16,7 +16,7 @@ import requests
 HOST = os.getenv("MOBSF_HOST_EXTERNAL", "http://localhost:8008")
 API_KEY = os.getenv("MOBSF_API_KEY", "sudarshan_mobsf_api_key_2026")
 HEADERS = {"Authorization": API_KEY}
-APK_PATH = Path(__file__).parent.parent / "tests" / "fixtures" / "Vulnerable" / "InsecureBankv2.apk"
+APK_PATH = Path(__file__).parents[2] / "tests" / "fixtures" / "Vulnerable" / "InsecureBankv2.apk"
 
 
 def print_step(step: int, label: str, status: str, detail: str = ""):
@@ -125,7 +125,7 @@ def test_mobsf():
     print("=" * 60)
 
     # Save full report
-    with open(r"d:\Projects\Sudarshan BOI\scripts\mobsf_test_report.json", "w") as f:
+    with open(Path(__file__).parents[1] / "mobsf_test_report.json", "w") as f:
         json.dump(report, f, indent=2)
     print("[INFO] Full report saved to scripts/mobsf_test_report.json")
 

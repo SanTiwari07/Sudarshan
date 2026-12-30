@@ -6,7 +6,7 @@ import tempfile
 import zipfile
 import shutil
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "shared"))
 
 from sudarshan_core.engines.vide.baseline_store import get_baselines
@@ -53,7 +53,7 @@ def build_profile(apk_path: Path) -> UIProfile:
     return suspect
 
 def main():
-    target_dir = REPO_ROOT / "test apk"
+    target_dir = REPO_ROOT / "tests" / "apks"
     apks = list(target_dir.glob("*.apk"))
     baselines = get_baselines()
     

@@ -7,6 +7,13 @@ Hand-run tooling: environment bootstrap, health and preflight checks, database a
 
 The directory is mounted read-only into the backend container at `/opt/sudarshan-scripts`, so operator tools can be run inside the running stack.
 
+| Folder | Contents |
+| :--- | :--- |
+| `scripts/` | Commands operators run: setup, health, database, corpus scoring |
+| `scripts/checks/` | Hand-run end-to-end and live API checks. Files named `test_*` here are not pytest tests |
+| `scripts/vide/` | Bank look-alike corpus tools and the WebView verification |
+| `scripts/reporting/` | PDF checks, slide deck and console screenshots |
+
 ---
 
 ## Environment and sandbox
@@ -72,13 +79,12 @@ Live end-to-end checks. These need a running stack and, where noted, an attached
 
 | Script | Purpose |
 | :--- | :--- |
-| `test_e2e_pipeline.py` | Uploads a real APK through the backend and verifies the returned case |
-| `verify_runtime_pipeline.py` | Dynamic pipeline self-test across the runtime stages, from ADB connectivity through evidence collection |
-| `e2e_live_cert.py` | One-shot live device certification: Frida run, correlation and risk scoring |
-| `validate_real_drinik_e2e.py` | Full pipeline run against a real Drinik sample |
-| `verify_url_ingestion.py` | Exercises URL discovery and candidate ingestion |
-| `test_mobsf_api.py` | MobSF API integration probe; writes `mobsf_test_report.json` |
-| `test_gemini_api_fallback.py` | Exercises Gemini primary/fallback failover behaviour |
+| `checks/verify_runtime_pipeline.py` | Dynamic pipeline self-test across the runtime stages, from ADB connectivity through evidence collection |
+| `checks/e2e_live_cert.py` | One-shot live device certification: Frida run, correlation and risk scoring |
+| `checks/validate_real_drinik_e2e.py` | Full pipeline run against a real Drinik sample |
+| `checks/verify_url_ingestion.py` | Exercises URL discovery and candidate ingestion |
+| `checks/test_mobsf_api.py` | MobSF API integration probe; writes `mobsf_test_report.json` |
+| `checks/test_gemini_api_fallback.py` | Exercises Gemini primary/fallback failover behaviour |
 | `apk_ingest.py` | Computes an APK's SHA-256 case id and writes `ingestion_record.json` |
 
 ---
@@ -87,12 +93,12 @@ Live end-to-end checks. These need a running stack and, where noted, an attached
 
 | Script | Purpose |
 | :--- | :--- |
-| `verify_vide_corpus.py` | Runs VIDE against the built baseline APKs and asserts the engine contract |
-| `regenerate_fingerprints.py` | Regenerates `exactStrings` in a baseline's `fingerprints.json` |
-| `live_vide_webview_verify.py` | Live WebView verification against Genymotion with InsecureBankv2 and the VIDE probe |
-| `frida_vide_webview_trigger.js`, `vide_live_probe.js`, `vide_live_probe.bundle.js` | Frida agent sources and the compiled probe bundle used by the WebView verification |
-| `e2e_visual_evidence_validate.py` | End-to-end visual evidence validation through the running API |
-| `verify_vide_webview_device.md` | Device-side procedure for the WebView verification |
+| `vide/verify_vide_corpus.py` | Runs VIDE against the built baseline APKs and asserts the engine contract |
+| `vide/regenerate_fingerprints.py` | Regenerates `exactStrings` in a baseline's `fingerprints.json` |
+| `vide/live_vide_webview_verify.py` | Live WebView verification against Genymotion with InsecureBankv2 and the VIDE probe |
+| `vide/frida_vide_webview_trigger.js`, `../shared/sudarshan_core/engines/frida_hooks/vide_live_probe.js` | Frida agent sources for the WebView verification. The compiled probe bundle sits beside the second one |
+| `checks/e2e_visual_evidence_validate.py` | End-to-end visual evidence validation through the running API |
+| `vide/verify_vide_webview_device.md` | Device-side procedure for the WebView verification |
 
 Only the `.bundle.js` files are loadable by Frida 17 — the plain `.js` sources are authoring inputs for `frida-compile`.
 
@@ -102,16 +108,10 @@ Only the `.bundle.js` files are loadable by Frida 17 — the plain `.js` sources
 
 | Script | Purpose |
 | :--- | :--- |
-| `qa_pdf_visual.py` | Visual QA pass over generated PDF reports |
-| `inspect_pdf.py` | Dumps PDF internals for debugging a generated report |
-
----
-
-## Repository maintenance
-
-| Script | Purpose |
-| :--- | :--- |
-| `migrate-to-new-github-repo.ps1` | Repository migration helper |
+| `reporting/qa_pdf_visual.py` | Visual QA pass over generated PDF reports |
+| `reporting/inspect_pdf.py` | Dumps PDF internals for debugging a generated report |
+| `reporting/generate_deck.py`, `reporting/export_slides.ps1` | Build the slide deck and export it to `docs/slides/` |
+| `reporting/capture_real_screenshots.py` | Captures console screenshots into `assets/screenshots/` |
 
 ---
 

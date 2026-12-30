@@ -23,7 +23,7 @@ The corpus apps are Capacitor builds, so their UI lives in ``assets/public``
 so this runs without apktool.
 
 Usage:
-    python scripts/verify_vide_corpus.py [--json]
+    python scripts/vide/verify_vide_corpus.py [--json]
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "shared"))
 
 from sudarshan_core.engines.vide.baseline_store import get_baselines  # noqa: E402
@@ -349,7 +349,7 @@ def main() -> int:
         print(
             "  Hint: if this is a fresh corpus checkout, its exactStrings are\n"
             "  spec-authored and drift from what the built APKs render. Run\n"
-            "  `python scripts/regenerate_fingerprints.py --write` to rebuild\n"
+            "  `python scripts/vide/regenerate_fingerprints.py --write` to rebuild\n"
             "  them from the shipped artifacts, then re-run this check."
         )
     print(f"Result contract:      {contract_ok}/{len(results)} "

@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 
 # Add shared/ and backend/ to sys.path
-_ROOT = Path(__file__).resolve().parent.parent
+_ROOT = Path(__file__).resolve().parents[2]
 _SHARED = _ROOT / "shared"
 _BACKEND = _ROOT / "backend"
 for _p in (_SHARED, _BACKEND):

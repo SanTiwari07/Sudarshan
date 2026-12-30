@@ -11,7 +11,7 @@ Endpoints:
 """
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -20,7 +20,7 @@ from app.auth.auth import require_analyst, require_soc_lead
 from app.case_access import assert_case_visible, authorized_case_hash, list_scope_analyst_id
 from app.db.database import (
     ANALYST_VERDICTS, CASE_STATUSES, add_case_note, assign_case, count_cases,
-    get_case, get_case_notes, get_user_by_id, list_case_summaries, list_cases,
+    get_case, get_case_notes, get_user_by_id, is_inconclusive, list_case_summaries, list_cases,
     save_case, set_case_status, set_case_verdict,
 )
 from app.db.intel import iocs_for_case, shared_indicators
@@ -286,6 +286,9 @@ class CaseSummary(BaseModel):
     dynamic_available: bool = False
     obfuscation_score: float = 0.0
     has_reflection: bool = False
+    # True when the run did not earn its score. The list then shows "Incomplete"
+    # and no score, as the case page does.
+    inconclusive: bool = False
     created_at: str
 
 
@@ -372,6 +375,7 @@ def _case_detail_from_row(row: Dict[str, Any]) -> CaseDetail:
         dynamic_available=bool(row.get("dynamic_available")),
         obfuscation_score=float(row.get("obfuscation_score") or 0.0),
         has_reflection=bool(row.get("has_reflection")),
+        inconclusive=is_inconclusive(row),
         created_at=row.get("created_at", ""),
         base_score=row.get("base_score"),
         ai_confidence_multiplier=row.get("ai_confidence_multiplier"),
@@ -433,19 +437,22 @@ async def list_all_cases(
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     q: Optional[str] = Query(default=None, max_length=200, description="Match sha256, package, app name or family"),
-    band: Optional[str] = Query(default=None, max_length=40, description="Exact risk band, or 'all'"),
+    band: Optional[str] = Query(default=None, max_length=40, description="Exact risk band, 'incomplete', or 'all'"),
+    sort: Literal["application", "verdict", "score", "family", "coverage", "scanned"] = "scanned",
+    order: Literal["asc", "desc"] = "desc",
     user: dict = Depends(require_analyst),
 ):
     """
     Return paginated case history (scoped to analyst_id for role=analyst).
 
-    `q` and `band` are applied in SQL rather than by the client: the page only
+    `q`, `band` and `sort` are applied in SQL rather than by the client: the page only
     ever holds one page of rows, so a client-side filter silently searched
     1/N of the registry.
     """
     scope_id = list_scope_analyst_id(user)
     total, rows = await list_case_summaries(
-        limit=limit, offset=offset, analyst_id=scope_id, q=q, band=band
+        limit=limit, offset=offset, analyst_id=scope_id, q=q, band=band,
+        sort=sort, descending=order == "desc",
     )
 
     cases = [
@@ -463,6 +470,7 @@ async def list_all_cases(
             dynamic_available=bool(r.get("dynamic_available")),
             obfuscation_score=float(r.get("obfuscation_score") or 0.0),
             has_reflection=bool(r.get("has_reflection")),
+            inconclusive=r["inconclusive"],
             created_at=r.get("created_at", ""),
         )
         for r in rows
@@ -551,5 +559,6 @@ async def get_case_detail(
         row.get("incomplete_exercise")
         or (assertions or {}).get("incomplete_exercise")
     )
+    row["inconclusive"] = is_inconclusive(row)
 
     return row

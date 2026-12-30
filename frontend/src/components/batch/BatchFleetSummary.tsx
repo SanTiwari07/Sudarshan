@@ -7,7 +7,7 @@ import { TYPOGRAPHY } from '../../theme/typography';
  * Fleet totals across every batch this account has run.
  *
  * The batch page opened straight onto a queue of filenames, which shows that
- * the feature works but not what it is for. These four numbers are the whole
+ * the feature works but not what it is for. These numbers are the whole
  * argument for batch mode - "we processed this many, and this many came back
  * dangerous" - and they are the one thing on the page a reader can take in
  * without reading a single row.
@@ -19,6 +19,7 @@ type Totals = {
   high: number;
   suspicious: number;
   safe: number;
+  incomplete: number;
   failed: number;
 };
 
@@ -26,14 +27,16 @@ function aggregate(batches: BatchSummary[]): Totals {
   return batches.reduce<Totals>(
     (acc, b) => ({
       batches: acc.batches + 1,
-      apks: acc.apks + (b.total_jobs || 0),
+      // Finished apps only, so the verdicts beside it add up to it.
+      apks: acc.apks + (b.completed_jobs || 0),
       critical: acc.critical + (b.critical_count ?? 0),
       high: acc.high + (b.high_risk_count ?? 0),
       suspicious: acc.suspicious + (b.suspicious_count ?? 0),
       safe: acc.safe + (b.safe_count ?? 0),
+      incomplete: acc.incomplete + (b.incomplete_count ?? 0),
       failed: acc.failed + (b.failed_jobs || 0),
     }),
-    { batches: 0, apks: 0, critical: 0, high: 0, suspicious: 0, safe: 0, failed: 0 },
+    { batches: 0, apks: 0, critical: 0, high: 0, suspicious: 0, safe: 0, incomplete: 0, failed: 0 },
   );
 }
 
@@ -43,9 +46,14 @@ const TILES: Array<{ key: keyof Totals; label: string; tone: string }> = [
   { key: 'high', label: 'High risk', tone: 'text-orange-600' },
   { key: 'suspicious', label: 'Suspicious', tone: 'text-amber-600' },
   { key: 'safe', label: 'Safe', tone: 'text-emerald-600' },
+  { key: 'incomplete', label: 'Incomplete', tone: 'text-slate-600' },
 ];
 
-export default function BatchFleetSummary() {
+/** The server returns at most this many batches at a time. */
+const PAGE = 100;
+
+/** `progress` changes when an app finishes, and the totals are then read again. */
+export default function BatchFleetSummary({ progress }: { progress: string }) {
   const [totals, setTotals] = useState<Totals | null>(null);
 
   useEffect(() => {
@@ -53,12 +61,17 @@ export default function BatchFleetSummary() {
 
     (async () => {
       try {
-        const res = await fetch(`${API_BASE}/batches?limit=100&offset=0`, {
-          headers: authHeaders(),
-        });
-        if (!res.ok) return;
-        const data: BatchListResponse = await res.json();
-        if (!cancelled) setTotals(aggregate(data.batches));
+        const batches: BatchSummary[] = [];
+        for (;;) {
+          const res = await fetch(`${API_BASE}/batches?limit=${PAGE}&offset=${batches.length}`, {
+            headers: authHeaders(),
+          });
+          if (!res.ok || cancelled) return;
+          const data: BatchListResponse = await res.json();
+          batches.push(...data.batches);
+          if (data.batches.length < PAGE) break;
+        }
+        if (!cancelled) setTotals(aggregate(batches));
       } catch {
         /* The summary is additive - a failure just leaves it off the page. */
       }
@@ -67,9 +80,9 @@ export default function BatchFleetSummary() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [progress]);
 
-  if (!totals || totals.apks === 0) return null;
+  if (!totals || totals.batches === 0) return null;
 
   return (
     <section

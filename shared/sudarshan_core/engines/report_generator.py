@@ -2094,7 +2094,7 @@ def _quality_grade_html(grade: str) -> str:
         "C": "background only",
     }.get(g, "")
     tail = f' <span class="muted">&mdash; {caption}</span>' if caption else ""
-    return f'<span class="grade {cls}">{g}</span>{tail}'
+    return f'<span class="grade {cls}">{_esc(g)}</span>{tail}'
 
 
 def _screenshot_meta_rows(scr: Dict[str, Any]) -> str:

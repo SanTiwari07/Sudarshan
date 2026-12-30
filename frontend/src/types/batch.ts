@@ -26,6 +26,7 @@ export interface BatchJob {
   // Enriched case info if fetched/available
   final_risk_score?: number | null;
   risk_band?: string | null;
+  inconclusive?: boolean;
 }
 
 export interface BatchSummary {
@@ -46,6 +47,7 @@ export interface BatchSummary {
   high_risk_count?: number;
   suspicious_count?: number;
   safe_count?: number;
+  incomplete_count?: number;
 }
 
 export interface BatchDetail extends BatchSummary {

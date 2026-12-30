@@ -195,3 +195,27 @@ def test_harness_action_never_counts_as_observed_sample_behaviour():
         "frida_events": {"harness_action": [LEGACY_HARNESS_EVENT] * 5},
     })
     assert observed == 0
+
+
+def test_evasion_floor_ignores_harness_build_spoof_event():
+    """
+    A harmless app whose run failed instrumentation or rendered no UI with only
+    the harness's Build.<static fields> event must not trigger the evasion floor.
+    """
+    from sudarshan_core.engines.risk_engine import calculate_risk_score
+
+    harmless_flags = {"has_reflection": False, "obfuscation_score": 0.1}
+    for status in ("INSTRUMENTATION_FAILED", "NO_UI_RENDERED"):
+        dyn = _run([LEGACY_HARNESS_EVENT], dynamic_status=status)
+        res = calculate_risk_score(harmless_flags, dynamic_result=dyn)
+        assert res["frs_breakdown"]["verdict_floored_for_evasion"] is False
+
+    # A mixed run with one real low-severity sample probe + harness event still
+    # triggers the evasion floor, reporting only the sample-attributable count.
+    low_probe = {"category": "anti_analysis", "hook": "Build.MODEL", "severity": "LOW"}
+    mixed = _run([LEGACY_HARNESS_EVENT, low_probe], dynamic_status="NO_UI_RENDERED")
+    res_mixed = calculate_risk_score(harmless_flags, dynamic_result=mixed)
+    assert res_mixed["frs_breakdown"]["verdict_floored_for_evasion"] is True
+    assert res_mixed["risk_band"] == "Suspicious"
+    dyn_ev = " ".join(res_mixed["risk_explanation"]["component_evidence"]["dynamic"])
+    assert "performed 1 anti-analysis check(s)" in dyn_ev

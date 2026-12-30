@@ -379,3 +379,126 @@ class TestEdgeCases:
         assert 'class="brand-mark-fallback"' in html
         assert ">SUDARSHAN<" in html
         assert "<!DOCTYPE html>" in html
+
+
+class TestHtmlSecurityHardening:
+
+    def test_screenshot_path_traversal_cannot_embed_outside_file(self, tmp_path):
+        import base64
+
+        secret = b"SECRET_OUTSIDE_APK_DIR"
+        secret_file = tmp_path / "secret.txt"
+        secret_file.write_bytes(secret)
+
+        apk_dir = tmp_path / "apk_case"
+        shots_dir = apk_dir / "screenshots"
+        shots_dir.mkdir(parents=True)
+        manifest = {
+            "screenshots": [
+                {"screenshot_id": "SCR-001", "filename": "../secret.txt", "label": "traversal"},
+                {"screenshot_id": "SCR-002", "filename": str(secret_file), "label": "absolute"},
+            ]
+        }
+        (shots_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        html = build_report(_base(), apk_dir=apk_dir)
+        encoded = base64.b64encode(secret).decode("utf-8")
+        assert encoded not in html
+        assert "Frame not retained" in html
+
+    def test_mitre_ids_strictly_validated_and_escaped(self):
+        r = _base()
+        r["intelligence_report"] = {
+            "mitre_techniques_used": [
+                'T1412" onclick="alert(1)" x="',
+                "T1412/../../evil",
+                "T1412.001 \u2014 SMS Interception",
+                "T1409",
+                "javascript:alert(1)",
+            ]
+        }
+        html = build_report(r)
+        assert 'onclick="alert(1)"' not in html
+        assert "T1412/../../evil" not in html or 'href="https://attack.mitre.org/techniques/T1412/../../evil/"' not in html
+        assert 'href="https://attack.mitre.org/techniques/T1412/001/"' in html
+        assert 'href="https://attack.mitre.org/techniques/T1409/"' in html
+        assert 'href="javascript:' not in html
+
+    def test_evidence_finding_id_is_escaped(self, tmp_path):
+        ev = {
+            "records": [{
+                "finding_id": '<img src=x onerror=alert(1)>',
+                "timestamp": 1700000000000,
+                "api": "SmsManager.sendTextMessage",
+                "severity": "HIGH",
+            }]
+        }
+        (tmp_path / "evidence.json").write_text(json.dumps(ev), encoding="utf-8")
+        html = build_report(_base(), apk_dir=tmp_path)
+        assert "<img src=x onerror=alert(1)>" not in html
+        assert "&lt;img src=x onerror=alert(1)&gt;" in html
+
+    def test_vide_tier_label_and_palette_colours_are_sanitised(self):
+        r = _base()
+        r["vide"] = {
+            "available": True,
+            "status": "OK",
+            "visual_impersonation_detected": True,
+            "visual_impersonation_institution": "Bank",
+            "visual_impersonation_confidence": 0.9,
+            "visual_impersonation_tier_label": '<svg onload="alert(1)">',
+            "forensic_breakdown": {
+                "color_scheme": {
+                    "score": 0.8,
+                    "matches": [
+                        {
+                            "baseline_hex": '#112233" onclick="alert(1)',
+                            "suspect_hex": "red;background:url(http://evil.test)",
+                            "delta_e": 1.2,
+                            "verdict": "close",
+                        },
+                        {
+                            "baseline_hex": "#00529B",
+                            "suspect_hex": "#00529A",
+                            "delta_e": 0.4,
+                            "verdict": "exact",
+                        },
+                    ],
+                }
+            },
+        }
+        html = build_report(r)
+        assert "<svg" not in html.lower()
+        assert 'onclick="alert(1)"' not in html
+        assert "url(http://evil.test)" not in html
+        assert "background:#00529B;" in html
+        assert "background:#00529A;" in html
+
+    def test_other_dynamic_fields_are_escaped(self, tmp_path):
+        r = _base()
+        r["threat_scenario_table"] = [{
+            "indicator": "sms",
+            "threat_scenario": "otp",
+            "overlay_risk": "HIGH",
+            "credential_theft_risk": "HIGH",
+            "c2_risk": "LOW",
+            "confidence": "<script>evil_conf()</script>",
+        }]
+        r["dynamic_analysis"] = {
+            "coverage_metrics": {
+                "total_screens_discovered": 2,
+                "unique_screens_visited": 1,
+                "exploration_coverage_percent": 50.0,
+                "nodes_interacted": "<script>evil_nodes()</script>",
+                "loops_detected_and_broken": "<script>evil_loops()</script>",
+                "permissions_granted": "<script>evil_perms()</script>",
+            },
+            "screenshots": [{
+                "screenshot_id": "SCR-1",
+                "filename": "missing.png",
+                "quality": "<",
+            }],
+        }
+        html = build_report(r, apk_dir=tmp_path)
+        assert "<script>evil_" not in html
+        assert '<span class="grade grade-b"><</span>' not in html

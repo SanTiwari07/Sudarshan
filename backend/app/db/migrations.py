@@ -30,6 +30,7 @@ Two rules for anything added here
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, NamedTuple, Sequence, Set
@@ -242,7 +243,38 @@ MIGRATIONS: List[Migration] = [
         "Record who started a discovery session, so others cannot open it",
         add_columns("discovery_sessions", [("created_by", "INTEGER")]),
     ),
+    Migration(
+        "0012_cases_inconclusive",
+        "Let the case list say Incomplete, as the case page does, without reading raw_result",
+        lambda db: _run_0012_migration(db),
+    ),
 ]
+
+async def _run_0012_migration(db):
+    await add_columns("cases", [("inconclusive", "INTEGER NOT NULL DEFAULT 0")])(db)
+    if not {"frs_breakdown", "raw_result"} <= await _columns(db, "cases"):
+        return
+
+    from app.db.database import is_inconclusive
+
+    def parsed(text):
+        try:
+            value = json.loads(text) if text else {}
+        except ValueError:
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    async with db.execute("SELECT sha256 FROM cases") as cur:
+        ids = [row[0] for row in await cur.fetchall()]
+    # One at a time: a stored result can be several megabytes.
+    for sha256 in ids:
+        async with db.execute(
+            "SELECT frs_breakdown, raw_result FROM cases WHERE sha256 = ?", (sha256,)
+        ) as cur:
+            row = await cur.fetchone()
+        case = {**parsed(row[1]), "frs_breakdown": parsed(row[0])}
+        if is_inconclusive(case):
+            await db.execute("UPDATE cases SET inconclusive = 1 WHERE sha256 = ?", (sha256,))
 
 async def _run_0008_migration(db):
     await db.execute("CREATE INDEX IF NOT EXISTS idx_canonical_queue ON canonical_analyses(status, attempt_count, lease_expires_at)")

@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { Settings as SettingsIcon, Shield, Sliders, Keyboard, User, Check } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import PageHeader from '../components/ui/PageHeader';
+import { loadPreferences, savePreferences } from '../lib/preferences';
 
 const RISK_WEIGHTS = [
   ['CT', 'Capability', 0.3],
@@ -73,11 +74,14 @@ function Toggle({
 
 export default function Settings() {
   const { user, role } = useAuth();
-  const [autoExpandDrawers, setAutoExpandDrawers] = useState(true);
-  const [soundAlerts, setSoundAlerts] = useState(false);
+  const [preferences, setPreferences] = useState(loadPreferences);
   const [savedFeedback, setSavedFeedback] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
 
   const handleSave = () => {
+    const saved = savePreferences(preferences);
+    setSaveFailed(!saved);
+    if (!saved) return;
     setSavedFeedback(true);
     setTimeout(() => setSavedFeedback(false), 2000);
   };
@@ -107,21 +111,20 @@ export default function Settings() {
           </Panel>
 
           <Panel icon={Sliders} title="Workspace preferences">
-            <div className="divide-y divide-slate-100">
+            <div>
               <Toggle
-                checked={autoExpandDrawers}
-                onChange={setAutoExpandDrawers}
-                title="Open evidence automatically"
-                description="Slide the evidence panel open when you select a finding or evidence reference."
-              />
-              <Toggle
-                checked={soundAlerts}
-                onChange={setSoundAlerts}
+                checked={preferences.soundAlerts}
+                onChange={(soundAlerts) => setPreferences({ soundAlerts })}
                 title="Sound on critical verdict"
-                description="Play a short alert when an analysis finishes with a critical banking-trojan verdict."
+                description="Play a short alert when an analysis finishes with a Critical verdict."
               />
             </div>
-            <div className="mt-6 pt-5 border-t border-slate-100 flex justify-end">
+            <div className="mt-6 pt-5 border-t border-slate-100 flex items-center justify-end gap-4">
+              {saveFailed && (
+                <p role="alert" className="text-sm text-red-700">
+                  Not saved. This browser is blocking storage for the site.
+                </p>
+              )}
               <button
                 type="button"
                 onClick={handleSave}

@@ -228,6 +228,11 @@ export default function BatchDetailPage() {
                   {batch.safe_count} Safe
                 </span>
               ) : null}
+              {batch.incomplete_count ? (
+                <span className="px-2.5 py-0.5 rounded-full font-bold bg-slate-600 text-white font-mono">
+                  {batch.incomplete_count} Incomplete
+                </span>
+              ) : null}
             </div>
           )}
         </SocCard>

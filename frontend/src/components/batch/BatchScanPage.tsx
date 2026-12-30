@@ -227,7 +227,7 @@ export default function BatchScanPage() {
       />
 
       {/* The scale claim, before the queue that backs it up. */}
-      <BatchFleetSummary />
+      <BatchFleetSummary progress={batch ? `${batch.batch_id} ${batch.completed_jobs} ${batch.status}` : ''} />
 
         {activeTab === 'history' ? (
           <SocCard className="p-6 sm:p-8 border-slate-200/80 shadow-sm">

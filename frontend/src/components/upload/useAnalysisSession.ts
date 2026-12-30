@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { FraudCardData } from '../../types/case';
 import { API_BASE } from '../../config';
+import { alertIfCritical } from '../../lib/criticalAlert';
 import { getToken } from '../../pages/Login';
 import { resolvePipelineUi, type BackendPipelineState } from './backendPipelineStages';
 
@@ -235,6 +236,7 @@ export function useAnalysisSession(onComplete: (data: FraudCardData) => void) {
       setSmoothProgress(100);
       setPipelineUi(resolvePipelineUi({ pipeline_stage: 'COMPLETED', progress_pct: 100 }));
       setResult(analysisResult);
+      alertIfCritical(analysisResult);
       onComplete(analysisResult);
       setPhase('complete');
     } catch (err: unknown) {
@@ -268,6 +270,7 @@ export function useAnalysisSession(onComplete: (data: FraudCardData) => void) {
       setSmoothProgress(100);
       setPipelineUi(resolvePipelineUi({ pipeline_stage: 'COMPLETED', progress_pct: 100 }));
       setResult(analysisResult);
+      alertIfCritical(analysisResult);
       onComplete(analysisResult);
       setPhase('complete');
     } catch (err: unknown) {

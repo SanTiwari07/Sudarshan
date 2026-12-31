@@ -7,7 +7,7 @@ This report concludes the final engineering phase (Phase 7) of the Sudarshan Hyb
 Automated dynamic analysis of banking malware requires overcoming evasive UI designs and complex authentication paths that traditional monkey-testing fails to navigate. Completely AI-driven execution risks non-deterministic scoring and security breaches. A hybrid, bounded approach is required.
 
 ## 3. System Architecture
-Sudarshan enforces a strict boundary between intention (AI Planners) and execution (ToolExecutor). It relies on deterministic Perception to feed bounded candidate actions to a `HybridPlanner` (Jev + Gemini), which safely dispenses UI automation via the `ActionDispatcher`.
+Sudarshan enforces a strict boundary between intention (AI Planners) and execution (ToolExecutor). It relies on deterministic Perception to feed bounded candidate actions to a `HybridPlanner` (Jev + AI model), which safely dispenses UI automation via the `ActionDispatcher`.
 
 ## 4. Static Threat Intelligence
 The STEI module deterministically calculates risk from manifest permissions and hardcoded IOCs. It is fully operational and independent of AI logic.
@@ -21,11 +21,11 @@ The `AgenticExplorer` coordinates observation, candidate generation, and tool ex
 ## 7. Jev Integration
 Jev (TypeSafe) operates as the primary action-selection planner, evaluating textual representations of UI nodes rapidly.
 
-## 8. Gemini Integration
-Gemini acts as the reasoning fallback, particularly when vision capabilities are required to navigate WebViews or obfuscated views.
+## 8. AI Model Integration
+The AI model acts as the reasoning fallback, particularly when vision capabilities are required to navigate WebViews or obfuscated views.
 
 ## 9. HybridPlanner
-The `HybridPlanner` attempts Jev first. Upon low confidence or exception, it gracefully fails over to Gemini. This optimizes both cost/speed and accuracy.
+The `HybridPlanner` attempts Jev first. Upon low confidence or exception, it gracefully fails over to the AI model. This optimizes both cost/speed and accuracy.
 
 ## 10. Deterministic Execution
 Execution remains entirely deterministic. The `ActionDispatcher` intercepts intent, securely fetching synthetic credentials from the `CredentialVault`, and triggering the `ToolExecutor`.
@@ -78,7 +78,7 @@ Deploy onto a rooted device to unlock native Frida hooks. Train Jev on pure canv
 | Perception | VERIFIED | test_perception.py |
 | AgenticExplorer | VERIFIED | test_agentic_explorer.py |
 | Jev Integration | VERIFIED | test_jev_planner.py |
-| Gemini Integration | VERIFIED | Core tests |
+| AI Model Integration | VERIFIED | Core tests |
 | HybridPlanner | VERIFIED | test_hybrid_planner.py |
 | ActionDispatcher | VERIFIED | test_action_dispatch.py |
 | ToolExecutor | VERIFIED | test_tool_executor.py |

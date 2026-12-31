@@ -49,7 +49,7 @@ Sudarshan is built on a philosophy of **Deterministic Authority with Generative 
     ANALYST DECISION
 ```
 
-The AI (Gemini) **never** calculates the risk score or decides the threat classification. Instead, deterministic engines (written in Python) analyze the raw telemetry, compute the Fraud Risk Score (FRS), and apply safety guardrails. The LLM is restricted exclusively to **explaining** those forensic facts, raw telemetry, and database records in plain language for the analyst.
+The AI **never** calculates the risk score or decides the threat classification. Instead, deterministic engines (written in Python) analyze the raw telemetry, compute the Fraud Risk Score (FRS), and apply safety guardrails. The LLM is restricted exclusively to **explaining** those forensic facts, raw telemetry, and database records in plain language for the analyst.
 
 ---
 
@@ -124,11 +124,11 @@ flowchart TD
     FloorAdjust --> FinalScore
     
     FinalScore --> RAG[RAG Context Builder]
-    RAG --> AI{Gemini API Online?}
-    AI -->|Yes| Gemini[Gemini 2.5 Flash\nPlain-English Synthesis]
+    RAG --> AI{AI model API Online?}
+    AI -->|Yes| LLM[AI model\nPlain-English Synthesis]
     AI -->|No| Fallback[Deterministic Fallback Narrative]
     
-    Gemini & Fallback --> DB[Persist to SQLite]
+    LLM & Fallback --> DB[Persist to SQLite]
     DB --> Reports[Generate HTML / PDF / STIX / CSV]
     DB --> Dashboard[Dashboard / Executive View]
     
@@ -136,7 +136,7 @@ flowchart TD
 
     class StaticParse,Androguard,RegexParse,InvManifest,DAE,PID,SELinux,Hooks,Agentic,Action,Network,EvidenceBus,TICache,FetchTI,Correlation,VIDEDiff,Workflow,RiskEngine,FinalScore,RAG,DB process;
     class StaticEval,StaticFallback,SandboxCheck,FridaAttach,LoopCheck,TI,VIDECore,Floors,AI decision;
-    class Gemini ai;
+    class LLM ai;
     class Reports,Dashboard,AnalystDecision output;
 ```
 
@@ -287,7 +287,7 @@ Malware is rarely fully active on launch. It requires a victim to grant accessib
 
 #### How It Works
 1. **Perception**: Dumps the XML layout hierarchy and hashes the screen state.
-2. **Planner**: (Powered by Gemini or fallback logic) Evaluates the layout to identify the most productive action (e.g., clicking "Allow").
+2. **Planner**: (Powered by an AI model or fallback logic) Evaluates the layout to identify the most productive action (e.g., clicking "Allow").
 3. **Execution**: Emits UI commands via ADB.
 4. **Loop Detection**: Evaluates a sliding window of screen hashes (`max_visits=3`). If a loop is detected, it triggers a `LOOP_RECOVERY` backtrack (pressing Back or Home).
 
@@ -364,7 +364,7 @@ Allows Tier-1 analysts to interrogate complex data (like reverse-engineered DEX 
 *   **Output**: Server-Sent Events (SSE) streaming with interactive chips and evidence cards rendered in markdown.
 
 #### Fallback Behavior
-If the Gemini API is down, the chat pipeline fails gracefully and uses a predefined deterministic template explaining that AI is offline, presenting the deterministic risk score directly.
+If the AI model API is down, the chat pipeline fails gracefully and uses a predefined deterministic template explaining that AI is offline, presenting the deterministic risk score directly.
 
 #### Implementation
 `backend/app/ai/gemini_rag.py`
@@ -581,12 +581,12 @@ flowchart TD
 
 ## 18. AI INVESTIGATION + RAG
 
-**AI Boundary**: The Gemini 2.5 Flash model operates strictly as a RAG-grounded synthesizer.
+**AI Boundary**: The AI model operates strictly as a RAG-grounded synthesizer.
 
 1.  **Evidence**: Raw deterministic data is packaged.
 2.  **RAG**: `knowledge_base.json` (MITRE, RBI directives) is queried using BM25 intent algorithms.
 3.  **Sanitization**: `sanitize_block` strips prompt-injection attempts from malicious strings.
-4.  **Prompt**: Instructs Gemini to answer queries strictly using evidence (Temperature: 0.2).
+4.  **Prompt**: Instructs the AI model to answer queries strictly using evidence (Temperature: 0.2).
 5.  **Output**: Streams via Server-Sent Events (SSE) into the interactive UI, rendering evidence cards dynamically.
 
 ---
@@ -658,7 +658,7 @@ flowchart LR
     UI[Vite React Frontend] <--> Gateway[FastAPI Backend\nGateway]
     
     Gateway <--> DB[(SQLite WAL\nsudarshan.db)]
-    Gateway <--> AI[Gemini API]
+    Gateway <--> AI[AI model API]
     Gateway <--> Engine[Analysis Engine\nInternal Worker]
     
     Engine <--> MobSF[MobSF Container]
@@ -699,7 +699,7 @@ An exhaustive 51-endpoint API drives the platform. Key endpoints include:
     *   *Why*: Multi-stage fallback allows ingestion of deliberately corrupted ZIP structures.
 5.  **Dynamic Sandbox**: Frida, mitmproxy, ADB, Genymotion.
     *   *Why*: Industry standard instrumentation and deep TLS interception.
-6.  **AI Engine**: Gemini 2.5 Flash API.
+6.  **AI Engine**: Hosted large language model API.
     *   *Why*: Massive context window suitable for ingesting raw decompiled code and logcat traces.
 
 ---
@@ -727,7 +727,7 @@ An exhaustive 51-endpoint API drives the platform. Key endpoints include:
      ↓
     RAG & Knowledge Base Enrichment
      ↓
-    Gemini Output (Reports & AI Chat)
+    AI Model Output (Reports & AI Chat)
      ↓
     SOC Analyst Dashboard
 ```
@@ -744,7 +744,7 @@ Sudarshan degrades gracefully when subsystems fail:
 4.  **Frida Attach by PID Fails**: Falls back to `device.spawn()` to initiate a fresh process.
 5.  **VM Dormancy / Sleep Evasion**: Analyst can trigger a "Time Warp" API to fast-forward the device clock and execute background `AlarmManager` jobs.
 6.  **Threat Intel Unconfigured/Throttled**: Axis is excluded from FRS and remaining weights are renormalized.
-7.  **Gemini LLM Offline**: Platform generates a deterministic, static templated threat report and disables the chat interface.
+7.  **AI Model Offline**: Platform generates a deterministic, static templated threat report and disables the chat interface.
 
 ---
 
@@ -783,7 +783,7 @@ The platform maintains a large but entirely developer-run testing footprint:
     *   JWT Session management
     *   Risk Engine Mathematical accuracy
     *   VIDE layout parsing accuracy
-    *   API Mock Integrations (VT, Gemini)
+    *   API Mock Integrations (VT, AI model)
 
 ---
 
@@ -883,7 +883,7 @@ flowchart TD
     TI & VIDE & WORKFLOW --> RISK[Deterministic Risk Engine\nSTEI / BFCI / FRS]
     
     RISK --> RAG[RAG Context Construction]
-    RAG --> AI[Gemini API / Fallback Narrative]
+    RAG --> AI[AI model API / Fallback Narrative]
     
     AI --> REPORT[HTML / STIX / PDF Generation]
     AI --> DASHBOARD[Live Pipeline & Technical UI]

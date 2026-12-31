@@ -16,7 +16,7 @@ The system combines:
 2. **Frida Dynamic Behavioral Sandbox**: Runtime instrumentation over an Android sandbox (Genymotion Desktop VM or Android Studio AVD) using a compiled Frida 17.16.4 Java-bridge hook bundle, exact PID attachment, launch stability pacing, and anti-analysis monitoring.
 3. **Deterministic Deep UI Explorer**: 5-level priority perception hierarchy (UI XML, Activity, Frida events, Logcat, and Level 5 vision fallback), rule-based semantic screen classification (17 semantic types + package ownership context), state-graph hash tracking, canonical action dispatch, and state-transition progress verification.
 4. **Deterministic Risk Engine (FRS)**: A strictly bounded 4-axis Fraud Risk Score (0–100) comprising 5-axis STEI (Static Threat Evaluation Index), BFCI v2 (Banking Financial Crime Impact), threat correlation, and banking impact, backed by deterministic escalation rules (such as the **CH27 On-Device Fraud Triad**) and 4 safety floors (Visibility, Static Evidence, Evasion, and Execution Assertions).
-5. **AI Investigation Core & Grounded RAG**: Resilient Gemini AI client with a 3-state circuit breaker (`AVAILABLE`, `DEGRADED`, `OPEN`), primary-to-fallback key/model failover, thinking token budgeting, prompt injection sanitization, and vector RAG indexing.
+5. **AI Investigation Core & Grounded RAG**: Resilient AI client with a 3-state circuit breaker (`AVAILABLE`, `DEGRADED`, `OPEN`), primary-to-fallback key/model failover, thinking token budgeting, prompt injection sanitization, and vector RAG indexing.
 6. **Enterprise Workflow & Analyst UI**: React 18 SPA with Executive Fraud Cards, Technical SOC View, Live Threat Intel, Interactive RAG Investigation Chat, and multi-file Enterprise Batch Scanning.
 
 ---
@@ -32,7 +32,7 @@ graph TB
     subgraph Gateway_Layer["Gateway & Orchestrator (Port 8000)"]
         GATEWAY["FastAPI Backend (backend/app/main.py)<br/>Auth · Cases · Batch Queue · Discovery · Reports"]
         AUTH["JWT / RBAC<br/>(analyst, soc_lead, admin)"]
-        RAG_CORE["RAG Core & Gemini Client<br/>(backend/app/ai/gemini_rag.py)"]
+        RAG_CORE["RAG Core & AI Model Client<br/>(backend/app/ai/gemini_rag.py)"]
         DB[(SQLite Database<br/>sudarshan.db)]
         QUEUE["Async Job Queue & Batch Worker<br/>(analysis_queue.py / batch_worker.py)"]
     end
@@ -149,7 +149,7 @@ Core modules imported across both backend and analysis-engine:
 | `engines/jadx_engine.py` | JADX decompiler wrapper for Java fraud signatures |
 | `engines/classification_engine.py` | Rule-based deterministic malware family classifier |
 | `ai/gemini_provider.py` | `GeminiProviderManager` with 3-state circuit breaker and failover |
-| `ai/gemini_settings.py` | Gemini configuration loader and thinking token budgeting |
+| `ai/gemini_settings.py` | AI model configuration loader and thinking token budgeting |
 | `models/schemas.py` | Shared Pydantic data contracts |
 | `models/manifest.py` | InvestigationManifest pre-sandbox data contract builder |
 | `services/mobsf_client.py` | MobSF REST client |
@@ -330,8 +330,8 @@ graph TD
     end
 
     subgraph Resolution["Provider Resolution"]
-        PRIMARY["Primary Provider<br/>GEMINI_PRIMARY_MODEL (gemini-3.6-flash)<br/>GEMINI_PRIMARY_API_KEY"]
-        FALLBACK["Fallback Provider<br/>GEMINI_FALLBACK_MODEL (gemini-2.5-flash)<br/>GEMINI_FALLBACK_API_KEY"]
+        PRIMARY["Primary Provider<br/>GEMINI_PRIMARY_MODEL<br/>GEMINI_PRIMARY_API_KEY"]
+        FALLBACK["Fallback Provider<br/>GEMINI_FALLBACK_MODEL<br/>GEMINI_FALLBACK_API_KEY"]
     end
 
     CALL --> AVAIL
@@ -369,8 +369,8 @@ The SQLite database (`sudarshan.db`) runs in WAL mode with 9 tables:
 | **MobSF Offline** | Native Androguard analyzer runs; analysis completes cleanly with full static flags. |
 | **APKTool / JADX Missing** | Skipped with non-fatal warning; native parser supplies all required core flags. |
 | **Emulator / Device Offline** | Dynamic analysis skipped; `dynamic_conclusive=False`, dynamic axis excluded, safety floors applied. |
-| **Gemini Primary Rate Limit (429)** | Circuit breaker marks primary `DEGRADED`, enters 60s cooldown, fails over to `gemini-2.5-flash`. |
-| **All Gemini Providers Offline** | Generates deterministic rule-derived executive summaries and advisories with zero hallucinations. |
+| **Primary AI Model Rate Limit (429)** | Circuit breaker marks primary `DEGRADED`, enters 60s cooldown, fails over to the fallback model. |
+| **All AI Providers Offline** | Generates deterministic rule-derived executive summaries and advisories with zero hallucinations. |
 | **Threat Intel API Keys Missing** | Threat correlation skipped cleanly; correlation axis excluded and weights renormalized. |
 | **Corrupted APK Headers** | `ApkRepairEngine` fixes AXML magic and string pool offsets before disassembler execution. |
 

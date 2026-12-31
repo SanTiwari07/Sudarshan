@@ -194,7 +194,7 @@ plus behaviour-tag and relations-graph tests.
 * **No visual verification.** Every frontend change is typechecked, built and
   unit-tested, but no page was rendered in a browser and no screenshot was
   compared. Layout regressions would not have been caught.
-* **The AI endpoints have never run against a real Gemini key** in this cycle.
+* **The AI endpoints have never run against a real AI model key** in this cycle.
   The explainer is tested with an injected fake generator; the live path
   (`default_explainer`) is exercised only for its no-key fallback.
 * **No Suricata or Snort rule has been compiled by the real engine.** Syntax is

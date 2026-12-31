@@ -17,7 +17,7 @@ Package data that ships with the wheel: the Frida agent bundles (`engines/frida_
 
 ```text
 sudarshan_core/
-├── ai/                  Gemini provider manager, settings, artifact explainer
+├── ai/                  AI provider manager, settings, artifact explainer
 ├── analyzers/           Native Androguard APK analyzer
 ├── brand/               Brand marks used by the PDF and HTML renderers
 ├── engines/             Analysis, scoring, reporting and exploration engines
@@ -133,7 +133,7 @@ Blocked ADB subcommands: `tcpip`, `usb`, `pair`, `unpair`, `kill-server`, `start
 
 ## AI layer
 
-[`ai/gemini_provider.py`](sudarshan_core/ai/gemini_provider.py) is the only place a model is called. It manages primary and fallback slots, a per-slot circuit breaker with cooldown, bounded retries with exponential backoff, and automatic stripping of Gemini 3.x thinking configuration when failing over to a 2.5 model. [`ai/gemini_settings.py`](sudarshan_core/ai/gemini_settings.py) resolves keys and models from the environment and reports one of `failover`, `primary_only`, `fallback_only` or `unconfigured`.
+[`ai/gemini_provider.py`](sudarshan_core/ai/gemini_provider.py) is the only place a model is called. It manages primary and fallback slots, a per-slot circuit breaker with cooldown, bounded retries with exponential backoff, and automatic stripping of the primary model's thinking configuration when failing over to the fallback model. [`ai/gemini_settings.py`](sudarshan_core/ai/gemini_settings.py) resolves keys and models from the environment and reports one of `failover`, `primary_only`, `fallback_only` or `unconfigured`.
 
 [`engines/agentic/sanitizer.py`](sudarshan_core/engines/agentic/sanitizer.py) is the single sanitization choke point for attacker-controlled strings. It neutralises prompt fence delimiters, defangs rather than drops, bounds output length, and never raises. It performs no scoring and is never consulted by the risk engine.
 

@@ -100,7 +100,7 @@ Kept deliberately: `Test APK/`, `tests/apks/`, `tests/fixtures/` (the three tree
 | VIDE visual impersonation | PARTIAL | PASS | PASS | FAIL (benign app flagged) | PARTIAL |
 | CH06 signer check | PARTIAL | PASS | PASS | not run on a genuine bank APK | PARTIAL (no fingerprints) |
 | Risk engine (STEI/BFCI/FRS, floors) | PASS | PASS | PASS | PASS | PASS |
-| AI / Gemini (RAG chat, failover, sanitisation) | PASS | PASS | PASS (mocked) | RAG index built live; chat not exercised with a live key | PARTIAL |
+| AI (RAG chat, failover, sanitisation) | PASS | PASS | PASS (mocked) | RAG index built live; chat not exercised with a live key | PARTIAL |
 | Reports: HTML, PDF, STIX, IOC CSV, MITRE, YARA | PASS | PDF only | PASS | PASS (all 200) | PASS |
 | Case history / notes / evidence / IOCs | PASS | PASS | PASS | PASS (after Postgres fix) | PASS |
 | Screenshots manifest/images | PASS | PASS | PASS | PASS | PASS |
@@ -164,14 +164,14 @@ Remaining intentional hardcoded values:
 - **`http://localhost:8000/api/v1` frontend fallback** — used only when `VITE_API_URL` is unset (Compose sets it).
 - **Default CORS origins `localhost:5173`** — dev default; `CORS_ALLOW_ORIGINS` overrides.
 - **Scoring weights** (STEI 0.60/0.20/0.10/0.05/0.05, FRS 0.25/0.35/0.20/0.20, VIDE 0.40/0.35/0.25, IOC TTL 24 h) — algorithmic constants of the deterministic engine; the UI labels were verified to match.
-- **Gemini model defaults** (`gemini-2.5-flash`) — overridable via `GEMINI_*_MODEL`.
+- **AI model defaults** — overridable via `GEMINI_*_MODEL`.
 - **Postgres user/db name `sudarshan`** — non-secret identifiers; the password is now required config.
 - **`ADMIN_USERNAME` default `admin`** — username only; password is random-generated if unset.
 
 ## 9. Secrets Audit
 
 - `.env` and `.sudarshan_sandbox.env` have **never** been committed.
-- Every secret value in the local `.env` was searched in all commits (values never printed): JWT secret, Gemini keys, VT/OTX/AbuseIPDB keys — **not found**. The **admin password was found in 2 tracked files and 4 historical commits** → files removed; **rotation required**. The MobSF key in `.env` equals the formerly published Compose default → **change it**.
+- Every secret value in the local `.env` was searched in all commits (values never printed): JWT secret, AI model keys, VT/OTX/AbuseIPDB keys — **not found**. The **admin password was found in 2 tracked files and 4 historical commits** → files removed; **rotation required**. The MobSF key in `.env` equals the formerly published Compose default → **change it**.
 - An older admin password (`scripts/e2e_visual_evidence_validate.py`) and demo passwords were removed from the tree; they remain in history — do not reuse them.
 - Pattern scans (Google API keys, private keys, GitHub tokens, `sk-` keys) found only a fake key in a unit test.
 - `POSTGRES_PASSWORD=sudarshan` was appended to the **local, untracked** `.env` only so the existing `sudarshan_pgdata` volume keeps working; rotate it with `ALTER USER`.
@@ -218,7 +218,7 @@ Tested against the running Compose stack (PostgreSQL backend) with the host emul
 6. Logout revoked the session (`/me` 401).
 7. A malware sample (Cerberus) returned from a prior analysis: verdict *Suspicious*, dynamic `CRASHED_BEFORE_EXPLORATION` (correctly inconclusive).
 
-Not tested live: batch scanning UI, Gemini chat with a live key, Genymotion provider, the hardened overlay at runtime (config only).
+Not tested live: batch scanning UI, AI model chat with a live key, Genymotion provider, the hardened overlay at runtime (config only).
 
 ## 14. GCP Deployment Readiness
 
@@ -234,7 +234,7 @@ No GCP artefact exists in the repository (no Cloud Build, Cloud Run, GKE, Terraf
 | Dynamic sandbox (AVD/Genymotion + ADB + Frida) | GCP REQUIRES INFRASTRUCTURE | Compute Engine VM with nested virtualisation (or Genymotion Cloud / physical device farm), rooted image, private network only; ADB is reached via `ADB_SERVER_SOCKET` — cannot run on Cloud Run |
 | MobSF | GCP REQUIRES INFRASTRUCTURE | Separate VM/GKE service with persistent disk (3.5 GB image) |
 | mitmproxy | GCP REQUIRES INFRASTRUCTURE | Must sit on the sandbox's network path; co-locate with the emulator host |
-| AI (Gemini) / threat intel | GCP READY | Keys via Secret Manager |
+| AI / threat intel | GCP READY | Keys via Secret Manager |
 
 ## 15. Known Limitations
 

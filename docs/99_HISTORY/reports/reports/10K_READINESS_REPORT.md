@@ -27,7 +27,7 @@ The system has been comprehensively validated against the 10K scaling requiremen
 
 ### 5. AI Resilience 
 **Status: Verified**
-- **Evidence:** Explored and verified `gemini_client.py` and `gemini_rag.py`. Built-in deterministic fallback logic exists and correctly mitigates model outages by routing execution to local rule-based evaluations when Gemini raises `ServiceUnavailable` or analogous errors.
+- **Evidence:** Explored and verified `gemini_client.py` and `gemini_rag.py`. Built-in deterministic fallback logic exists and correctly mitigates model outages by routing execution to local rule-based evaluations when the AI model raises `ServiceUnavailable` or analogous errors.
 
 ### 6. Sandbox Isolation
 **Status: Verified**

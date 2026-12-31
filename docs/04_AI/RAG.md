@@ -1,4 +1,4 @@
-# SUDARSHAN — Evidence-Grounded Gemini RAG Engine
+# SUDARSHAN — Evidence-Grounded AI RAG Engine
 
 > **Classification:** AUTHORITATIVE  
 > **Source Module:** `backend/app/ai/gemini_rag.py`  
@@ -13,8 +13,8 @@ graph LR
     INTENT --> RETRIEVER[2. Hybrid Evidence Retriever]
     RETRIEVER --> CONTEXT[3. Context Builder & Compressor]
     CONTEXT --> SANITIZER[4. Prompt Injection Sanitizer]
-    SANITIZER --> GEMINI[5. Gemini 2.5 Flash Streamer]
-    GEMINI --> RESPONSE[Structured 7-Section Response]
+    SANITIZER --> LLM[5. AI Answer Streamer]
+    LLM --> RESPONSE[Structured 7-Section Response]
 ```
 
 ### Stage 1: Intent Classification
@@ -30,7 +30,7 @@ Extracts only relevant evidence chunks, bounding prompt token size.
 Sanitizes all text chunks against prompt injection attacks using `sanitize_block()`.
 
 ### Stage 5: Structured 7-Section Response
-Gemini formats answers according to an immutable template:
+The AI model formats answers according to an immutable template:
 1. Executive Verdict & FRS Reference
 2. Confirmed Forensic Facts
 3. Targeting Attribution

@@ -55,7 +55,7 @@ graph TD
 * **`/fraud-card` (`FraudCard.tsx`)**: Executive view displaying the FRS score dial, Risk Band badge, Verdict status, plain-English summary, and CERT-In advisories.
 * **`/technical` (`TechnicalView.tsx`)**: Deep SOC analyst view with tabs for Manifest, Code Findings, VIDE Impersonation, Behavioral Timeline, Frida Hooks, and Screenshot Gallery.
 * **`/threat-intel` (`ThreatIntelView.tsx`)**: Threat actor attribution, IOC reputation table (VirusTotal, OTX, AbuseIPDB), and STIX 2.1 / CSV export downloads.
-* **`/chat` (`InvestigationChat.tsx`)**: Interactive multi-turn chat interface querying the case findings using Gemini RAG.
+* **`/chat` (`InvestigationChat.tsx`)**: Interactive multi-turn chat interface querying the case findings using AI RAG.
 * **`/batch` (`BatchScan.tsx`)**: Multi-file enterprise APK upload portal.
 * **`/batch/:batch_id` (`BatchDetail.tsx`)**: Real-time batch progress monitor with per-job status, retry, and cancellation controls.
 * **`/history` (`History.tsx`)**: Searchable, paginated audit trail of all previous analyses.

@@ -12,8 +12,8 @@ The regression suite continuously tests the offline boundaries, mock integration
 ## 2. Jev & HybridPlanner Behaviors Observed
 Throughout Phase 5 and Phase 6 validations:
 - **Jev Usage:** Mock Jev correctly fulfilled all integration constraints without invoking real external TypeSafe APIs during Phase 6 and final regressions.
-- **Jev Success:** Phase 5B observed a valid high-confidence Jev decision that completely bypassed Gemini execution, validating cost-saving constraints.
-- **Gemini Fallback:** Phase 5B observed that when Jev returned low-confidence (<0.85 by default) or failed internally, the execution gracefully fell back to Gemini, which successfully issued the correct action.
+- **Jev Success:** Phase 5B observed a valid high-confidence Jev decision that completely bypassed AI model execution, validating cost-saving constraints.
+- **AI Model Fallback:** Phase 5B observed that when Jev returned low-confidence (<0.85 by default) or failed internally, the execution gracefully fell back to the AI model, which successfully issued the correct action.
 - **Real Jev API Calls in Phase 6/7:** 0 calls.
 
 ## 3. UI and State Exploration Behaviors Observed

@@ -8,13 +8,13 @@ Credit protection: PARTIAL
 
 ## Per-cycle Results (from Run #2)
 
-| Cycle | Jev | Selected Candidate | Confidence | Gemini Called | Validation | Execution | Verification |
+| Cycle | Jev | Selected Candidate | Confidence | AI Model Called | Validation | Execution | Verification |
 |------|-----|--------------------|------------|---------------|------------|-----------|--------------|
 | 1 | CALLED | ACT-003 | 0.32 | YES (Fallback) | PASS | PASS | PASS |
 | 2 | CALLED | ACT-00X | unknown | NO (Graph) | PASS | PASS | PASS |
 | 3 | CALLED | ACT-026 | 0.61 | NO | PASS | PASS | PASS |
 
-*(Note: In Cycle 1, Gemini was called due to low Jev confidence `0.32`. In Cycle 3, Jev confidence was `0.61` against a `0.5` test threshold, bypassing Gemini completely).*
+*(Note: In Cycle 1, the AI model was called due to low Jev confidence `0.32`. In Cycle 3, Jev confidence was `0.61` against a `0.5` test threshold, bypassing the AI model completely).*
 
 ## Integration
 Confirm:
@@ -43,6 +43,6 @@ PASS
    - **Regression test added:** `test_hybrid_invalidate_cache` in `test_hybrid_planner.py`.
 
 ## Recommendation
-The Hybrid architecture successfully isolated execution boundaries, gracefully fell back to Gemini under low-confidence conditions, and entirely bypassed Gemini when Jev returned high-confidence actions.
+The Hybrid architecture successfully isolated execution boundaries, gracefully fell back to the AI model under low-confidence conditions, and entirely bypassed the AI model when Jev returned high-confidence actions.
 
 Phase 5B is structurally validated. The Hybrid architecture is READY for a larger controlled test.

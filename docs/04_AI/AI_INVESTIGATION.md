@@ -2,7 +2,7 @@
 
 > **Classification:** AUTHORITATIVE  
 > **Source Modules:** `backend/app/ai/gemini_rag.py`, `backend/app/ai/gemini_client.py`  
-> **Model:** Google Gemini (`gemini-2.5-flash`)  
+> **Model:** A large language model, set by `GEMINI_MODEL`  
 > **Last Verified:** 2026-09-25  
 
 ---

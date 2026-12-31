@@ -37,7 +37,7 @@ Target platforms:       Windows 10/11, Linux (Ubuntu 22.04+), macOS 13+
 | ADB | 1.0.41+ | `adb version` | Host bridge to the emulator |
 | Python | 3.11+ | `python --version` | `start.ps1` bootstrap, preflight, local test runs |
 | Node.js | 18+ | `node --version` | Frontend development outside Docker only |
-| Gemini API key | — | — | Optional but consequential: without one the agentic planner disables itself |
+| AI model API key | — | — | Optional but consequential: without one the agentic planner disables itself |
 
 APKTool, JADX, Java 17, Frida, Androguard, `aapt` and `adb` are installed **inside** the `sudarshan-analysis-engine` image. On the host you need only Docker, ADB and Python.
 
@@ -332,7 +332,7 @@ See [`VALIDATION.md`](operations/VALIDATION.md) and [`../tests/apks/README.md`](
 
 **Sandbox appears absent under Docker Desktop.** Leave `ADB_HOST` empty. Genymotion VMs sit on a VirtualBox host-only adapter that `host.docker.internal` cannot reach; the auto-detect provider resolves the endpoint from `adb devices -l` instead.
 
-**Exploration is shallow and every run reports `TIME_BUDGET_EXHAUSTED`.** Check that a Gemini key is configured — without one the deterministic fallback planner takes over silently. Then raise `FRIDA_ANALYSIS_DURATION` and, on a slow sandbox, `SUDARSHAN_ACTION_DELAY_SCALE`.
+**Exploration is shallow and every run reports `TIME_BUDGET_EXHAUSTED`.** Check that an AI model key is configured — without one the deterministic fallback planner takes over silently. Then raise `FRIDA_ANALYSIS_DURATION` and, on a slow sandbox, `SUDARSHAN_ACTION_DELAY_SCALE`.
 
 **Analysis completes but the verdict says `INCOMPLETE_EXERCISE`.** The sandbox ran and reached no fraud trigger condition. This is a real result, not an error. `GET /api/v1/analysis/{session_id}/suggestions` returns the triggers that were not reached.
 

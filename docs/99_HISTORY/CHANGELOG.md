@@ -15,4 +15,4 @@
 - Verified test suite expanded to 2,841 automated tests.
 - Hardened deterministic risk floors and CH27 Fraud Triad escalation.
 - Zero-copy shared volume architecture between gateway and analysis engine.
-- Gemini 2.5 Flash RAG integration with 3-state circuit breaker.
+- AI RAG integration with 3-state circuit breaker.

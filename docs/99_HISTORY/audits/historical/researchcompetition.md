@@ -44,7 +44,7 @@ What it does **not** contain, and which the brief asked for:
 | Network capture | mitmproxy sidecar → HAR → ingest | unchanged | HIGH |
 | Scoring | 5-axis STEI + BFCI + FRS, with axis exclusion, renormalisation, visibility floor | unchanged | HIGH |
 | Threat intel | VirusTotal, OTX, AbuseIPDB | **the 24 h SQLite cache is never called** | HIGH |
-| AI layer | RAG-grounded **Gemini only**; agentic planner / perception / tool-executor loop | Pure Gemini pipeline | HIGH |
+| AI layer | RAG-grounded, **one hosted AI model only**; agentic planner / perception / tool-executor loop | Single hosted-AI-model pipeline | HIGH |
 | Prompt-injection defence | Single-choke-point sanitizer, 20 adversarial tests | **not wired to either production LLM path** | HIGH |
 | Output | STIX 2.1, IOC CSV, MITRE mapping, fraud-workflow reconstruction | STIX IDs are malformed | HIGH |
 | Domain specialisation | Indian banking - `targets_indian_banks`, CERT-In in the RAG corpus | bank matching is naked substring | HIGH |

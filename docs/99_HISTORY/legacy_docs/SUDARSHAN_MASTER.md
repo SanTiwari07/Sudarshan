@@ -39,7 +39,7 @@ This section (5. COMPLETE REPOSITORY STRUCTURE) details the sub-component as map
 - **Backend**: FastAPI, Python
 - **Database**: aiosqlite (NO SQLAlchemy; all integrations utilizing raw SQL)
 - **Analysis Engines**: MobSF, Androguard, APKTool, JADX, Frida, ADB, mitmproxy
-- **AI Integrations**: Gemini, RAG
+- **AI Integrations**: hosted AI model, RAG
 - **Reporting**: ReportLab (PDF Generation)
 - **Infrastructure**: Docker, Docker Compose (`docker-compose.yml`, `docker-compose.hardened.yml`)
 

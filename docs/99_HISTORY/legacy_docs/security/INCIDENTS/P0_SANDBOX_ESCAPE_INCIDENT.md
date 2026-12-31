@@ -85,7 +85,7 @@ flowchart LR
 | Cross-contamination between analyses on same VM | High |
 | Host filesystem / repo tampering via fallback + bind mounts | Critical |
 | Lateral movement to MobSF, mitmproxy, internal APIs | High |
-| Credential exposure (`.env`, Gemini/VT keys in container env) | High |
+| Credential exposure (`.env`, AI model/VT keys in container env) | High |
 
 ---
 

@@ -84,7 +84,7 @@ Live end-to-end checks. These need a running stack and, where noted, an attached
 | `checks/validate_real_drinik_e2e.py` | Full pipeline run against a real Drinik sample |
 | `checks/verify_url_ingestion.py` | Exercises URL discovery and candidate ingestion |
 | `checks/test_mobsf_api.py` | MobSF API integration probe; writes `mobsf_test_report.json` |
-| `checks/test_gemini_api_fallback.py` | Exercises Gemini primary/fallback failover behaviour |
+| `checks/test_gemini_api_fallback.py` | Exercises AI model primary/fallback failover behaviour |
 | `apk_ingest.py` | Computes an APK's SHA-256 case id and writes `ingestion_record.json` |
 
 ---

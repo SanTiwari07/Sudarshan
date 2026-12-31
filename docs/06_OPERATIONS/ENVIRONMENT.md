@@ -14,7 +14,7 @@
 | `SUDARSHAN_DB_PATH` | `/app/data/sudarshan.db` | Explicit path for SQLite database file. |
 | `ANALYSIS_ENGINE_URL` | `http://analysis-engine:8001`| Internal URL for the analysis engine microservice. |
 | `ANALYSIS_ENGINE_INTERNAL_TOKEN` | *None* | Shared secret for inter-service communication. |
-| `GEMINI_API_KEY` | *Optional* | Google Gemini API key for RAG investigation chat. |
+| `GEMINI_API_KEY` | *Optional* | AI model API key for RAG investigation chat. |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | LLM model identifier. |
 | `VIRUSTOTAL_API_KEY` | *Optional* | API key for VirusTotal reputation queries. |
 | `OTX_API_KEY` | *Optional* | API key for AlienVault OTX pulses. |

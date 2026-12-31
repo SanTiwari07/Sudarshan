@@ -70,7 +70,7 @@ Test paths are relative to the repository root. **2,860 tests collected** (2,833
 | CH27 triad escalation | Implemented | `shared/sudarshan_core/engines/risk_engine.py` | `tests/unit/test_vide_ch27_rule.py` | Clone confidence > 0.85 + signer mismatch + accessibility → score ≥ 95, band `Critical` |
 | Determinism | Implemented | `engines/vide/` | `tests/unit/test_vide_determinism.py` | Identical input yields an identical verdict |
 | WebView / JS overlay capture | Experimental | `engines/vide/html_profile.py`, `js_bundle.py`, `engines/frida_hooks/vide_live_probe.bundle.js` | `tests/unit/test_vide_frida_html.py`, `test_vide_js_bundle.py`, `test_webview_js_instrumentation.py` | Needs a live device and the compiled probe; verified by hand, see `scripts/vide/verify_vide_webview_device.md` |
-| Semantic matcher | Partially implemented | `engines/vide/semantic_matcher.py` | `tests/unit/test_vide_semantic_matcher.py` | Advisory only. Marked `advisory: true` and never the verdict; requires a Gemini key |
+| Semantic matcher | Partially implemented | `engines/vide/semantic_matcher.py` | `tests/unit/test_vide_semantic_matcher.py` | Advisory only. Marked `advisory: true` and never the verdict; requires an AI model key |
 | Baseline corpus | Partially implemented | `data/ui_baselines/`, `engines/vide/corpus_loader.py` | `tests/unit/test_vide_baseline_shortlist.py`, `test_vide_corpus_bridge.py` | Ten lab baselines ship in-repo; the wider corpus is external, resolved through `BANKING_BASELINE_CORPUS_DIR`. Without it, attribution tests skip |
 
 ## Dynamic sandbox
@@ -170,8 +170,8 @@ Test paths are relative to the repository root. **2,860 tests collected** (2,833
 
 | Feature | Status | Implementation | Evidence | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| Gemini provider manager | Implemented | `shared/sudarshan_core/ai/gemini_provider.py`, `gemini_settings.py` | `tests/unit/test_gemini_provider.py`, `test_gemini_fallback.py` | Primary/fallback slots, per-slot circuit breaker, 60 s cooldown, bounded retries |
-| Model-compatibility shim | Implemented | `shared/sudarshan_core/ai/gemini_provider.py` | `tests/unit/test_gemini_fallback.py` | Strips Gemini 3.x thinking config when failing over to a 2.5 model |
+| AI provider manager | Implemented | `shared/sudarshan_core/ai/gemini_provider.py`, `gemini_settings.py` | `tests/unit/test_gemini_provider.py`, `test_gemini_fallback.py` | Primary/fallback slots, per-slot circuit breaker, 60 s cooldown, bounded retries |
+| Model-compatibility shim | Implemented | `shared/sudarshan_core/ai/gemini_provider.py` | `tests/unit/test_gemini_fallback.py` | Strips the primary model's thinking config when failing over to the fallback model |
 | Evidence-grounded RAG | Implemented | `backend/app/ai/gemini_rag.py` | `backend/tests/test_visual_evidence_rag.py` | Per-SHA-256 investigation graph, intent detection, bounded prompt |
 | Server-side chat history | Implemented | `backend/app/routes/report.py`, `backend/app/db/intel.py` | `backend/tests/test_persistence_layer.py` | Client-supplied history is accepted for compatibility and ignored; capped at 20 turns |
 | Prompt-injection sanitizer | Implemented | `shared/sudarshan_core/engines/agentic/sanitizer.py` | `backend/tests/test_prompt_injection.py` | Single choke point; neutralises fence delimiters, bounds length, never raises |

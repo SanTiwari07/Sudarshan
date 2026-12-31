@@ -35,7 +35,7 @@ graph TB
         AUTH_MOD["JWT Authenticator & RBAC Engine"]
         CASE_SVC["Case Management & Search"]
         JOB_Q["Async Analysis Queue & Batch Worker"]
-        RAG_CORE["RAG Engine & Gemini Client (gemini_rag.py)"]
+        RAG_CORE["RAG Engine & AI Model Client (gemini_rag.py)"]
         DB_LAYER[(SQLite / PostgreSQL Database)]
     end
 

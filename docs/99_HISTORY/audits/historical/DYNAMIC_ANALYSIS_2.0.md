@@ -136,7 +136,7 @@ one of them is usually supported.
 
 ---
 
-## 3. Gemini fallback telemetry **[VERIFIED]**
+## 3. AI model fallback telemetry **[VERIFIED]**
 
 `fallback_used` was derived from `tried_fallback`, which is only set when the
 fallback sits at index > 0. While the primary is in cooldown it is filtered out

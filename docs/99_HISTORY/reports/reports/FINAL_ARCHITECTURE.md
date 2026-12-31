@@ -24,7 +24,7 @@ The system integrates deterministic risk aggregation with AI-assisted UI explora
                      v
              Planner Selection
                /           \
-             Jev          Gemini
+             Jev          AI model
                \           /
                 \         /
                  HybridPlanner
@@ -85,11 +85,11 @@ Translates UI structures into bounding boxes and potential tool actions (e.g., `
 ## 6. Jev (TypeSafe)
 The primary action selection planner. Operates on textual descriptions of candidates. Extremely fast and reliable for standard Android topologies.
 
-## 7. Gemini
+## 7. AI Model
 The fallback planner and complex reasoning engine. Used when Jev confidence is low, or when vision capabilities (screenshots) are required to decipher custom, WebView, or canvas-based UIs.
 
 ## 8. HybridPlanner
-The orchestration layer that defaults to `Jev` for speed and low cost, falling back to `Gemini` upon low confidence or failure. `HybridPlanner` strictly decides *what* action to take; it does not execute ADB.
+The orchestration layer that defaults to `Jev` for speed and low cost, falling back to the AI model upon low confidence or failure. `HybridPlanner` strictly decides *what* action to take; it does not execute ADB.
 
 ## 9. Action Validation
 Candidate actions are verified to ensure they do not exceed bounded execution limits or violate security protocols before being dispatched.
@@ -119,7 +119,7 @@ Deterministically calculates confidence of fraudulent intent based on specific w
 Calculated strictly through deterministic equations mixing STEI and BFCI results. 
 
 ## 18. AI Investigation
-AI models (Gemini) consume the EvidenceStore and risk scores to produce plain-english narrative reporting.
+AI models consume the EvidenceStore and risk scores to produce plain-english narrative reporting.
 
 ## 19. SOC Dashboard
 Presents the FRS, Evidence, and AI narrative to the Security Operations Center.
@@ -130,8 +130,8 @@ Presents the FRS, Evidence, and AI narrative to the Security Operations Center.
 - **Risk:** Planners never adjust BFCI or FRS directly.
 
 ## 21. Failure/Fallback Boundaries
-- Jev timeout/failure -> Gemini fallback.
-- Gemini timeout/failure -> Deterministic positional fallback.
+- Jev timeout/failure -> AI model fallback.
+- AI model timeout/failure -> Deterministic positional fallback.
 - Out of scope -> Deterministic recovery (`ADB BACK`, `start_activity`).
 
 

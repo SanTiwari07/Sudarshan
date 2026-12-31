@@ -203,9 +203,9 @@ A limitation with an engine response is a managed boundary. A limitation without
 
 **Component.** `shared/sudarshan_core/ai/gemini_provider.py`, `engines/agentic/planner.py`
 
-**Limitation.** Gemini 3.x Flash spends part of its output budget on internal reasoning before emitting any JSON. Measured on `gemini-3.6-flash`, 358 of 512 tokens went to thinking, truncating the planner action mid-string so the planner fell back to the deterministic path on every call. Thinking cannot be disabled on that model — `thinking_budget=0` returns HTTP 400.
+**Limitation.** The primary model spends part of its output budget on internal reasoning before emitting any JSON. In our measurement, 358 of 512 tokens went to thinking, truncating the planner action mid-string so the planner fell back to the deterministic path on every call. Thinking cannot be disabled on that model — `thinking_budget=0` returns HTTP 400.
 
-**Engine response.** `SUDARSHAN_AGENT_MAX_OUTPUT_TOKENS` defaults to 2048, and incompatible `thinking_config` knobs are stripped automatically when failing over to `gemini-2.5-flash`.
+**Engine response.** `SUDARSHAN_AGENT_MAX_OUTPUT_TOKENS` defaults to 2048, and incompatible `thinking_config` knobs are stripped automatically when failing over to the fallback model.
 
 **Impact.** With a lower budget, exploration silently degrades to the fallback planner and looks like a shallow run rather than a configuration error.
 

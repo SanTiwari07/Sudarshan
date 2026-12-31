@@ -61,7 +61,7 @@ Mapped exactly to `docs/features/FEATURE_STATUS.md`. All 61 capabilities impleme
 - Risk scores correctly scale from 0.0 to 10.0 based on behavioral triggers.
 
 ## 15. AI/RAG Verification
-- Gemini APIs correctly hooked into exploratory loops (Agentic Explorer) and fallback reporting.
+- AI model APIs correctly hooked into exploratory loops (Agentic Explorer) and fallback reporting.
 
 ## 16. Threat Intelligence Verification
 - OTX, VirusTotal, AbuseIPDB integration verified (mocked in tests).

@@ -117,7 +117,7 @@ Frida 17 removed the global `Java` object. The hook script must be linked at bui
 
 ## 5. Deep UI Exploration Subsystem
 
-The **Agentic Explorer** operates on a deterministic state graph, using Gemini for intelligent prioritization:
+The **Agentic Explorer** operates on a deterministic state graph, using the AI model for intelligent prioritization:
 
 ```mermaid
 graph TD

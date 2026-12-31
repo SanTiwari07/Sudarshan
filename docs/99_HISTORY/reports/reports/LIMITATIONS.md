@@ -12,15 +12,15 @@ This document captures the known limitations and environment constraints of the 
 ## 2. Hosted Jev Dependency
 - **What:** Jev integration relies on an external hosted API (`api.typesafe.ai`).
 - **Why:** The fast multimodal capabilities of Jev are delivered as SaaS.
-- **Impact:** Analysis stops or relies entirely on the Gemini/deterministic fallbacks if network connectivity drops, the endpoint is down, or API credit is exhausted.
-- **Current Mitigation:** `HybridPlanner` handles `JEV_NETWORK_ERROR` and `JEV_MISSING_CREDENTIALS` by gracefully cascading to `AgentPlanner` (Gemini) or the deterministic fallback graph.
+- **Impact:** Analysis stops or relies entirely on the AI model/deterministic fallbacks if network connectivity drops, the endpoint is down, or API credit is exhausted.
+- **Current Mitigation:** `HybridPlanner` handles `JEV_NETWORK_ERROR` and `JEV_MISSING_CREDENTIALS` by gracefully cascading to `AgentPlanner` (AI model) or the deterministic fallback graph.
 - **Future Work:** Cache responses aggressively or implement a local Jev-lite model if data residency rules prohibit SaaS.
 
 ## 3. Difficult / Unlabelled UI
 - **What:** Certain UI components lack uiautomator tree nodes or content descriptions (e.g. WebViews, custom React Native canvas layers, heavily obfuscated obfuscators).
 - **Why:** Android accessibility services cannot extract semantic meaning from raw canvas draws.
 - **Impact:** Jev may reject these inputs due to poor candidate extraction, leading to incomplete form fields.
-- **Current Mitigation:** The system detects non-standard inputs (like WebViews) and sets the `vision_reason` flag, skipping Jev entirely to use Gemini's screenshot-vision capabilities to infer coordinate bounds.
+- **Current Mitigation:** The system detects non-standard inputs (like WebViews) and sets the `vision_reason` flag, skipping Jev entirely to use the AI model's screenshot-vision capabilities to infer coordinate bounds.
 - **Future Work:** Train Jev specifically on raw coordinate extraction from pixel bounding, bypassing uiautomator dependencies.
 
 ## 4. Emulator/Device Detection (Anti-Analysis)

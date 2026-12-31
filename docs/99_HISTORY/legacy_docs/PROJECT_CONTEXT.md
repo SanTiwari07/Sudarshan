@@ -53,7 +53,7 @@ Do not cite **[CLAIMED]** items as fact. Several are recorded here precisely bec
 | Network proxy | mitmproxy sidecar, published loopback-only at `127.0.0.1:${MITMPROXY_PORT:-8085}` to container `8080`; HAR ingest |
 
 | Threat intel | VirusTotal, AlienVault OTX, AbuseIPDB (24h TTL SQLite cached correlation) |
-| LLM | Google Gemini via `google-genai` (default `gemini-2.5-flash`, overridable via `GEMINI_MODEL`) |
+| LLM | A hosted large language model, set by `GEMINI_MODEL` |
 | Orchestration | Docker Compose (frontend, backend, analysis-engine, mitmproxy, mobsf) |
 
 ---

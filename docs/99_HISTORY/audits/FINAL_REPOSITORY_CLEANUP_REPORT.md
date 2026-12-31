@@ -60,7 +60,7 @@ References to anking-baseline-corpus-main were updated in documentation. (The d
 - AgenticExplorer, Perception, ScreenClassifier, ScreenGraph, ActionDispatcher, ActionVerifier
 - ExecutionAssertionMatrix, RuntimeEventBus, EvidenceStore, ScreenshotManager, WorkflowReconstructor
 - STEI, BFCI, FRS, Threat Correlation
-- Gemini, RAG, Ollama fallback
+- Hosted AI model, RAG, Ollama fallback
 - JWT authentication, RBAC
 - Asynchronous analysis, batch analysis, case management
 - Report generation, STIX export, IOC export

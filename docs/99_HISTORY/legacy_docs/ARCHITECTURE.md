@@ -85,7 +85,7 @@ graph TD
         WORKFLOW["Workflow Reconstructor<br/>(shared/sudarshan_core/engines/workflow_reconstructor.py)"]
         CORRELATOR["Threat Correlator<br/>(shared/sudarshan_core/services/threat_correlator.py)"]
         RISK_ENG["Fraud Risk Engine<br/>(shared/sudarshan_core/engines/risk_engine.py)"]
-        RAG["Gemini 2.5 RAG Core<br/>(backend/app/ai/gemini_rag.py)"]
+        RAG["AI RAG Core<br/>(backend/app/ai/gemini_rag.py)"]
     end
 
     UI -->|HTTPS REST| GATEWAY
@@ -132,7 +132,7 @@ Sudarshan/
 │       └── services/                # MobSF client & Threat Correlator
 ├── backend/                         # FastAPI Orchestrator Gateway
 │   ├── app/
-│   │   ├── ai/                      # RAG indexer (gemini_rag.py) & Gemini client
+│   │   ├── ai/                      # RAG indexer (gemini_rag.py) & AI model client
 │   │   ├── auth/                    # JWT authentication & password hashing
 │   │   ├── db/                      # SQLite persistence (database.py)
 │   │   ├── rag/                     # Domain knowledge base (knowledge_base.py)
@@ -266,9 +266,9 @@ Nominal weights: $0.25 \times STEI + 0.35 \times Dynamic + 0.20 \times ThreatCor
 
 Structured findings from static and dynamic analysis are passed to the AI Intelligence Core:
 
-- **Gemini 2.5 Flash Client ([`gemini_client.py`](../backend/app/ai/gemini_client.py))**: Generates executive narratives, fraud objectives, banking impact assessments, and CERT-In advisories.
+- **AI Model Client ([`gemini_client.py`](../backend/app/ai/gemini_client.py))**: Generates executive narratives, fraud objectives, banking impact assessments, and CERT-In advisories.
 - **Prompt Sanitization ([`sanitizer.py`](../shared/sudarshan_core/engines/agentic/sanitizer.py))**: Sanitizes all input strings extracted from decompiled code and UI layouts to prevent prompt injection attacks.
-- **Gemini RAG Indexer ([`gemini_rag.py`](../backend/app/ai/gemini_rag.py))**: Indexes findings, causal workflow stages, and threat intel into a vector RAG graph for grounded analyst Q&A in the `InvestigationChat` page.
+- **AI RAG Indexer ([`gemini_rag.py`](../backend/app/ai/gemini_rag.py))**: Indexes findings, causal workflow stages, and threat intel into a vector RAG graph for grounded analyst Q&A in the `InvestigationChat` page.
 
 ---
 

@@ -26,7 +26,7 @@ Sudarshan is optimized for low-latency intelligence translation. While tradition
 [ Analysis Latency Breakdown ]
  Total Pipeline Execution: ~35.0 Seconds Average
  ┌───────────────────────────┬──────────────┬──────────────┬──────────────┐
- │ MobSF / Static Scan       │ Frida AVD    │ Threat Corr. │ Gemini RAG   │
+ │ MobSF / Static Scan       │ Frida AVD    │ Threat Corr. │ AI RAG       │
  │ (15.0s - 25.0s)           │ (30.0s)      │ (2.5s)       │ (3.0s)       │
  └───────────────────────────┴──────────────┴──────────────┴──────────────┘
 ```
@@ -46,7 +46,7 @@ Empirical performance metrics measured on reference test hardware (*Intel Core i
 | **Threat Correlation** | [`threat_correlator.py`](../../shared/sudarshan_core/services/threat_correlator.py) | `2.20s` | `4.50s` | `25 MB` | `< 5%` |
 | **Risk Engine Score** | [`risk_engine.py`](../../shared/sudarshan_core/engines/risk_engine.py) | `0.002s` | `0.005s` | `< 5 MB` | `< 1%` |
 | **RAG Evidence Index** | [`gemini_rag.py`](../../backend/app/ai/gemini_rag.py) | `0.10s` | `0.25s` | `10 MB` | `< 5%` |
-| **Gemini RAG Synthesis** | [`gemini_client.py`](../../backend/app/ai/gemini_client.py) | `3.20s` | `6.00s` | `15 MB` | `< 5%` |
+| **AI RAG Synthesis** | [`gemini_client.py`](../../backend/app/ai/gemini_client.py) | `3.20s` | `6.00s` | `15 MB` | `< 5%` |
 | **SSE Stream First Token**| `/api/v1/chat/stream` | `0.45s` | `0.80s` | `15 MB` | `< 5%` |
 
 ---

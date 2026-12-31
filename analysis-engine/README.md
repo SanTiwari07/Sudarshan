@@ -112,7 +112,7 @@ The engine talks to three things outside its own container:
 | Android guest | Host ADB server at `ADB_SERVER_SOCKET` (default `tcp:host.docker.internal:5037`), then frida-server on `FRIDA_PORT` (default 27055) | Static-only analysis |
 | MobSF | `MOBSF_HOST` (`http://mobsf:8000` in Compose) | Skipped, warning logged |
 | mitmproxy HAR | Read-only mount at `MITMPROXY_HAR_PATH` (`/mitmproxy_har/dump.har`) | Network evidence omitted |
-| Gemini | `GEMINI_*` keys | Agentic planner disables itself; the deterministic `FallbackPlanner` takes over |
+| AI model | `GEMINI_*` keys | Agentic planner disables itself; the deterministic `FallbackPlanner` takes over |
 
 `frida-server` is roughly 106 MB and is not committed. The engine downloads the ABI-matched binary into `FRIDA_SERVER_DIR` (`/opt/frida-cache`, bind-mounted from the host `./tools`) on first use, so it is fetched once per machine rather than once per image build.
 

@@ -49,8 +49,8 @@ graph TD
     SANITIZE --> COSINE["Cosine Similarity Search & Context Assembly"]
     INDEX --> COSINE
     COSINE --> PROMPT["Grounded System & User Prompt"]
-    PROMPT --> GEMINI["GeminiProviderManager.generate_content()"]
-    GEMINI --> RESP["Grounded Structured JSON / Conversational Response"]
+    PROMPT --> LLM["GeminiProviderManager.generate_content()"]
+    LLM --> RESP["Grounded Structured JSON / Conversational Response"]
 ```
 
 ### Context Chunking Strategy:
@@ -58,9 +58,9 @@ Findings are split into semantically structured blocks (max 1000 characters per 
 
 ---
 
-## 3. Gemini Provider & Resilient Failover (`shared/sudarshan_core/ai/gemini_provider.py`)
+## 3. AI Provider & Resilient Failover (`shared/sudarshan_core/ai/gemini_provider.py`)
 
-All Gemini calls across the codebase flow through `GeminiProviderManager`. Callers never instantiate `google.genai.Client` directly.
+All AI model calls across the codebase flow through `GeminiProviderManager`. Callers never instantiate `google.genai.Client` directly.
 
 ```mermaid
 graph TD
@@ -73,8 +73,8 @@ graph TD
     end
 
     subgraph Resolution["Provider Resolution"]
-        PRIMARY["Primary Provider<br/>GEMINI_PRIMARY_MODEL (gemini-3.6-flash / 2.5)<br/>GEMINI_PRIMARY_API_KEY"]
-        FALLBACK["Fallback Provider<br/>GEMINI_FALLBACK_MODEL (gemini-2.5-flash)<br/>GEMINI_FALLBACK_API_KEY"]
+        PRIMARY["Primary Provider<br/>GEMINI_PRIMARY_MODEL<br/>GEMINI_PRIMARY_API_KEY"]
+        FALLBACK["Fallback Provider<br/>GEMINI_FALLBACK_MODEL<br/>GEMINI_FALLBACK_API_KEY"]
     end
 
     CALL --> AVAIL
@@ -87,10 +87,10 @@ graph TD
 ```
 
 ### Failover & Configuration Details:
-* **Primary Key / Model**: Configured via `GEMINI_PRIMARY_API_KEY` and `GEMINI_PRIMARY_MODEL` (defaults to `gemini-3.6-flash`).
-* **Fallback Key / Model**: Configured via `GEMINI_FALLBACK_API_KEY` and `GEMINI_FALLBACK_MODEL` (defaults to `gemini-2.5-flash`).
+* **Primary Key / Model**: Configured via `GEMINI_PRIMARY_API_KEY` and `GEMINI_PRIMARY_MODEL` (default in `.env.example`).
+* **Fallback Key / Model**: Configured via `GEMINI_FALLBACK_API_KEY` and `GEMINI_FALLBACK_MODEL` (default in `.env.example`).
 * **Cooldown Policy**: When primary fails with retryable errors (HTTP 429, HTTP 503, connection timeouts), it enters `DEGRADED` state for `GEMINI_PRIMARY_COOLDOWN_SECONDS` (default `60.0s`). In-flight requests route to fallback. Primary is automatically re-probed after cooldown expires.
-* **Thinking Token Budgeting**: On Gemini 3.x Flash models, internal reasoning tokens consume output budget before JSON is emitted. The system sets `SUDARSHAN_AGENT_MAX_OUTPUT_TOKENS=2048` to prevent mid-stream truncation, and automatically strips incompatible `thinking_config` knobs when failing over to `gemini-2.5-flash`.
+* **Thinking Token Budgeting**: On newer thinking models, internal reasoning tokens consume output budget before JSON is emitted. The system sets `SUDARSHAN_AGENT_MAX_OUTPUT_TOKENS=2048` to prevent mid-stream truncation, and automatically strips incompatible `thinking_config` knobs when failing over to the fallback model.
 
 ---
 

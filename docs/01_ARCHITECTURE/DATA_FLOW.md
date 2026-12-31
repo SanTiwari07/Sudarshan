@@ -17,7 +17,7 @@ sequenceDiagram
     participant Sandbox as Android Sandbox (Frida/ADB)
     participant Intel as Threat Feeds (VT/OTX/AbuseIPDB)
     participant Risk as Deterministic Risk Engine
-    participant RAG as Gemini RAG Assistant
+    participant RAG as AI RAG Assistant
 
     Analyst->>Gateway: POST /api/v1/analyze/upload (APK binary)
     Gateway->>Storage: Stream APK to shared volume & compute SHA-256

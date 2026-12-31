@@ -37,7 +37,7 @@ C:\Projects\Sudarshan\
 ```
 backend/
 ├── app/
-│   ├── ai/                # Gemini RAG client, prompt templates, investigation graph
+│   ├── ai/                # AI RAG client, prompt templates, investigation graph
 │   ├── auth/              # JWT token issuance, password hashing, RBAC middleware
 │   ├── db/                # Database migrations, raw SQL repository, connection pool
 │   ├── middleware/        # Security headers, rate limiting, audit logging
@@ -71,7 +71,7 @@ analysis-engine/
 ### 2.3 Shared Core (`shared/sudarshan_core/`)
 ```
 shared/sudarshan_core/
-├── ai/                    # Gemini provider, circuit breaker, settings
+├── ai/                    # AI provider, circuit breaker, settings
 ├── analyzers/             # Static analysis; calls the Rust engine in rust-engine/
 ├── brand/                 # Institutional logos and branding assets
 ├── config/                # Platform configuration and environment settings

@@ -6,7 +6,7 @@ The Phase 6 dynamic validation extensively exercised the Sudarshan HybridPlanner
 ## 2. Environment
 - **Device**: Android Emulator (emulator-5554)
 - **OS**: Windows 
-- **Planners**: Jev (mock), Gemini (fallback)
+- **Planners**: Jev (mock), AI model (fallback)
 - **Execution Engine**: ADB, UIAutomator, Frida (offline-verified)
 
 ## 3. Pipeline Integrity
@@ -18,7 +18,7 @@ The Phase 6 dynamic validation extensively exercised the Sudarshan HybridPlanner
 
 ## 4. Authentication/Input Testing
 - System distinguishes `USERNAME`, `EMAIL`, `PASSWORD`, `PIN`, `OTP`, `SEARCH`, `GENERAL_TEXT` safely using `field_classifier.py` and `credentials.py`.
-- No sensitive user credentials or dynamic synthetic inputs are passed to Gemini or Jev inside prompts; they strictly decide what the field *is*, and the `CredentialVault` manages what to *type*.
+- No sensitive user credentials or dynamic synthetic inputs are passed to the AI model or Jev inside prompts; they strictly decide what the field *is*, and the `CredentialVault` manages what to *type*.
 - **Status:** PASS
 
 ## 5. Permission/Dialog Testing
@@ -26,7 +26,7 @@ The Phase 6 dynamic validation extensively exercised the Sudarshan HybridPlanner
 - **Status:** PASS
 
 ## 6. Difficult UI Testing
-- `HybridPlanner` natively respects the `vision_reason` fallback constraint (WebView, canvas-like UI, unlabelled nodes) by bypassing `Jev` and directly prompting `Gemini` with screenshots.
+- `HybridPlanner` natively respects the `vision_reason` fallback constraint (WebView, canvas-like UI, unlabelled nodes) by bypassing `Jev` and directly prompting the AI model with screenshots.
 - Verified in Phase 5A and mock pipelines.
 - **Status:** PASS
 

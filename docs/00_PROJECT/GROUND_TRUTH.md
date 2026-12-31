@@ -16,7 +16,7 @@ This document establishes the empirical facts of the SUDARSHAN repository. Every
 In SUDARSHAN:
 1. **Source code is the primary source of truth.** Markdown documentation is supporting evidence only.
 2. **Deterministic Risk Scoring is strictly separated from AI.** The Deterministic Risk Engine (`shared/sudarshan_core/engines/risk_engine.py`) is the sole authority on risk scores and bands.
-3. **AI provides evidence-grounded assistance.** Google Gemini (`gemini-2.5-flash`) explains findings and assists analyst queries, but cannot compute or alter raw risk scores.
+3. **AI provides evidence-grounded assistance.** A large language model explains findings and assists analyst queries, but cannot compute or alter raw risk scores.
 
 ---
 
@@ -161,7 +161,7 @@ VIDE evaluates impersonation across 4 independent axes:
 
 ## 6. AI Architecture & Boundaries
 
-- **Model:** Google Gemini (`gemini-2.5-flash`), with optional primary/fallback API key configuration.
+- **Model:** A large language model set by `GEMINI_MODEL`, with optional primary/fallback API key configuration.
 - **Failover & Circuit Breaker:** 3-state circuit breaker (`AVAILABLE`, `DEGRADED`, `OPEN`). 3 retries with exponential backoff (`0.5s` base).
 - **Prompt Sanitization:** All APK-derived metadata, strings, and activity names pass through `sanitize()` and `sanitize_block()` before ingestion into LLM context prompts, neutralizing prompt injection attacks.
 - **RAG Engine (`backend/app/ai/gemini_rag.py`):** 7-section structured response template. In-memory LRU investigation graph bounded to 128 entries.

@@ -9,7 +9,7 @@ This document provides a comprehensive system-level architectural overview of th
 ## Responsibilities
 
 The primary responsibilities of this document are to:
-1. **Define the Microservices Architecture**: Specify the operational roles of the API Gateway, MobSF static engine, Frida sandbox controller, Risk Engine, Gemini RAG, and React SPA frontend.
+1. **Define the Microservices Architecture**: Specify the operational roles of the API Gateway, MobSF static engine, Frida sandbox controller, Risk Engine, AI RAG, and React SPA frontend.
 2. **Detail the Processing Pipeline**: Document the multi-stage analysis workflow from raw APK ingestion to intelligence export.
 3. **Specify the Technology Stack**: Formally record all language runtimes, frameworks, libraries, database systems, and container configurations.
 4. **Document Governance & Feasibility**: Explain data sovereignty, air-gapped deployment capability, determinism invariants, and auditability.
@@ -49,7 +49,7 @@ Sudarshan is designed as a modular, decoupled platform operating across 5 contai
 |                                |                                                  |
 |                                v                                                  |
 |                    +-----------------------+                                      |
-|                    | Gemini 2.5 RAG Index  |                                      |
+|                    | AI RAG Index          |                                      |
 |                    | (google-genai)        |                                      |
 |                    +-----------+-----------+                                      |
 |                                |                                                  |
@@ -94,8 +94,8 @@ graph TB
     subgraph Tier 4: Intelligence & Risk Core
         TC[Threat Correlator<br/>shared/sudarshan_core/services/threat_correlator.py]
         RE[Deterministic Risk Engine<br/>shared/sudarshan_core/engines/risk_engine.py]
-        RAG[Gemini RAG Engine<br/>backend/app/ai/gemini_rag.py]
-        LLM[Gemini 2.5 Flash API]
+        RAG[AI RAG Engine<br/>backend/app/ai/gemini_rag.py]
+        LLM[AI model API]
     end
 
     subgraph Tier 5: Export & Reporting
@@ -145,7 +145,7 @@ The architecture breaks down into discrete operational modules:
 | **Sandbox containment** | [`shared/sudarshan_core/security/sandbox_containment.py`](../shared/sudarshan_core/security/sandbox_containment.py) | ADB/Frida connectivity audit, gateway dynamic-analysis gate, production fail-closed checks. |
 | **Risk Engine** | [`shared/sudarshan_core/engines/risk_engine.py`](../shared/sudarshan_core/engines/risk_engine.py) | Computes 5-axis $STEI$, $BFCI$, $FRS$, severity band, and generates the Threat Scenario Table. |
 | **Threat Correlator** | [`shared/sudarshan_core/services/threat_correlator.py`](../shared/sudarshan_core/services/threat_correlator.py)<br/>[`shared/sudarshan_core/engines/classification_engine.py`](../shared/sudarshan_core/engines/classification_engine.py) | Queries VirusTotal, AlienVault OTX, and AbuseIPDB. Rule-based family classifier for *Drinik*, *Xenomorph*, *Cerberus*, *Anubis*, etc. |
-| **RAG Intelligence** | [`backend/app/ai/gemini_rag.py`](../backend/app/ai/gemini_rag.py)<br/>[`backend/app/ai/gemini_client.py`](../backend/app/ai/gemini_client.py) | In-memory RAG evidence index builder per SHA256. Gemini 2.5 Flash API client (`google-genai`, model from `GEMINI_MODEL`). |
+| **RAG Intelligence** | [`backend/app/ai/gemini_rag.py`](../backend/app/ai/gemini_rag.py)<br/>[`backend/app/ai/gemini_client.py`](../backend/app/ai/gemini_client.py) | In-memory RAG evidence index builder per SHA256. AI model API client (model from `GEMINI_MODEL`). |
 | **Reporting & Export**| [`backend/app/routes/report.py`](../backend/app/routes/report.py)<br/>[`shared/sudarshan_core/engines/report_generator.py`](../shared/sudarshan_core/engines/report_generator.py) | Jinja2 HTML report generator, STIX 2.1 JSON exporter (`stix2` library), CSV IOC exporter. |
 | **Frontend Application**| [`frontend/src/App.tsx`](../frontend/src/App.tsx)<br/>[`frontend/src/pages/*`](../frontend/src/pages/) | React 18 SPA with Vite 5, Tailwind CSS, Lucide icons, React Router v6. |
 
@@ -165,7 +165,7 @@ sequenceDiagram
     participant D as Frida Sandbox
     participant C as Threat Correlator
     participant R as Risk Engine
-    participant AI as Gemini RAG Engine
+    participant AI as AI RAG Engine
     participant DB as SQLite DB
 
     User->>API: POST /api/v1/analyze (Upload APK)
@@ -237,5 +237,5 @@ System overview documents the main deterministic risk formula executed by [`risk
 | **Sandbox containment & gateway policy** | **Implemented** | Centralized `adb_gateway`, engine internal token, gateway dynamic path disabled by default (`upload.py`). Hardened compose overlay available. |
 | **Deterministic Risk Engine** | **Implemented** | 5-Axis STEI, BFCI, FRS, and VIDE deterministic escalations (`risk_engine.py` + `engines/vide/`). |
 | **VIDE (Visual Impersonation)** | **Implemented (static + code path)** | UI baseline compare, VIDE-F001, signer registry; live WebView on device requires verification per `scripts/verify_vide_webview_device.md`. |
-| **AI RAG Investigation Assistant**| **Implemented** | Gemini 2.5 Flash RAG graph active with streaming SSE response support. |
+| **AI RAG Investigation Assistant**| **Implemented** | AI RAG graph active with streaming SSE response support. |
 | **Enterprise Batch Scan** | **Implemented** | Bulk APK orchestration (2–50 files), FIFO sequential execution (`batch_worker.py`), persistent batch models (`analysis_batches`, `analysis_batch_jobs`), pause/resume/cancel/retry controls, live progress tracking, and direct Case linkage without engine duplication. |

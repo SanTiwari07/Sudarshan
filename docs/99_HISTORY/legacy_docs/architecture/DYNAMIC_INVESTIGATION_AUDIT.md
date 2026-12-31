@@ -75,7 +75,7 @@ upload.py / main.py
                     │     while budget:
                     │       PerceptionPipeline.observe()   5 levels, vision-gated
                     │       GoalTracker.next_priority_goal()   15 fraud goals
-                    │       AgentPlanner.decide()          Gemini → FallbackPlanner
+                    │       AgentPlanner.decide()          AI model → FallbackPlanner
                     │       ToolExecutor.execute()         21-tool registry
                     │       (no verification)
                     ├─ WorkflowReconstructor.reconstruct()
@@ -225,9 +225,9 @@ No uninstrumented baseline run exists, so
    samples may behave differently and scores may shift. Mitigate: keep
    pre-granting as the default, add reactive handling behind a flag, and
    measure both on the corpus before switching.
-3. **The Gemini planner is currently unavailable** — the configured API key
-   returns `401 UNAUTHENTICATED` and `.env` pins `gemini-3.6-flash` while
-   `.env.example` says `gemini-2.5-flash`. All live measurements this session
+3. **The AI planner is currently unavailable** — the configured API key
+   returns `401 UNAUTHENTICATED` and `.env` pins a different model from
+   the one in `.env.example`. All live measurements this session
    therefore exercised `FallbackPlanner` only. Controller work must not assume a
    working LLM.
 4. **Screenshot counts will drop** once captures become milestone-driven (§18
@@ -273,7 +273,7 @@ working-tree changes and reproducing them:
 
 ## 10. Not verified
 
-* Gemini-driven planning end-to-end — **NOT VERIFIED**, API key returns 401.
+* AI-driven planning end-to-end — **NOT VERIFIED**, API key returns 401.
 * Accessibility enable flow on API 37 — **NOT VERIFIED**; InsecureBankv2
   declares no accessibility service, so the path was never exercised live.
 * Overlay / device-admin grants — **NOT VERIFIED** on this device.

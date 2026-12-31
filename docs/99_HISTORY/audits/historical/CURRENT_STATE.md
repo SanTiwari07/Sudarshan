@@ -42,7 +42,7 @@ Maintained views: [docs/features/FEATURE_STATUS.md](docs/features/FEATURE_STATUS
 | Analysis engine | Working | Concurrent static stages bounded by a semaphore; every optional stage degrades rather than failing the request. Job state is in-process and not durable |
 | Risk engine | Working | Deterministic. Axis exclusion and renormalisation, four safety floors, VIDE escalation. A determinism replay test asserts identical evidence yields an identical verdict |
 | Dynamic sandbox | Working, environment-dependent | Requires a rooted host-side emulator with matching frida-server. Degrades to static-only when unreachable, and says so in the verdict |
-| Agentic explorer | Working | 15-stage goal graph. Falls back to a deterministic planner without a Gemini key |
+| Agentic explorer | Working | 15-stage goal graph. Falls back to a deterministic planner without an AI model key |
 | Threat intelligence | Constrained | Correlation works; caching is incomplete — OTX hash lookups bypass the cache and 404s are not negatively cached. See [BUGS_AND_IMPROVEMENTS.md](future/BUGS_AND_IMPROVEMENTS.md) §1.2 and §1.3 |
 | Reporting | Working | PDF, HTML, STIX 2.1, IOC CSV/TXT, YARA, Suricata, Snort, MITRE JSON. The PDF `TypeError` reported in the original audit is fixed |
 | Security and infrastructure | Working, with a documented fail-open | Containment policy, ADB choke point, hardened overlay. Internal service auth is fail-open outside `SUDARSHAN_ENV=production` |

@@ -1,7 +1,7 @@
 # SUDARSHAN Security Audit Report
 
 ## Executive Summary
-A comprehensive security audit of the SUDARSHAN repository was conducted. The audit focused on identifying exposed API keys, tokens, passwords, secrets, credentials, private keys, cloud credentials, Gemini keys, database passwords, authentication tokens, and other hardcoded secrets. 
+A comprehensive security audit of the SUDARSHAN repository was conducted. The audit focused on identifying exposed API keys, tokens, passwords, secrets, credentials, private keys, cloud credentials, AI model keys, database passwords, authentication tokens, and other hardcoded secrets. 
 
 > **Important**: No actual secret values are printed in this report. All identified values should be considered compromised if found in files committed to version control, and rotation is highly recommended.
 
@@ -9,10 +9,10 @@ A comprehensive security audit of the SUDARSHAN repository was conducted. The au
 
 | SECRET FOUND | LOCATION | TYPE | ROTATION RECOMMENDED |
 |--------------|----------|------|----------------------|
-| `GEMINI_API_KEY` | `C:\Projects\Sudarshan\analysis-engine\.env` | Gemini Key | No (Not in Git) |
+| `GEMINI_API_KEY` | `C:\Projects\Sudarshan\analysis-engine\.env` | AI model key | No (Not in Git) |
 | `JWT_SECRET_KEY` | `C:\Projects\Sudarshan\analysis-engine\.env` | Authentication Token | No (Not in Git) |
 | `JWT_SECRET_KEY` | `C:\Projects\Sudarshan\.env` | Authentication Token | No (Not in Git) |
-| `GEMINI_API_KEY` | `C:\Projects\Sudarshan\backend\.env` | Gemini Key | No (Not in Git) |
+| `GEMINI_API_KEY` | `C:\Projects\Sudarshan\backend\.env` | AI model key | No (Not in Git) |
 | `JWT_SECRET_KEY` | `C:\Projects\Sudarshan\backend\.env` | Authentication Token | No (Not in Git) |
 | `DEFAULT_MOBSF_API_KEY` | `C:\Projects\Sudarshan\backend\app\startup_validation.py` | API Key | **Yes (Committed to Git)** |
 | `POSTGRES_USER` | `C:\Projects\Sudarshan\docker-compose.yml` | Database User | **Yes (Committed to Git)** |

@@ -39,10 +39,10 @@ Use this guide to troubleshoot and recover a live demonstration of Sudarshan. Do
 - **Check:** Look for `JEV_NETWORK_ERROR` in the backend logs.
 - **Recovery:**
   Ensure `.env` sets `SUDARSHAN_JEV_PROVIDER=mock`. Restart the backend.
-- **Fallback Demo:** The `HybridPlanner` will natively fall back to `Gemini`. Point out this architectural resilience during the demo.
+- **Fallback Demo:** The `HybridPlanner` will natively fall back to the AI model. Point out this architectural resilience during the demo.
 
-## 5. Gemini Unavailable
-- **Symptom:** Gemini API throws quota or connection errors during narrative generation or fallback.
+## 5. AI Model Unavailable
+- **Symptom:** The AI model API throws quota or connection errors during narrative generation or fallback.
 - **Check:** Look for `Gemini fallback failed`.
 - **Recovery:**
   Verify `.env` has a valid Google AI Studio key.

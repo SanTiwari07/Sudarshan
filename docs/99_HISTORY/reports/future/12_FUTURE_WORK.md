@@ -25,7 +25,7 @@ Future development focuses on advancing from user-space application hooking to u
 - Deterministic VIDE visual impersonation detection (lab baselines; device WebView path gated)
 - In-Memory Python Async Queue (analysis_queue.py)
 - Host sandbox via SandboxProvider (Genymotion Desktop default; Android Studio AVD optional)
-- In-Memory Gemini RAG Evidence Index
+- In-Memory AI RAG Evidence Index
                  │
                  ▼
 [ Target Future Platform Architecture ]

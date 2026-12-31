@@ -86,7 +86,7 @@ Authorization: Bearer <access_token>
 | `GET /api/v1/cases/{sha256}/evidence` | Bearer Token (`require_analyst`) | Retrieve raw evidence records for a case | None | `{"evidence": [EvidenceRecord]}` |
 | `GET /api/v1/cases/{sha256}/notes` | Bearer Token (`require_analyst`) | List analyst notes on a case | None | `{"notes": [CaseNote]}` |
 | `POST /api/v1/cases/{sha256}/notes` | Bearer Token (`require_analyst`) | Add an analyst note | `{"text": "..."}` | `CaseNote` (`id`, `sha256`, `text`, `author`, `created_at`) |
-| `POST /api/v1/cases/{sha256}/chat` | Bearer Token (`require_analyst`) | Conversational Q&A on case findings via Gemini RAG | `{"message": "...", "history": [...]}` | `{"response": "...", "sources": [...]}` |
+| `POST /api/v1/cases/{sha256}/chat` | Bearer Token (`require_analyst`) | Conversational Q&A on case findings via AI RAG | `{"message": "...", "history": [...]}` | `{"response": "...", "sources": [...]}` |
 
 ---
 

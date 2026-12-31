@@ -10,16 +10,16 @@ Real Jev credit consumed: 0
 NO REAL TYPESAFE JEV API CALLS WERE MADE.
 
 ## 3. Test Matrix
-| Test | Jev | Gemini | Expected | Result |
+| Test | Jev | AI model | Expected | Result |
 |------|-----|--------|----------|--------|
 | Jev success | CALLED | NOT CALLED | Jev-selected action | PASS |
-| Low confidence | CALLED | CALLED | Gemini-selected action | PASS |
-| Jev failure | CALLED | CALLED | Gemini action | PASS |
-| Invalid candidate | CALLED | CALLED | Gemini action (Jev invalid action rejected) | PASS |
-| Empty candidates | NOT CALLED | CALLED | Deterministic fallback / Gemini action | PASS |
-| Vision skip | NOT CALLED | CALLED | Gemini action | PASS |
+| Low confidence | CALLED | CALLED | AI-model-selected action | PASS |
+| Jev failure | CALLED | CALLED | AI model action | PASS |
+| Invalid candidate | CALLED | CALLED | AI model action (Jev invalid action rejected) | PASS |
+| Empty candidates | NOT CALLED | CALLED | Deterministic fallback / AI model action | PASS |
+| Vision skip | NOT CALLED | CALLED | AI model action | PASS |
 | Both fail | CALLED | CALLED | Deterministic fallback behavior | PASS |
-| Jev success skips Gemini | CALLED | NOT CALLED | Jev saves Gemini calls | PASS |
+| Jev success skips the AI model | CALLED | NOT CALLED | Jev saves AI model calls | PASS |
 | No Jev retry | 1 call | 1 call | Exactly one attempt | PASS |
 | Execution boundary | CALLED | NOT CALLED | Passes through ActionDispatcher -> ToolExecutor -> ActionVerifier | PASS |
 
@@ -33,16 +33,16 @@ Known pre-existing failures: None
 
 ## 5. Architecture Verification
 Confirmed the sequence:
-Perception -> Candidate generation -> HybridPlanner -> Jev OR Gemini -> validation -> ActionDispatcher -> ToolExecutor -> ActionVerifier
+Perception -> Candidate generation -> HybridPlanner -> Jev OR AI model -> validation -> ActionDispatcher -> ToolExecutor -> ActionVerifier
 
 The planner acts strictly as an oracle for action selection, not execution. Verdict determination correctly remains offloaded to deterministic pipelines.
 
 ## 6. Fallback Verification
 Confirmed bounds:
-- Jev success -> Gemini skipped
-- Jev low confidence -> Gemini fallback
-- Jev timeout -> Gemini fallback
-- Jev invalid candidate -> rejected -> Gemini fallback
+- Jev success -> AI model skipped
+- Jev low confidence -> AI model fallback
+- Jev timeout -> AI model fallback
+- Jev invalid candidate -> rejected -> AI model fallback
 - Both fail -> deterministic fallback (e.g. exploration scroll/click)
 
 ## 7. Security

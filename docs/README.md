@@ -55,7 +55,7 @@ docs/
 │   ├── FRAUD_RISK_SCORE.md      # Normalized 0–100 score bands and operational semantics
 │   └── DETERMINISM.md           # Mathematical determinism guarantees and proof
 │
-├── 04_AI/                       # Grounded RAG, Gemini client, and prompt safety
+├── 04_AI/                       # Grounded RAG, AI model client, and prompt safety
 │   ├── AI_INVESTIGATION.md      # Grounded explanation assistant architecture
 │   ├── RAG.md                   # 5-stage RAG pipeline and 7-section response format
 │   ├── AI_SAFETY.md             # 3-state circuit breaker and failover design

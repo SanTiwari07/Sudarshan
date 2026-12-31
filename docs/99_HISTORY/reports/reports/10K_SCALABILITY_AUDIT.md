@@ -31,7 +31,7 @@ The current architecture relies heavily on single-node assumptions, local state,
 ## 5. I/O-Bound
 * **SQLite:** High concurrent write volume (telemetry, job updates, case saves) will cause WAL locking and timeouts.
 * **Shared Volume (`/app/uploads`):** File I/O bottleneck across multiple workers reading and writing APKs and artifacts simultaneously.
-* **Network Requests:** Calls to MobSF, Gemini, and Threat Intel APIs block execution flow, necessitating full async handling.
+* **Network Requests:** Calls to MobSF, the AI model, and Threat Intel APIs block execution flow, necessitating full async handling.
 
 ## 6. GPU/Device-Bound
 * **Android Sandbox (`frida_sandbox.py`):** Heavily bound by emulator resources (Genymotion/AVD).
@@ -39,7 +39,7 @@ The current architecture relies heavily on single-node assumptions, local state,
 
 ## 7. External-API-Rate-Limited
 * **Threat Intel (VirusTotal, OTX, AbuseIPDB):** Strictly rate-limited. Must use robust negative and positive caching.
-* **Gemini 2.5 Flash:** Rate-limited and cost-incurring. AI invocation should be deduplicated and constrained by budget controls. RAG contexts should be compact.
+* **AI model:** Rate-limited and cost-incurring. AI invocation should be deduplicated and constrained by budget controls. RAG contexts should be compact.
 
 ## 8. Single-Instance Bottleneck
 * **Database Writer:** SQLite limits write concurrency to a single thread/process.
@@ -48,7 +48,7 @@ The current architecture relies heavily on single-node assumptions, local state,
 
 ## 9. Cost-Sensitive
 * **Android Emulator VMs:** Highly expensive compute. Must support scale-to-zero when idle and controlled scale-up.
-* **Gemini API:** Unnecessary repeated narrative generation wastes budget. Requires strict caching and timeout/fallback logic.
+* **AI model API:** Unnecessary repeated narrative generation wastes budget. Requires strict caching and timeout/fallback logic.
 * **External Threat Intel:** Repeated queries for known hashes wastes API quotas.
 * **Storage:** Endless retention of intermediate artifacts (APK, decompiled source) costs money. Requires TTL lifecycle policies.
 

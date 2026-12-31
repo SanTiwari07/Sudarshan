@@ -14,7 +14,7 @@
 [![React 18](https://img.shields.io/badge/React-18-61DAFB?style=for-the-badge&logo=react&logoColor=black)](frontend/package.json)
 [![Frida 17.16.4](https://img.shields.io/badge/Frida-17.16.4-FF6B00?style=for-the-badge)](docs/02_ANALYSIS/FRIDA_INSTRUMENTATION.md)
 [![Rust engine](https://img.shields.io/badge/Rust-static%20engine-b7410e?style=for-the-badge&logo=rust&logoColor=white)](rust-engine)
-[![Tests](https://img.shields.io/badge/tests-3%2C825%20passing-16a34a?style=for-the-badge)](docs/10_VALIDATION/TEST_MATRIX.md)
+[![Tests](https://img.shields.io/badge/tests-3%2C889%20passing-16a34a?style=for-the-badge)](docs/10_VALIDATION/TEST_MATRIX.md)
 [![Deterministic](https://img.shields.io/badge/risk%20score-deterministic-0b1220?style=for-the-badge)](docs/03_RISK/DETERMINISM.md)
 
 [**Demo video**](https://youtu.be/5nHSm72FVyI) ·
@@ -91,7 +91,7 @@ Everything below is measured or defined in this repository. Nothing is borrowed 
 | **10 banks** | Institutions whose apps Sudarshan can recognise a clone of: SBI, HDFC, ICICI, Axis, PNB, Bank of Baroda, Bank of India, Kotak, IndusInd, Union Bank. |
 | **9 of 9** | Real banking trojans flagged in the latest test run, by reading the files only: Anubis, Cerberus, Drinik, FluBot, Hook, Krep, Octo, SharkBot and Teabot ([results](#built-on-real-data)). |
 | **4 floors** | Independent rules that refuse a *Safe* verdict you can't defend. |
-| **3,825 tests** | Passing on every change: 3,535 Python, 38 Rust and 252 for the console. 2 are skipped and none fail. |
+| **3,889 tests** | Passing on every change: 3,586 Python, 38 Rust and 265 for the console. 2 are skipped and none fail. |
 
 <br>
 
@@ -431,7 +431,7 @@ What is **assumed, and says so wherever it is used**:
 
 ## India first
 
-Sudarshan starts in India because that is where bank fraud arrives as an **SMS link to a sideloaded APK**, and where a UPI-first customer base makes a 90-second heist cheap to run. It began as an entry in the Bank of India × IIT Hyderabad Hackathon 2026 and was built around how that fraud actually works.
+Sudarshan starts in India because that is where bank fraud arrives as an **SMS link to a sideloaded APK**, and where a UPI-first customer base makes a 90-second heist cheap to run. It was built around how that fraud actually works.
 
 - **The bank is the user.** The three roles (analyst, SOC lead, admin) map to a fraud-ops team, and the output is a playbook a team can run: revoke sessions, block the C2, update WAF rules, warn customers.
 - **Indian banks, by name.** Ten institutions are covered by the impersonation engine, and the targeting score looks for Indian banking packages.
@@ -678,7 +678,7 @@ More: [Sandbox Containment](docs/05_SECURITY/SANDBOX_CONTAINMENT.md) · [Threat 
 
 **Essential environment variables:** `JWT_SECRET_KEY` (required), `DATABASE_URL` (PostgreSQL, otherwise SQLite), `ANALYSIS_ENGINE_INTERNAL_TOKEN`, `GEMINI_PRIMARY_API_KEY` (AI assistant), `VIRUSTOTAL_API_KEY`, `FRIDA_ANALYSIS_DURATION` (default 130 s). The full list is in [Environment](docs/06_OPERATIONS/ENVIRONMENT.md).
 
-**Tests:** every change runs `tests/unit` (2,391) and `backend/tests` (1,146) on Python 3.11 with SQLite and PostgreSQL, plus 38 Rust and 252 console tests. Last run, 28 December 2026: 3,535 Python tests passed, 2 skipped, 0 failed. The 16 tests in `tests/integration` are run separately.
+**Tests:** every change runs `tests/unit` (2,392) and `backend/tests` (1,196) on Python 3.11 with SQLite and PostgreSQL, plus 38 Rust and 265 console tests. Last run, 31 December 2026: 3,586 Python tests passed, 2 skipped, 0 failed. The 16 tests in `tests/integration` are run separately.
 
 ```powershell
 $env:JWT_SECRET_KEY="test_key_for_testing_123456789012345678901234567890"

@@ -312,7 +312,7 @@ STEI is the static threat index. BFCI is the behavioural fingerprint of seven we
 ### Where the language model sits, and where it does not
 
 - **It never scores, bands or names a family.** The engine does, and the same APK always gets the same answer.
-- **It answers from this case only.** Gemini works over an in-memory graph of the case's evidence, with no web access during chat.
+- **It answers from this case only.** The AI assistant works over an in-memory graph of the case's evidence, with no web access during chat.
 - **It treats the APK as hostile.** Every APK-derived string is sanitised, so prompt-injection planted by a malware author can't steer the assistant.
 - **It can be switched off.** A circuit breaker degrades the chat gracefully, and scoring never depends on the AI being up.
 
@@ -330,7 +330,7 @@ graph TB
         API["FastAPI Gateway"]
         AUTH["JWT / 3-Tier RBAC"]
         QUEUE["Async Job Queue & Batch Worker"]
-        RAG["Gemini RAG Engine"]
+        RAG["AI Assistant (RAG)"]
         DB[(SQLite / PostgreSQL)]
     end
 
@@ -371,7 +371,7 @@ graph TB
 | Runtime analysis | Frida 17.16.4 (compiled `frida-java-bridge` bundle), ADB, mitmproxy, a Genymotion or AVD guest |
 | Visual impersonation | Tree-edit distance and CIEDE2000 in Rust, RapidFuzz, and a fail-closed signer registry |
 | Scoring | Plain Python, no model in the loop, covered by determinism tests |
-| Assistant | Google Gemini over a retrieval index of the case's own evidence, with a circuit breaker |
+| Assistant | A large language model over a retrieval index of the case's own evidence, with a circuit breaker |
 | Delivery | Docker Compose, plus a hardened Compose file |
 
 | Folder | What lives there |
@@ -472,7 +472,7 @@ What does not change from one country to the next is the engine: static and dyna
 ```bash
 git clone https://github.com/SanTiwari07/Sudarshan.git
 cd Sudarshan
-cp .env.example .env          # set JWT_SECRET_KEY; add Gemini / VirusTotal keys if you have them
+cp .env.example .env          # set JWT_SECRET_KEY; add AI assistant / VirusTotal keys if you have them
 docker compose up -d
 ```
 
@@ -499,7 +499,7 @@ No sandbox catches everything. Here is where Sudarshan's edges are, and what it 
 - **Second-stage payloads.** A dropped payload is dumped and recorded, but re-analysing it is still manual.
 - **One device, one sample.** Dynamic runs on a single emulator are serialised, so throughput is bounded by the number of emulators.
 - **Threat-intel quotas.** VirusTotal is rate-limited to 4 requests a minute, backed by a 24-hour cache.
-- **The assistant needs a key.** Without a Gemini key the agentic explorer falls back to a deterministic planner and taps far fewer screens. The run completes but the evidence is thinner.
+- **The assistant needs a key.** Without an AI assistant key the agentic explorer falls back to a deterministic planner and taps far fewer screens. The run completes but the evidence is thinner.
 - **Experimental and partial.** WebView and JavaScript overlay capture is experimental and needs a live device. MobSF enrichment is optional.
 
 See [Known Limitations](docs/05_SECURITY/KNOWN_SECURITY_LIMITATIONS.md) and [Feature Status](docs/10_VALIDATION/FEATURE_STATUS.md).
@@ -616,7 +616,7 @@ More: [Agentic Exploration](docs/02_ANALYSIS/AGENTIC_EXPLORATION.md) · [Dynamic
 
 <br>
 
-- Google Gemini (3.6 Flash on the primary key, 2.5 Flash as the fallback) over an in-memory **investigation graph** of the case's evidence, with no web access during chat
+- A large language model (a primary model, with a second one as the fallback) over an in-memory **investigation graph** of the case's evidence, with no web access during chat
 - Every APK-derived string is **sanitised** to defuse prompt-injection planted by malware authors
 - A 3-state **circuit breaker** degrades gracefully, and scoring never depends on the AI being up
 - Answers follow a fixed 7-section forensic template
@@ -676,7 +676,7 @@ More: [Sandbox Containment](docs/05_SECURITY/SANDBOX_CONTAINMENT.md) · [Threat 
 | `GET` | `/api/v1/report/pdf/{sha256}` | Executive PDF |
 | `GET` | `/api/v1/report/stix/{sha256}` | STIX 2.1 bundle |
 
-**Essential environment variables:** `JWT_SECRET_KEY` (required), `DATABASE_URL` (PostgreSQL, otherwise SQLite), `ANALYSIS_ENGINE_INTERNAL_TOKEN`, `GEMINI_PRIMARY_API_KEY`, `VIRUSTOTAL_API_KEY`, `FRIDA_ANALYSIS_DURATION` (default 130 s). The full list is in [Environment](docs/06_OPERATIONS/ENVIRONMENT.md).
+**Essential environment variables:** `JWT_SECRET_KEY` (required), `DATABASE_URL` (PostgreSQL, otherwise SQLite), `ANALYSIS_ENGINE_INTERNAL_TOKEN`, `GEMINI_PRIMARY_API_KEY` (AI assistant), `VIRUSTOTAL_API_KEY`, `FRIDA_ANALYSIS_DURATION` (default 130 s). The full list is in [Environment](docs/06_OPERATIONS/ENVIRONMENT.md).
 
 **Tests:** every change runs `tests/unit` (2,391) and `backend/tests` (1,146) on Python 3.11 with SQLite and PostgreSQL, plus 38 Rust and 252 console tests. Last run, 28 December 2026: 3,535 Python tests passed, 2 skipped, 0 failed. The 16 tests in `tests/integration` are run separately.
 
@@ -713,7 +713,7 @@ No external fraud statistics are quoted on this page. Every number above comes f
 - **Threat intelligence:** [VirusTotal](https://www.virustotal.com/), [AlienVault OTX](https://otx.alienvault.com/), [AbuseIPDB](https://www.abuseipdb.com/)
 - **Matching:** [RapidFuzz](https://github.com/rapidfuzz/RapidFuzz) for strings, and the CIEDE2000 colour-difference formula (Sharma, Wu and Dalal, 2005)
 - **Exchange format:** [STIX 2.1](https://oasis-open.github.io/cti-documentation/) from OASIS
-- **Platform:** [FastAPI](https://fastapi.tiangolo.com/), [React](https://react.dev/), Google Gemini
+- **Platform:** [FastAPI](https://fastapi.tiangolo.com/), [React](https://react.dev/)
 - **Validation samples:** open-source benign apps and the OWASP UnCrackable apps, plus the labelled malware corpus held locally and gitignored
 
 <br>

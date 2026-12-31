@@ -18,7 +18,7 @@ Do not cite **[CLAIMED]** items as fact. Several are recorded here precisely bec
 
 ## 1. Project Identity
 
-**Sudarshan** - a banking-focused Android malware intelligence platform, submitted for the Bank of India / IIT Hyderabad hackathon (BOI Hackathon 2026).
+**Sudarshan** - a banking-focused Android malware intelligence platform.
 
 **Thesis.** Existing tools answer *"is this malware?"*. Sudarshan aims to answer *"who is targeted, what is at risk, and what should the fraud team do?"* The project frames itself as solving an **intelligence translation** problem rather than a malware detection problem: a malicious APK can compromise an account in under 90 seconds, while a fraud analyst typically begins investigating days later.
 

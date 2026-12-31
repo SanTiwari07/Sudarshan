@@ -892,4 +892,4 @@ flowchart TD
 ```
 
 ---
-*Prepared for the Bank of India / IIT Hyderabad BOI Hackathon 2026. Documentation drafted with AI assistance.*
+*Documentation drafted with AI assistance.*

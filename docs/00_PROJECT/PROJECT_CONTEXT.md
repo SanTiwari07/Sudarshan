@@ -2,7 +2,6 @@
 
 > **Classification:** AUTHORITATIVE  
 > **Repository:** `SanTiwari07/Sudarshan`  
-> **Origin:** Bank of India / IIT Hyderabad Hackathon (BOI Hackathon 2026)  
 > **Current Version:** Backend 2.1.0 · Analysis Engine 2.3.0  
 
 ---

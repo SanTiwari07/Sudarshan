@@ -29,7 +29,7 @@ docs/
 ├── 00_PROJECT/                  # Vision, context, glossary, and verified ground truth
 │   ├── GROUND_TRUTH.md          # ★ Primary codebase-verified reality document
 │   ├── VISION.md                # 90-second fraud asymmetry & platform mission
-│   ├── PROJECT_CONTEXT.md       # Origin, hackathon background, and evolution
+│   ├── PROJECT_CONTEXT.md       # Origin and evolution
 │   └── GLOSSARY.md              # Domain terminology and acronyms
 │
 ├── 01_ARCHITECTURE/             # High-level architecture, maps, and network topology
@@ -105,5 +105,5 @@ docs/
     ├── AUDIT_HISTORY.md         # Archive of past audit phases
     ├── HISTORICAL_NOTES.md      # Design decisions and architectural evolution
     ├── audits/                  # Detailed engineering audit reports
-    └── reports/                 # Historical hackathon milestone reports
+    └── reports/                 # Historical milestone reports
 ```

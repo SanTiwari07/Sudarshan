@@ -81,7 +81,7 @@ This section (15. NETWORK INTELLIGENCE) details the sub-component as mapped in t
 
 ## 16. EVIDENCE PROCESSING
 
-The Visual Impersonation Detection Engine (VIDE) uses AST tree matching and is decoupled from external Threat Intel APIs. It computes structural archetypes and visual styles with deterministic weighting thresholds. The bank signer registry currently uses LAB/HACKATHON BASELINE placeholder hashes and MUST be updated for production. VIDE detections systematically escalate risk scores inside the `risk_engine.py` using CH06 and CH27 logic flows.
+The Visual Impersonation Detection Engine (VIDE) uses AST tree matching and is decoupled from external Threat Intel APIs. It computes structural archetypes and visual styles with deterministic weighting thresholds. The bank signer registry currently uses LAB BASELINE placeholder hashes and MUST be updated for production. VIDE detections systematically escalate risk scores inside the `risk_engine.py` using CH06 and CH27 logic flows.
 
 ## 17. FRAUD WORKFLOW RECONSTRUCTION
 
@@ -126,7 +126,7 @@ This section (23. THREAT SCENARIO MATRIX) details the sub-component as mapped in
 
 ## 24. VIDE
 
-The Visual Impersonation Detection Engine (VIDE) uses AST tree matching and is decoupled from external Threat Intel APIs. It computes structural archetypes and visual styles with deterministic weighting thresholds. The bank signer registry currently uses LAB/HACKATHON BASELINE placeholder hashes and MUST be updated for production. VIDE detections systematically escalate risk scores inside the `risk_engine.py` using CH06 and CH27 logic flows.
+The Visual Impersonation Detection Engine (VIDE) uses AST tree matching and is decoupled from external Threat Intel APIs. It computes structural archetypes and visual styles with deterministic weighting thresholds. The bank signer registry currently uses LAB BASELINE placeholder hashes and MUST be updated for production. VIDE detections systematically escalate risk scores inside the `risk_engine.py` using CH06 and CH27 logic flows.
 
 ## 25. AI INVESTIGATION ENGINE
 
@@ -253,7 +253,7 @@ This section (45. CURRENT IMPLEMENTATION STATUS) details the sub-component as ma
 1. The APK repair path currently bypasses standard limits, introducing fabricated evidence (high risk permissions like BIND_ACCESSIBILITY_SERVICE) to repaired samples.
 2. The YARA rules scanning is a no-op as the target directory `yara_rules/` does not exist.
 3. OTX cache currently bypasses on 404s, hitting network redundantly.
-4. Bank signer registry uses LAB/HACKATHON BASELINE placeholder hashes and MUST be updated for production.
+4. Bank signer registry uses LAB BASELINE placeholder hashes and MUST be updated for production.
 5. The API endpoints documentation has been fully rewritten and now covers all 37 verified routes across 9 groups (see `docs/api/ENDPOINTS.md`, updated 2026-08-15).
 
 ## 47. SECURITY LIMITATIONS
@@ -294,9 +294,9 @@ This section (54. DATA FLOW MAP) details the sub-component as mapped in the `_gr
 
 This section (55. SECURITY DATA FLOW) details the sub-component as mapped in the `_ground_truth_2026-08-14.md` and the architecture documentation. The codebase remains the ultimate source of truth for runtime behaviors, configuration layouts, and data parsing structures for this domain.
 
-## 56. DEMO / HACKATHON MODE
+## 56. DEMO MODE
 
-This section (56. DEMO / HACKATHON MODE) details the sub-component as mapped in the `_ground_truth_2026-08-14.md` and the architecture documentation. The codebase remains the ultimate source of truth for runtime behaviors, configuration layouts, and data parsing structures for this domain.
+This section (56. DEMO MODE) details the sub-component as mapped in the `_ground_truth_2026-08-14.md` and the architecture documentation. The codebase remains the ultimate source of truth for runtime behaviors, configuration layouts, and data parsing structures for this domain.
 
 ## 57. PRODUCTION READINESS
 

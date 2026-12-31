@@ -182,8 +182,8 @@ def create_deck():
     if os.path.exists(BRAND_LOGO_WHITE):
         s1.shapes.add_picture(BRAND_LOGO_WHITE, Inches(1.2), Inches(1.2), width=Inches(1.1))
 
-    # Hackathon badge
-    add_pill(s1, Inches(2.5), Inches(1.25), "SMART INDIA HACKATHON 2026", bg_color=RGBColor(30, 58, 138), text_color=RGBColor(147, 197, 253), width=Inches(2.8), height=Inches(0.32))
+    # Topic badge
+    add_pill(s1, Inches(2.5), Inches(1.25), "ANDROID BANK FRAUD ANALYSIS", bg_color=RGBColor(30, 58, 138), text_color=RGBColor(147, 197, 253), width=Inches(2.8), height=Inches(0.32))
 
     # Main Title
     t_box = s1.shapes.add_textbox(Inches(1.2), Inches(2.2), Inches(10.8), Inches(1.8))
@@ -1504,14 +1504,14 @@ def create_deck():
     close_tb = s15.shapes.add_textbox(Inches(1.2), Inches(6.15), Inches(10.8), Inches(0.4))
     tf_c = close_tb.text_frame
     p_c = tf_c.paragraphs[0]
-    p_c.text = "SUDARSHAN : Defending India's Digital Financial Ecosystem | Smart India Hackathon 2026"
+    p_c.text = "SUDARSHAN : Defending India's Digital Financial Ecosystem"
     p_c.font.size = Pt(10)
     p_c.font.bold = True
     p_c.font.color.rgb = RGBColor(148, 163, 184)
     p_c.alignment = PP_ALIGN.CENTER
 
     # Save presentation
-    output_path = os.path.abspath("SUDARSHAN_15_SLIDE_COMPLETE_SIH_PRESENTATION.pptx")
+    output_path = os.path.abspath("SUDARSHAN_15_SLIDE_COMPLETE_PRESENTATION.pptx")
     prs.save(output_path)
     print(f"Presentation saved successfully to: {output_path}")
 

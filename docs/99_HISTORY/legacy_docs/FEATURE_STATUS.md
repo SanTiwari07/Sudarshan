@@ -35,11 +35,11 @@ Test paths are relative to the repository root. **2,622 tests collected** across
 | Job cancellation | Implemented | `backend/app/routes/upload.py` | `backend/tests/test_batch.py` | `POST /api/v1/analyze/cancel/{job_id}` |
 | Enterprise batch scan | Implemented | `backend/app/routes/batch.py`, `backend/app/workers/batch_worker.py` | `backend/tests/test_batch.py` | 2–50 APKs, FIFO, pause/resume/cancel/retry, role-scoped |
 | APK discovery crawler | Implemented | `backend/app/routes/discovery.py`, `backend/app/services/discovery/` | `backend/tests/test_url_discovery.py`, `backend/tests/test_url_ingestion.py`, `backend/tests/test_discovery_security.py` | Crawls a target URL, validates candidates, ingests on request |
-| JWT authentication | Implemented | `backend/app/auth/auth.py` | `backend/tests/test_hackathon_security_hardening.py` | Startup refuses to run without `JWT_SECRET_KEY` |
+| JWT authentication | Implemented | `backend/app/auth/auth.py` | `backend/tests/test_security_hardening.py` | Startup refuses to run without `JWT_SECRET_KEY` |
 | Three-tier RBAC | Implemented | `backend/app/auth/auth.py`, `backend/app/case_access.py` | `backend/tests/test_boundaries.py`, `frontend/src/test/AuthFlowMatrix.test.tsx` | `analyst`, `soc_lead`, `admin`; self-registration always yields `analyst` |
 | Session revocation | Implemented | `backend/app/auth/auth.py`, `backend/app/db/security.py` | `backend/tests/test_persistence_layer.py` | `jti`-tracked; logout, logout-all, admin revoke |
-| Account and IP lockout | Implemented | `backend/app/db/security.py` | `backend/tests/test_hackathon_security_hardening.py` | Thresholds and window configured in `.env` |
-| Rate limiting | Implemented | `backend/app/rate_limit.py` | `backend/tests/test_hackathon_security_hardening.py` | `slowapi`; disable only via `SUDARSHAN_RATE_LIMIT_DISABLED` in development |
+| Account and IP lockout | Implemented | `backend/app/db/security.py` | `backend/tests/test_security_hardening.py` | Thresholds and window configured in `.env` |
+| Rate limiting | Implemented | `backend/app/rate_limit.py` | `backend/tests/test_security_hardening.py` | `slowapi`; disable only via `SUDARSHAN_RATE_LIMIT_DISABLED` in development |
 | Audit log | Implemented | `backend/app/services/audit_service.py`, `backend/app/routes/audit.py` | `backend/tests/test_persistence_layer.py` | Queryable by `soc_lead` and above |
 | Export ledger | Implemented | `backend/app/middleware/export_ledger.py` | `backend/tests/test_persistence_layer.py` | Records every report, IOC and rule export |
 

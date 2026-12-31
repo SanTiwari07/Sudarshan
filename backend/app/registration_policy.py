@@ -1,4 +1,4 @@
-"""Public self-registration policy (hackathon / gateway hardening)."""
+"""Public self-registration policy (gateway hardening)."""
 
 from __future__ import annotations
 

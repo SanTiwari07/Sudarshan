@@ -30,7 +30,7 @@ A comprehensive security audit of the SUDARSHAN repository was conducted. The au
 | `JWT_SECRET_KEY` | `C:\Projects\Sudarshan\backend\tests\test_pdf_generator.py` | Authentication Token | **Yes (Committed to Git)** |
 | `JWT_SECRET_KEY` | `C:\Projects\Sudarshan\backend\tests\test_demo_seed.py` | Authentication Token | **Yes (Committed to Git)** |
 | `JWT_SECRET_KEY` | `C:\Projects\Sudarshan\backend\tests\test_anti_evasion_api.py` | Authentication Token | **Yes (Committed to Git)** |
-| `JWT_SECRET_KEY` | `C:\Projects\Sudarshan\backend\tests\test_hackathon_security_hardening.py` | Authentication Token | **Yes (Committed to Git)** |
+| `JWT_SECRET_KEY` | `C:\Projects\Sudarshan\backend\tests\test_security_hardening.py` | Authentication Token | **Yes (Committed to Git)** |
 | `JWT_SECRET_KEY` | `C:\Projects\Sudarshan\backend\tests\test_visual_evidence_rag.py` | Authentication Token | **Yes (Committed to Git)** |
 | `JWT_SECRET_KEY` | `C:\Projects\Sudarshan\backend\tests\test_baselines_api.py` | Authentication Token | **Yes (Committed to Git)** |
 | `JWT_SECRET_KEY` | `C:\Projects\Sudarshan\backend\tests\test_screenshot_api.py` | Authentication Token | **Yes (Committed to Git)** |

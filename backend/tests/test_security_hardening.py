@@ -1,4 +1,4 @@
-"""Hackathon security hardening: registration, case scope, production checks, upload limits."""
+"""Security hardening: registration, case scope, production checks, upload limits."""
 
 from __future__ import annotations
 

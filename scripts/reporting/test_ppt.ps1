@@ -1,5 +1,5 @@
 param (
-    [string]$FilePath = ".\SUDARSHAN_15_SLIDE_COMPLETE_SIH_PRESENTATION.pptx"
+    [string]$FilePath = ".\SUDARSHAN_15_SLIDE_COMPLETE_PRESENTATION.pptx"
 )
 
 $resolved = (Resolve-Path $FilePath).Path

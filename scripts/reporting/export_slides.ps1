@@ -1,5 +1,5 @@
 param(
-    [string]$PptxPath = "SUDARSHAN_15_SLIDE_COMPLETE_SIH_PRESENTATION.pptx",
+    [string]$PptxPath = "SUDARSHAN_15_SLIDE_COMPLETE_PRESENTATION.pptx",
     [string]$OutDir = "docs/slides"
 )
 

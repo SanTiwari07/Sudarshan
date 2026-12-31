@@ -145,7 +145,7 @@ Frontend: `cd frontend && npm test` (Vitest).
 | Agentic exploration | `tests/unit/test_deep_exploration.py`, `test_action_*.py`, `backend/tests/test_agentic_explorer.py`, `test_goal_progression.py` |
 | VIDE | `tests/unit/test_vide_*.py` (20 files) |
 | Evidence and workflow | `tests/unit/test_evidence_*.py`, `backend/tests/test_workflow_reconstructor.py` |
-| API and auth | `backend/tests/test_boundaries.py`, `test_hackathon_security_hardening.py`, `test_batch.py`, `test_prompt_injection.py` |
+| API and auth | `backend/tests/test_boundaries.py`, `test_security_hardening.py`, `test_batch.py`, `test_prompt_injection.py` |
 | Reporting | `backend/tests/test_report_generator.py`, `test_pdf_generator.py` |
 
 Full inventory: [`../tests/README.md`](tests/README.md).

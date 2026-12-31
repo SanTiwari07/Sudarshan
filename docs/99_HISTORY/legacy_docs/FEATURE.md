@@ -839,7 +839,7 @@ work at all at the time it was written.
 | 3 | AI Chat Investigator (SSE Stream) | Frontend | Yes | IMPLEMENTED | — | Yes |
 | 4 | Sandbox Resilience Panel | Frontend | Yes | IMPLEMENTED | — | Yes |
 | 5 | Asynchronous Queue Worker | Backend | No | IMPLEMENTED | — | No |
-| 6 | Gateway Production Restrictions | Backend | No | VERIFIED | `backend/tests/test_hackathon_security_hardening.py` | No |
+| 6 | Gateway Production Restrictions | Backend | No | VERIFIED | `backend/tests/test_security_hardening.py` | No |
 | 7 | Forensic APK Repair | Analysis | No | VERIFIED | `backend/tests/test_manifest_repair.py` | Yes |
 | 8 | Multi-Engine Manifest Parser | Analysis | No | VERIFIED | `backend/tests/test_activity_parser.py` | Yes |
 | 9 | Agentic Observe-Think-Act | Analysis | No | VERIFIED | `backend/tests/test_agentic_explorer.py`; Anubis run 2026-08-16 | Yes |

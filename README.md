@@ -17,6 +17,7 @@
 [![Tests](https://img.shields.io/badge/tests-3%2C825%20passing-16a34a?style=for-the-badge)](docs/10_VALIDATION/TEST_MATRIX.md)
 [![Deterministic](https://img.shields.io/badge/risk%20score-deterministic-0b1220?style=for-the-badge)](docs/03_RISK/DETERMINISM.md)
 
+[**Demo video**](https://youtu.be/5nHSm72FVyI) ·
 [**The problem**](#it-starts-with-a-text-message) ·
 [**What it does**](#enter-sudarshan) ·
 [**Screens**](#a-walk-through-the-console) ·
@@ -26,6 +27,12 @@
 [**India first**](#india-first) ·
 [**Then the world**](#then-the-world) ·
 [**Run it**](#run-it-yourself)
+
+<br>
+
+<a href="https://youtu.be/5nHSm72FVyI"><img src="https://i.ytimg.com/vi/5nHSm72FVyI/maxresdefault.jpg" alt="Watch the Sudarshan demo video on YouTube" width="480"></a>
+
+[**▶ Watch the demo video (2:26)**](https://youtu.be/5nHSm72FVyI)
 
 <br>
 
@@ -82,7 +89,7 @@ Everything below is measured or defined in this repository. Nothing is borrowed 
 | **130 s** | Default dynamic window (`FRIDA_ANALYSIS_DURATION`). Long enough for most triggers, short enough to be honest about sleepers. |
 | **< 5 ms** | Time for the risk engine to score a finished case. The score is arithmetic, not inference. |
 | **10 banks** | Institutions whose apps Sudarshan can recognise a clone of: SBI, HDFC, ICICI, Axis, PNB, Bank of Baroda, Bank of India, Kotak, IndusInd, Union Bank. |
-| **8 families** | Trojan families in the labelled validation corpus: Anubis, Cerberus, Drinik, FluBot, Hook, Octo, SharkBot and Teabot. |
+| **9 of 9** | Real banking trojans flagged in the latest test run, by reading the files only: Anubis, Cerberus, Drinik, FluBot, Hook, Krep, Octo, SharkBot and Teabot ([results](#built-on-real-data)). |
 | **4 floors** | Independent rules that refuse a *Safe* verdict you can't defend. |
 | **3,825 tests** | Passing on every change: 3,535 Python, 38 Rust and 252 for the console. 2 are skipped and none fail. |
 
@@ -392,13 +399,27 @@ Sudarshan is validated on real malware and real clean apps, not on hand-written 
 
 | What | Source |
 |:--|:--|
-| **Labelled validation corpus** | 17 APKs. **8 real banking trojans** (Anubis, Cerberus, Drinik, FluBot, Hook, Octo, SharkBot, Teabot) and **9 benign apps** (four OWASP UnCrackable builds, Amaze File Manager, KeePassDX, NewPipe, VLC and InsecureBankv2). |
-| **Reproducible results** | `scripts/validate_corpus.py` scores the corpus using static analysis only. The committed `scripts/corpus_expectations.json` stores every score and a digest, so `--check` fails if a change moves any result. The malware APKs themselves are gitignored. |
+| **Labelled validation corpus** | 23 APKs. **9 real banking trojans** (Anubis, Cerberus, Drinik, FluBot, Hook, Krep, Octo, SharkBot, Teabot), **5 everyday apps** (Amaze File Manager, Fossify Calculator, KeePassDX, NewPipe, VLC) and **9 security practice apps** (four OWASP UnCrackable builds, AndroGoat, DamnVulnerableBank, InjuredAndroid, InsecureBankv2, MSTG-Android-Java). |
+| **Reproducible results** | `scripts/validate_corpus.py` scores the corpus using static analysis only. The committed `scripts/corpus_expectations.json` stores the scores and a digest for the first 17 of these apps, so `--check` fails if a change moves any of them. The malware APKs themselves are gitignored. |
 | **Threat intelligence** | VirusTotal, AlienVault OTX and AbuseIPDB, queried live. VirusTotal is held to 4 requests a minute with a 24-hour cache. |
 | **Runtime behaviour** | Frida 17 hooks on a real Android guest. Events come from the running app, not from a simulator. |
 | **Impersonation baselines** | Ten lab UI baselines ship in the repo, and the signer registry covers twelve banking packages. |
 
-What the static baseline shows, stated plainly: all 8 trojans land **above Safe** (7 *Suspicious*, 1 *High Risk*) and all 9 benign apps land **Safe**. None of the 8 reaches *Critical* on static evidence alone. A *Critical* verdict needs a runtime proof or a confirmed bank clone, which is deliberate.
+### Latest test run: 23 September 2026
+
+All 23 apps were read, not run, with no threat-intelligence lookups. An app counts as flagged when it lands above *Safe*.
+
+| Group | Apps | Flagged | Result |
+|:--|:-:|:-:|:--|
+| **Real banking trojans** | 9 | **9** | 4 *High Risk*, 5 *Suspicious* |
+| **Everyday apps** | 5 | **0** | All *Safe* |
+| **Security practice apps** | 9 | **2** | 7 *Safe*, 2 *Suspicious* |
+
+The two false alarms are DamnVulnerableBank and MSTG-Android-Java. Both are built to be insecure, not malicious. Sudarshan could not see enough of their code, so it would not call them safe.
+
+This is a small test set, so it shows what happened on these 23 apps, not a detection rate for every app. The 14 harmless apps were run again on 30 December 2026, and again only two were flagged. The trojans were not run again. [Every score from the September run](docs/99_HISTORY/legacy_docs/reference/evaluation/CORPUS_STATIC_VALIDATION.md) is in the repository.
+
+None of the 9 trojans reaches *Critical* on static evidence alone. A *Critical* verdict needs a runtime proof or a confirmed bank clone, which is deliberate.
 
 What is **assumed, and says so wherever it is used**:
 

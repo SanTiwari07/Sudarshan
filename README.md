@@ -9,7 +9,7 @@
 
 <br>
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-2563eb?style=for-the-badge)](LICENSE)
+[![Licence: All rights reserved](https://img.shields.io/badge/Licence-All_rights_reserved-2563eb?style=for-the-badge)](LICENSE)
 [![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?style=for-the-badge&logo=python&logoColor=white)](backend/Dockerfile)
 [![React 18](https://img.shields.io/badge/React-18-61DAFB?style=for-the-badge&logo=react&logoColor=black)](frontend/package.json)
 [![Frida 17.16.4](https://img.shields.io/badge/Frida-17.16.4-FF6B00?style=for-the-badge)](docs/02_ANALYSIS/FRIDA_INSTRUMENTATION.md)
@@ -722,7 +722,7 @@ No external fraud statistics are quoted on this page. Every number above comes f
 
 **Built for defenders.** Sudarshan is for fraud teams, SOCs and researchers, used only in isolated, authorised environments.
 
-Released under the [MIT License](LICENSE).
+© 2026 Sanskar Tiwari, Shambhavi Patil and Srujan Satav. All rights reserved. You may view this project, but you need our written permission to use any part of it. Earlier versions stay under the MIT License. See [LICENSE](LICENSE).
 
 <br>
 
